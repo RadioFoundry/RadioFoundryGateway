@@ -238,6 +238,7 @@ typedef struct {
     int raw_phase;  /* a raw capture: 0 waiting its turn, 1 being made, 2 going out */
     double raw_secs, raw_since, raw_fs, raw_center; /* raw_fs 0: the receiver's rate; raw_center NAN: where it is */
     double raw_gain;                                /* NAN: the receiver's gain */
+    int raw_port;                                   /* the receive port it's from: 1 the receiver's own */
     rdof_bl_raw_t raw;
     bool rerun; /* came while a retune restarted the receiver: runs again once it's done */
     /* run */
@@ -899,6 +900,64 @@ static const char *jstrv(rdof_bl_t *bl, int root, const char *key)
     return n && n->type == RDOF_JSTR ? n->str : NULL;
 }
 
+/* The receive ports a raw capture can be from: the receiver's own, and the front end's others. */
+static int raw_ports(rdof_bl_t *bl)
+{
+    const int n = bl->p.raw_start && bl->p.raw_ports ? bl->p.raw_ports(bl->p.ctx) : 1;
+    return n > 1 ? n : 1;
+}
+
+/* A capture's "rx_port" (bench-api.md 14.2): 1, the receiver's own port, when it isn't given; 2, the front end's
+ * second, only for a raw capture, on a front end that has one, with a "gain" to fix it at. 0: refused, and said. */
+static int req_rx_port(rdof_bl_t *bl, conn_t *c, int root, bool raw)
+{
+    if (!jhas(bl, root, "rx_port"))
+        return 1;
+    const double v = jnum(bl, root, "rx_port", NAN);
+    if (v != 1 && v != 2) {
+        fail(bl, c, "bad_request", "rx_port is 1 or 2");
+        return 0;
+    }
+    if (v == 1)
+        return 1;
+    if (raw_ports(bl) < 2) {
+        fail(bl, c, "unsupported", "rx_port 2: this bench's front end has one receive port");
+        return 0;
+    }
+    if (!raw) {
+        fail(bl, c, "unsupported", "rx_port 2 is a raw capture's (\"raw\": true): the receiver hears on its own port");
+        return 0;
+    }
+    if (!isfinite(jnum(bl, root, "gain", NAN))) {
+        fail(bl, c, "bad_request", "rx_port 2 needs gain (dB): its capture runs at a fixed gain");
+        return 0;
+    }
+    return 2;
+}
+
+/* A gain for a record: dB, or null when it isn't known */
+static const char *gain_json(double db, char *out, size_t cap)
+{
+    if (isfinite(db))
+        snprintf(out, cap, "%.1f", db);
+    else
+        snprintf(out, cap, "null");
+    return out;
+}
+
+/* A raw capture's largest I or Q against the ADC's full scale, dB (0: at the rails), or null when it wasn't measured */
+static const char *peak_json(const rdof_bl_raw_t *r, char *out, size_t cap)
+{
+    if (r->peak > 0 && r->full_scale > 0)
+        snprintf(out, cap, "%.2f", 20 * log10((double)r->peak / r->full_scale));
+    else
+        snprintf(out, cap, "null");
+    return out;
+}
+
+/* A raw capture's port as it was made: the receiver's word, where it gave one; else the one asked */
+static int raw_port_used(const conn_t *c) { return c->raw.rx_port > 0 ? c->raw.rx_port : c->raw_port; }
+
 /* The request's session ("session" may be absent: -1; an unknown one fails the request). */
 static bool req_session(rdof_bl_t *bl, conn_t *c, int root, bool required)
 {
@@ -1175,14 +1234,15 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               "\"bands\":[],\"held_by\":%s,\"waiting\":%s}],"
                               "\"modem\":{\"held_by\":%s,\"waiting\":%s,\"next_job_eta\":{\"eta_s\":%.1f,"
                               "\"worst_s\":%.1f}},\"signal_modes\":{\"tx\":%s,\"rx\":%s},\"jobs\":%s,"
-                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s},\"default_caps\":[]}",
+                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s},\"rx_ports\":%d,\"default_caps\":[]}",
                               txl, bands, st_kind ? st_kind : "sdrmodem", qmodel, notx ? "false" : "true",
                               notx ? "false" : "true", why, modes, held, wq, held, wq, eta, eta, stx, srx, jobs,
                               bl->p.rpt_open ? modes : "[]", bl->p.raw_start ? "true" : "false",
                               bl->p.raw_start && bl->p.raw_demod ? "true" : "false",
                               cannot(bl, "dev_scale") ? "false" : "true",
                               bl->p.tx_noise && BL_NOISE ? "true" : "false",
-                              bl->p.tx_lead && BL_LEAD && !cannot(bl, "lead") ? "true" : "false");
+                              bl->p.tx_lead && BL_LEAD && !cannot(bl, "lead") ? "true" : "false",
+                              raw_ports(bl) > 1 ? "true" : "false", raw_ports(bl));
     if (k >= line_cap) {
         fail(bl, c, "internal", "info doesn't fit");
         return;
@@ -1538,7 +1598,7 @@ static void op_capture_chan(rdof_bl_t *bl, conn_t *c, int root, double now, doub
 /* A capture of the ADC's own samples (section 14.2's "raw"): the receiver makes them in the background, they go out from
  * its memory. One at a time; another waits its turn. */
 static void op_capture_raw(rdof_bl_t *bl, conn_t *c, int root, double now, double mhz, double secs,
-                           const rdof_bl_window_t *w)
+                           const rdof_bl_window_t *w, int port)
 {
     if (!bl->p.raw_start) {
         fail(bl, c, "unsupported", "this receiver can't hand over its ADC's samples");
@@ -1566,11 +1626,15 @@ static void op_capture_raw(rdof_bl_t *bl, conn_t *c, int root, double now, doubl
     c->freq_hz = mhz * 1e6;
     c->raw_gain = jnum(bl, root, "gain", NAN); /* the receiver's deaf meanwhile anyway: its gain for the capture */
     c->gain = isfinite(c->raw_gain) ? c->raw_gain : w->gain_db;
+    c->raw_port = port;
+    c->raw = (rdof_bl_raw_t){.gain_db = NAN};
     c->raw_since = now;
     c->state = C_ACTIVE;
-    emit(bl, c, "{\"ready\":%.6f,\"shared\":false,\"center\":%.6f,\"pre_s\":0,\"fs\":%.3f,\"fmt\":\"cs16\",\"sc0\":0,\"raw\":true}",
+    char g[24];
+    emit(bl, c, "{\"ready\":%.6f,\"shared\":false,\"center\":%.6f,\"pre_s\":0,\"fs\":%.3f,\"fmt\":\"cs16\",\"sc0\":0,\"raw\":true,"
+                "\"rx_port\":%d,\"gain\":%s}",
          bl->p.utc ? bl->p.utc(bl->p.ctx) : now, (isfinite(center) ? center : w->center_hz) / 1e6,
-         fs > 0 ? fs : w->fs);
+         fs > 0 ? fs : w->fs, port, gain_json(c->gain, g, sizeof g));
 }
 
 static void op_capture(rdof_bl_t *bl, conn_t *c, int root, double now)
@@ -1582,6 +1646,9 @@ static void op_capture(rdof_bl_t *bl, conn_t *c, int root, double now)
         fail(bl, c, "unsupported", "this bench keeps no I/Q");
         return;
     }
+    const int port = req_rx_port(bl, c, root, jbool(bl, root, "raw") && bl->p.raw_start);
+    if (!port)
+        return;
     rdof_bl_window_t w;
     get_window(bl, &w);
     const double mhz = jnum(bl, root, "freq", NAN), secs = jnum(bl, root, "seconds", 0);
@@ -1595,7 +1662,7 @@ static void op_capture(rdof_bl_t *bl, conn_t *c, int root, double now)
         if (!isfinite(mhz) || !(secs > 0) || secs > 600)
             fail(bl, c, "bad_request", "freq, and seconds 0-600");
         else
-            op_capture_raw(bl, c, root, now, mhz, secs, &w);
+            op_capture_raw(bl, c, root, now, mhz, secs, &w, port);
         return;
     }
     if (!isfinite(mhz) || mhz * 1e6 < w.lo_hz || mhz * 1e6 > w.hi_hz) {
@@ -4927,6 +4994,7 @@ static const char *const SYNC_NAMES[9] = {"BS_VOICE", "BS_DATA", "MS_VOICE", "MS
 #define ENV_BURSTS 96  /* bursts kept to tie to them (about 3 s of a repeater's two slots) */
 #define ENV_LIST 16    /* overlaps and unexplained spans listed in the summary (all counted) */
 #define RAMP_PEND 24
+#define RAMP_REC_TRACE 7168 /* a ramp record with "trace": env_rec's 2600 and two traces of RDOF_BRAMP_TRACE_MAX points */
 #define RAMP_FIRST_S 0.09 /* a burst this long after the last starts a transmission */
 #define ENV_WAIT_S 0.5 /* a segment waits this long for a late burst, unless a burst past it came */
 
@@ -4961,12 +5029,17 @@ struct rampx {
     double prev_sc;
     bool have_prev, chan;
     long measured, lost, dropped;
+    char *rec;  /* "trace": a record with its two traces is longer than the engine's own buffer */
+    float *tr;  /* and a trace's points */
 };
 
 static void envx_free(struct envx *x)
 {
-    if (x)
+    if (x) {
+        if (x->ramp)
+            free(x->ramp->rec), free(x->ramp->tr);
         free(x->ramp), free(x->ry);
+    }
     free(x);
 }
 
@@ -5053,12 +5126,22 @@ static bool env_open(rdof_bl_t *bl, conn_t *c, int root, const rdof_bl_window_t 
         x->ramp = RDOF_BL_MALLOC(sizeof *x->ramp);
         if (!x->ramp) {
             trig_end(bl, t);
-            free(x);
+            envx_free(x);
             fail(bl, c, "unavailable", "no memory for an envelope");
             return false;
         }
         memset(x->ramp, 0, sizeof *x->ramp);
         x->ramp->chan = chan;
+        if (jbool(bl, root, "trace")) { /* each record some 6 KB: its own buffers, and a capture's output buffer */
+            x->ramp->rec = RDOF_BL_MALLOC(RAMP_REC_TRACE);
+            x->ramp->tr = RDOF_BL_MALLOC(sizeof(float) * RDOF_BRAMP_TRACE_MAX);
+            if (!x->ramp->rec || !x->ramp->tr || !big_out(c, 0)) {
+                trig_end(bl, t);
+                envx_free(x);
+                fail(bl, c, "unavailable", "no memory for the traces");
+                return false;
+            }
+        }
     }
     if (raw) { /* its first output centered on its first sample (zeros before it); the floor from its first floor_s */
         trig_restart(t, 0);
@@ -5184,13 +5267,26 @@ static size_t ramp_list(char *o, size_t cap, size_t k, const char *name, const f
     return k + (size_t)snprintf(o + k, cap - k, "]");
 }
 
+/* "trace" or "tail": the envelope about the burst's start or end, null where there is none */
+static size_t ramp_trace(char *o, size_t cap, size_t k, const char *name, const rdof_bramp_t *r, bool tail, float *v)
+{
+    double t0 = 0, dt = 0;
+    const int n = rdof_bramp_trace(r, tail, v, RDOF_BRAMP_TRACE_MAX, &t0, &dt);
+    if (n <= 0)
+        return k + (size_t)snprintf(o + k, cap - k, ",\"%s\":null", name);
+    k += (size_t)snprintf(o + k, cap - k, ",\"%s\":{\"t0_ms\":%.4f,\"dt_ms\":%.6f,\"db\":[", name, t0, dt);
+    for (int i = 0; i < n; i++)
+        k += (size_t)snprintf(o + k, cap - k, "%s%.1f", i ? "," : "", (double)v[i]);
+    return k + (size_t)snprintf(o + k, cap - k, "]}");
+}
+
 static void ramp_out(rdof_bl_t *bl, conn_t *c, int i, const rdof_bramp_res_t *r)
 {
     static const char *const RISE[RDOF_BRAMP_RISES] = {"-40", "-30", "-20", "-10", "-6", "-3", "-1"};
     static const char *const FALL[RDOF_BRAMP_FALLS] = {"-3", "-10", "-30"};
     struct rampx *x = c->ex->ramp;
-    char *o = bl->env_rec; /* under the lock */
-    const size_t cap = sizeof bl->env_rec;
+    char *o = x->rec ? x->rec : bl->env_rec; /* under the lock */
+    const size_t cap = x->rec ? RAMP_REC_TRACE : sizeof bl->env_rec;
     size_t k = (size_t)snprintf(o, cap, "{\"ramp\":{\"t\":%.6f,\"sc\":%lld,\"slot\":%d,\"kind\":\"%s\",\"first\":%s",
                                 x->p[i].t, (long long)llround(x->p[i].sc), x->p[i].slot, x->p[i].kind,
                                 x->p[i].first ? "true" : "false");
@@ -5233,6 +5329,14 @@ static void ramp_out(rdof_bl_t *bl, conn_t *c, int i, const rdof_bramp_res_t *r)
         k += (size_t)snprintf(o + k, cap - k, ",\"clipped\":null");
     else
         k += (size_t)snprintf(o + k, cap - k, ",\"clipped\":%ld", r->clipped);
+    if (x->rec) { /* longer than emit's line: straight to the output */
+        k = ramp_trace(o, cap, k, "trace", c->trig->ramp, false, x->tr);
+        k = ramp_trace(o, cap, k, "tail", c->trig->ramp, true, x->tr);
+        k += (size_t)snprintf(o + k, cap - k, "}}\n");
+        if (k >= cap || !put_bytes(c, o, k))
+            c->ex->dropped++;
+        return;
+    }
     snprintf(o + k, cap - k, "}}");
     if (!emit(bl, c, "%s", o))
         c->ex->dropped++;
@@ -5451,7 +5555,7 @@ static void bursts_done(rdof_bl_t *bl, conn_t *c, const char *reason, double now
     for (int i = 0; i < 9; i++)
         if (c->syncs[i] && m < sizeof syncs)
             m += (size_t)snprintf(syncs + m, sizeof syncs - m, "%s\"%s\":%d", m ? "," : "", SYNC_NAMES[i], c->syncs[i]);
-    char more[400] = "", tol[24] = "null";
+    char more[480] = "", tol[24] = "null";
     if (bl->burst_tol_ppm > 0)
         snprintf(tol, sizeof tol, "%.1f", c->freq_hz * bl->burst_tol_ppm * 1e-6);
     if (c->sent)
@@ -5460,6 +5564,12 @@ static void bursts_done(rdof_bl_t *bl, conn_t *c, const char *reason, double now
                  "\"level_dbfs\":{\"mean\":%.1f,\"max\":%.1f}",
                  c->first_t, 1e3 * (c->last_t - c->first_t), c->cfo_sum / c->sent, c->cfo_min, c->cfo_max, tol,
                  c->lvl_sum / c->sent, c->lvl_max);
+    if (c->raw_b) { /* its capture's port and gain, as they were */
+        char g[24];
+        const size_t n = strlen(more);
+        snprintf(more + n, sizeof more - n, ",\"rx_port\":%d,\"gain\":%s", raw_port_used(c),
+                 gain_json(c->gain, g, sizeof g));
+    }
     /* what the receiver lost while the stream ran (the whole receiver's, not this channel's alone): a burst missing
      * in a span with none lost wasn't on the air as the receiver could hear it */
     long l1[4];
@@ -5536,8 +5646,8 @@ static int raw_progress(rdof_bl_t *bl, conn_t *c, double now)
     if (c->raw_phase == 0) { /* waiting its turn */
         if (bl->raw_conn)
             return 0;
-        const int r = bl->p.raw_start(bl->p.ctx, c->raw_secs, c->raw_fs, c->raw_center, c->raw_gain, err,
-                                         sizeof err);
+        const int r = bl->p.raw_start(bl->p.ctx, c->raw_secs, c->raw_fs, c->raw_center, c->raw_gain, c->raw_port, err,
+                                      sizeof err);
         if (r > 0)
             return 0;
         if (r < 0) {
@@ -5549,6 +5659,7 @@ static int raw_progress(rdof_bl_t *bl, conn_t *c, double now)
         c->raw_phase = 1, c->raw_since = now;
     }
     if (c->raw_phase == 1) { /* the receiver is at it */
+        c->raw = (rdof_bl_raw_t){.gain_db = NAN};
         const int r = bl->p.raw_state(bl->p.ctx, &c->raw, err, sizeof err);
         if (r < 0 || (r == 0 && now - c->raw_since > c->raw_secs + RAW_LATE_S)) {
             fail(bl, c, "unavailable", "%s", err[0] ? err : "the raw capture never finished");
@@ -5558,6 +5669,8 @@ static int raw_progress(rdof_bl_t *bl, conn_t *c, double now)
         }
         if (r == 0)
             return 0;
+        if (isfinite(c->raw.gain_db)) /* the gain its port had, where the receiver said: the records' from here on */
+            c->gain = c->raw.gain_db;
         c->raw_phase = 2;
     }
     return 1;
@@ -5578,13 +5691,16 @@ static void tick_raw(rdof_bl_t *bl, conn_t *c, double now)
             char pp[256];
             put_ppm_at(pp, sizeof pp, &w, c->freq_hz);
             const double fs = c->raw.fs;
+            char g[24], pk[24];
             emit(bl, c,
-                 "{\"done\":{\"freq\":%.1f,\"center\":%.1f,\"fs\":%.1f,\"fmt\":\"cs16\",\"gain\":%.1f,%s,"
+                 "{\"done\":{\"freq\":%.1f,\"center\":%.1f,\"fs\":%.1f,\"fmt\":\"cs16\",\"gain\":%s,%s,"
                  "\"t0\":%.6f,\"sc0\":0,\"seconds\":%.6f,\"samples\":%ld,\"overflows\":0,\"gap_samples\":0,"
-                 "\"clip_pct\":%.3f,\"pre_s\":0,\"scale_db\":%.2f,\"raw\":true,\"bits\":%d,\"full_scale\":%.0f,\"source\":\"rfg\"}}",
-                 c->freq_hz, c->raw.center_hz, fs, c->gain, pp, c->raw.t0, (double)c->raw.n / fs, c->raw.n,
-                 c->raw.n ? 100.0 * (double)c->raw.clipped / (double)(2 * c->raw.n) : 0.0,
-                 20 * log10(c->raw.full_scale / 32768.0), c->raw.bits, c->raw.full_scale);
+                 "\"clip_pct\":%.3f,\"peak_dbfs\":%s,\"pre_s\":0,\"scale_db\":%.2f,\"raw\":true,\"rx_port\":%d,\"bits\":%d,"
+                 "\"full_scale\":%.0f,\"source\":\"rfg\"}}",
+                 c->freq_hz, c->raw.center_hz, fs, gain_json(c->gain, g, sizeof g), pp, c->raw.t0,
+                 (double)c->raw.n / fs, c->raw.n,
+                 c->raw.n ? 100.0 * (double)c->raw.clipped / (double)(2 * c->raw.n) : 0.0, peak_json(&c->raw, pk, sizeof pk),
+                 20 * log10(c->raw.full_scale / 32768.0), raw_port_used(c), c->raw.bits, c->raw.full_scale);
             c->state = C_DONE;
             raw_release(bl, ci);
             return;
@@ -5617,6 +5733,9 @@ static void op_bursts_raw(rdof_bl_t *bl, conn_t *c, int root, double now)
     get_window(bl, &w);
     const double mhz = jnum(bl, root, "freq", NAN), secs = jnum(bl, root, "seconds", 5),
                  asked = jnum(bl, root, "rate", 2.4e6);
+    const int port = req_rx_port(bl, c, root, true);
+    if (!port)
+        return;
     if (!w.running || w.fs <= 0) {
         fail(bl, c, "unavailable", "the receiver isn't running");
         return;
@@ -5650,12 +5769,14 @@ static void op_bursts_raw(rdof_bl_t *bl, conn_t *c, int root, double now)
     c->raw_b = true, c->raw_phase = 0;
     c->raw_secs = secs, c->raw_fs = fs, c->raw_center = center;
     c->raw_gain = jnum(bl, root, "gain", NAN);
-    if (isfinite(c->raw_gain))
-        c->gain = c->raw_gain;
+    c->gain = isfinite(c->raw_gain) ? c->raw_gain : w.gain_db;
+    c->raw_port = port;
+    c->raw = (rdof_bl_raw_t){.gain_db = NAN};
     c->state = C_ACTIVE;
     bl->n_bursts++;
-    emit(bl, c, "{\"ready\":%.3f,\"raw\":true,\"fs\":%.1f,\"center\":%.6f,\"seconds\":%.3f}",
-         bl->p.utc ? bl->p.utc(bl->p.ctx) : now, fs, rw.center_hz / 1e6, secs);
+    char g[24];
+    emit(bl, c, "{\"ready\":%.3f,\"raw\":true,\"fs\":%.1f,\"center\":%.6f,\"seconds\":%.3f,\"rx_port\":%d,\"gain\":%s}",
+         bl->p.utc ? bl->p.utc(bl->p.ctx) : now, fs, rw.center_hz / 1e6, secs, port, gain_json(c->gain, g, sizeof g));
 }
 
 static void trig_fir(const float *restrict taps, const float *restrict x, int h, float *yi, float *yq);
@@ -5678,9 +5799,11 @@ static void tick_bursts_raw(rdof_bl_t *bl, conn_t *c, double now)
         t->step = -2 * M_PI * (c->freq_hz - c->raw.center_hz + t->corr_hz) / fs;
         x->t0 = c->raw.t0;
         c->sc = 0, c->sc_end = (uint64_t)c->raw.n;
-        emit(bl, c, "{\"captured\":{\"t0\":%.6f,\"samples\":%ld,\"fs\":%.1f,\"center\":%.1f,\"clip_pct\":%.3f,\"bits\":%d}}",
+        char g[24], pk[24];
+        emit(bl, c, "{\"captured\":{\"t0\":%.6f,\"samples\":%ld,\"fs\":%.1f,\"center\":%.1f,\"clip_pct\":%.3f,\"bits\":%d,"
+                    "\"rx_port\":%d,\"gain\":%s,\"peak_dbfs\":%s}}",
              c->raw.t0, c->raw.n, fs, c->raw.center_hz, c->raw.n ? 100.0 * (double)c->raw.clipped / (double)(2 * c->raw.n) : 0.0,
-             c->raw.bits);
+             c->raw.bits, raw_port_used(c), gain_json(c->gain, g, sizeof g), peak_json(&c->raw, pk, sizeof pk));
     }
     const int d = t->d, nt = t->ntaps, h = (nt - 1) / 2;
     const float k = 1.0f / (float)(c->raw.full_scale > 0 ? c->raw.full_scale : 2048);
@@ -5689,7 +5812,7 @@ static void tick_bursts_raw(rdof_bl_t *bl, conn_t *c, double now)
     get_window(bl, &w);
     long budget = 1L << 18; /* inputs a tick: the board's other work goes on between */
     while (budget > 0 && c->sc < c->sc_end) {
-        if (room(c) < 4096)
+        if (room(c) < (x->ramp && x->ramp->rec ? 4 * (size_t)RAMP_REC_TRACE : 4096))
             return; /* the client is behind: later */
         long got = (long)(c->sc_end - c->sc);
         if (got > RAW_SAMPLES)

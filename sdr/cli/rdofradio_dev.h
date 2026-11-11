@@ -75,6 +75,13 @@ struct rdofradio_dev {
      * raw_untune puts back what raw_tune found. The TX shares the rate. 0, or -1 with why in err. */
     int (*raw_tune)(rdofradio_dev_t *d, double rate, double lo_hz, double *got, char *err, size_t cap);
     int (*raw_untune)(rdofradio_dev_t *d);
+    /* A raw capture's receive port. rx_ports: how many the device has to take one from (0 or 1: the receiver's own
+     * alone; 2: an AD936x in its two-receiver mode). raw_port, port 2: the second port at gain_db, fixed (its gain
+     * control off), for the raw_fill that follows, with the gain the chip then reports in *got_db; the receiver's own
+     * port, its gain and its gain control aren't touched. Port 1: raw_fill from the receiver's port again, the second
+     * port's gain and gain control as they were found. 0, or -1 with why in err. NULL: one port. */
+    int rx_ports;
+    int (*raw_port)(rdofradio_dev_t *d, int port, double gain_db, double *got_db, char *err, size_t cap);
     /* The transmit buffer anew, empty (after a rate change); 0 or -1 */
     int (*tx_restart)(rdofradio_dev_t *d);
     int (*rx_resume)(rdofradio_dev_t *d);

@@ -315,6 +315,18 @@ target_include_directories(rdof_soapy_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(rdof_soapy_tests PRIVATE m)
 add_test(NAME rdof_soapy_tests COMMAND rdof_soapy_tests)
 
+# rdofradio's libiio device against a fake libiio: a raw capture's receive port (the second port's gain, its samples).
+add_executable(rdof_iio_tests test_iio.c ../sdr/cli/rdofradio_iio.c)
+target_include_directories(rdof_iio_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim ../sdr/cli ../sdr/include ../common/include)
+target_link_libraries(rdof_iio_tests PRIVATE rdof_sdr m)
+set_target_properties(rdof_iio_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(rdof_iio_tests PRIVATE -Wall -Wno-unused-parameter)
+if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    target_compile_options(rdof_iio_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(rdof_iio_tests PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME rdof_iio_tests COMMAND rdof_iio_tests)
+
 # rdofradio --mmdvm --sim-sdr --bench against fakemodem: the MMDVM + SDR bench end to end, no RF.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)

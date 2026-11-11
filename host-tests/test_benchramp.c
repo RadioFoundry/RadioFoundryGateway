@@ -205,6 +205,83 @@ static void test_wait_and_lost(void)
     rdof_bramp_free(r);
 }
 
+/* A trace's point nearest t ms */
+static float tr_at(const float *v, int n, double t0, double dt, double t)
+{
+    long i = lround((t - t0) / dt);
+    return v[i < 0 ? 0 : i >= n ? n - 1 : i];
+}
+
+/* The envelope about the edges, for a plot: on rise_ms's and fall_ms's zeros, against settled */
+static void test_trace(void)
+{
+    run_t rn = {rdof_bramp_new(RATE, D)};
+    float v[RDOF_BRAMP_TRACE_MAX];
+    double t0 = 0, dt = 0;
+    CHECK(rdof_bramp_trace(rn.r, false, v, RDOF_BRAMP_TRACE_MAX, &t0, &dt) == 0, "nothing measured, no trace");
+    make(&rn, -0.5, OVER);
+    rdof_bramp_res_t o;
+    measure(&rn, 2, &o);
+    int n = rdof_bramp_trace(rn.r, false, v, RDOF_BRAMP_TRACE_MAX, &t0, &dt);
+    CHECK(n == 289 || n == 288, "6 ms at 48 kS/s: %d", n);
+    NEAR(dt, 1 / 48.0, 1e-9);
+    CHECK(t0 >= -4.0 && t0 < -4.0 + dt, "starts on the first output at or after -4 ms: %.4f", t0);
+    CHECK(t0 + (n - 1) * dt <= 2.0 && t0 + n * dt > 2.0, "ends on the last at or before +2 ms: %.4f", t0 + (n - 1) * dt);
+    for (int i = 0; i < n; i++)
+        CHECK(v[i] >= -60.0f, "no lower than -60: %.1f at %d", (double)v[i], i);
+    CHECK(tr_at(v, n, t0, dt, -3.0) < -50, "quiet before: %.1f", (double)tr_at(v, n, t0, dt, -3.0));
+    NEAR(tr_at(v, n, t0, dt, -0.5 + 0.06), 8 * exp(-0.06 / 0.8), 1.2);  /* keyed 0.5 ms early, 8 dB over */
+    NEAR(tr_at(v, n, t0, dt, 1.9), 8 * exp(-2.4 / 0.8), 0.5);
+    double x3 = NAN; /* its -3 dB crossing is where rise_ms has it (the 0.1 ms mean moves a 0.3 ms ramp little) */
+    for (int i = 0; i + 1 < n && isnan(x3); i++)
+        if (v[i] < -3 && v[i + 1] >= -3)
+            x3 = t0 + dt * (i + (-3 - v[i]) / (v[i + 1] - v[i]));
+    NEAR(x3, o.rise_ms[5], 0.05);
+    n = rdof_bramp_trace(rn.r, true, v, RDOF_BRAMP_TRACE_MAX, &t0, &dt);
+    CHECK((n == 289 || n == 288) && t0 >= -2.0 && t0 < -2.0 + dt, "the tail, -2 to +4 ms: %d from %.4f", n, t0);
+    NEAR(tr_at(v, n, t0, dt, -1.0), 0, 0.5);
+    double y3 = NAN; /* off from 0.1 ms after the last symbol, 60 dB in 0.3 ms */
+    for (int i = 0; i + 1 < n && isnan(y3); i++)
+        if (v[i] >= -3 && v[i + 1] < -3)
+            y3 = t0 + dt * (i + (-3 - v[i]) / (v[i + 1] - v[i]));
+    NEAR(y3, o.fall_ms[0], 0.05);
+    CHECK(tr_at(v, n, t0, dt, 0.25) < -15 && tr_at(v, n, t0, dt, 0.25) > -35, "half way down: %.1f", (double)tr_at(v, n, t0, dt, 0.25));
+    CHECK(tr_at(v, n, t0, dt, 2.0) < -50, "quiet after: %.1f", (double)tr_at(v, n, t0, dt, 2.0));
+    CHECK(rdof_bramp_trace(rn.r, false, v, 100, &t0, &dt) == 100 && t0 < -3.9, "no more than there's room for, from the start");
+    uint8_t raw[33] = {0};
+    CHECK(rdof_bramp_measure(rn.r, -1000, raw, -60, true, &o) == RDOF_BRAMP_LOST, "a lost burst");
+    CHECK(rdof_bramp_trace(rn.r, false, v, RDOF_BRAMP_TRACE_MAX, &t0, &dt) == 0, "has no trace, nor the one before's");
+    rdof_bramp_free(rn.r);
+
+    /* a carrier from 2 ms before the first symbol to 2 ms after the last, where the samples start and end: shorter */
+    rdof_bramp_t *r = rdof_bramp_new(RATE, D);
+    for (int i = 0; i < 33; i++)
+        raw[i] = (uint8_t)(urand() * 256);
+    double ph = 0;
+    const long p0 = 96;
+    for (long i = 0; i < p0 + 1320 + 96; i++) {
+        const long k = (i - p0) / SPS;
+        double f = 0;
+        if (i >= p0 && k < 132) {
+            const int dib = (raw[k / 4] >> (6 - 2 * (k % 4))) & 3;
+            f = (dib == 1 ? 3 : dib == 0 ? 1 : dib == 2 ? -1 : -3) * 648.0;
+        }
+        ph += 2 * M_PI * f / RATE;
+        rdof_bramp_push(r, (uint64_t)i * D, (float)cos(ph), (float)sin(ph), 0);
+    }
+    CHECK(rdof_bramp_measure(r, (p0 + 660.0) * D, raw, -60, true, &o) == RDOF_BRAMP_OK, "measures at the stream's end");
+    n = rdof_bramp_trace(r, false, v, RDOF_BRAMP_TRACE_MAX, &t0, &dt);
+    /* (the fit places an unfiltered burst to a few outputs) */
+    CHECK(n >= 187 && n <= 195, "2 ms before, 2 after: %d", n);
+    NEAR(t0, -2.0, 0.09);
+    NEAR(v[0], 0, 0.3);
+    n = rdof_bramp_trace(r, true, v, RDOF_BRAMP_TRACE_MAX, &t0, &dt);
+    CHECK(n >= 187 && n <= 195, "the tail ends with the samples: %d", n);
+    CHECK(t0 >= -2.0 && t0 < -2.0 + dt, "from -2 ms: %.4f", t0);
+    NEAR(t0 + (n - 1) * dt, 2.0, 0.09);
+    rdof_bramp_free(r);
+}
+
 /* The modulator's bursts through the demodulator: the burst's position, less RDOF_DEMOD_LAG, is its first symbol's
  * center, and from there the fit has nothing to move (without it, it starts 0.83 ms late, past its +-0.42 ms reach, and
  * settled on a lobe off by ~0.4 ms or more, by the burst's content). */
@@ -273,6 +350,7 @@ int main(void)
     test_late();
     test_no_edges();
     test_wait_and_lost();
+    test_trace();
     test_demod_seed();
     printf("%s\n", fails ? "benchramp: FAILED" : "benchramp: ok");
     return fails ? 1 : 0;

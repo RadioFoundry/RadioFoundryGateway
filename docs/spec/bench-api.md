@@ -473,7 +473,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 
 | op | request | replies |
 |---|---|---|
-| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
+| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
 | `status` | | `sdr`, `receiver` (`seconds`, `overflows`, `clip_pct`, `dsp_skipped`, `decode_dropped`, `captures`), `held`, `waiting`, `sessions`, `tx` (section 7's) |
 | `session` | `label`, `expect_s`, `max_s` | `{"session": ID, "label"}`, then nothing until the connection closes (the session ends with it) or the session's `max_s` runs out (`{"ended": "max_s"}`) |
 | `claim` | `session`, `freqs`, `caps`, `wait_max` | queued / granted, `{"claimed": [MHz], "window"}` |
@@ -484,7 +484,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 | `bursts` | `session`, `freq`, `seconds`, `max_bursts`, `until_end`, `cc`, `soft` | `{"ready": t0}`, `{"burst": record}`, `{"done": summary}`, or `no_signal` |
 | `listen` | `freq`, `seconds` | `{"burst": record}` |
 | `stop` | `job` (a `run`'s `started` ID), `session` (the job's, when it has one) | `{"stopped": ID}`; `bad_request` when no such job runs, `refused` for another session's job or an `outbound` |
-| `capture` | `session`, `freq`, `seconds`, `pre_s`, `gain`, `mode`, `offset_khz` | `{"ready": t0, "shared": true, "center": MHz, "pre_s", "fs", "sc0"}` (sc0: the first sample's, so a client places every frame, gaps as zeros), `{"iq": {"seq", "n", "sc", "flags"}, "bytes": N}` + cs8 samples, `{"done": meta}` |
+| `capture` | `session`, `freq`, `seconds`, `pre_s`, `gain`, `mode`, `offset_khz`; with `raw`: `rate`, `rx_port` | `{"ready": t0, "shared": true, "center": MHz, "pre_s", "fs", "sc0"}` (sc0: the first sample's, so a client places every frame, gaps as zeros), `{"iq": {"seq", "n", "sc", "flags"}, "bytes": N}` + cs8 samples, `{"done": meta}` |
 | `trigger` | `session`, `freq`, `bw`, `pre_s`, `post_s`, `threshold_db`, `min_ms`, `timeout_s`, `fmt`, `until_end`, `max_s`, `floor_db`, `floor_s` | `{"armed": {"floor_db", "rate"}}`, `{"iq": ...}` + samples (`sc` the channel sample's index), `{"done": meta}`, or `no_signal` |
 | `track` | `session`, `freq`, `mode` (`fm`, `4fsk`), `bw`, `interval_ms`, `line_ms`, `threshold_db`, `min_ms`, `timeout_s`, `max_s`, `post_s`, `drift_s`, `floor_db`, `floor_s` | `{"armed": {"floor_db", "rate"}}`, `{"track": line}` an interval, `{"done": summary}`, or `no_signal` (section 14.8) |
 | `activity`, `burstlog`, `bridge` | | `unsupported` |
@@ -646,6 +646,24 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   count keep real time: a transmission keeps going, and a capture can catch its own board's. No reboot, and the bitstream stays.
   `meta` is as `capture`'s, with `fmt` `"cs16"`, `raw` `true`, `bits` 12, `full_scale` 2048, `clip_pct` (the rails, I and Q),
   `scale_db` -24.08 (a level from cs16 scaled by 32768, less this, is the ADC's dBFS). `t0` comes from when the DMA block ended.
+  `gain` in a raw capture's `meta` is the gain the chip reports for it (`null` when the front end can't say), `peak_dbfs` its
+  largest I or Q against full scale (`null` when nothing measured it), `rx_port` the port it came from. `ready` has `rx_port`
+  and `gain` (the gain asked for; `null`: the receiver's own).
+- `rx_port` (1 or 2, default 1) picks the receive port a raw capture takes, on a front end with two (`info`'s `rx_ports` is
+  2 and `features` says `rx_port`): `rfgbench.py capture --raw --rx-port 2 --gain G`, and the same on `dmr-bursts --raw`.
+  Port 1 is the receiver's own. Port 2 is the chip's second receive input, for a signal wired to it through fixed
+  attenuation: the capture runs at `gain` (dB) with that port's gain control in manual, so `gain` is required with it. The
+  receiver's own port keeps its gain and its gain control, and the second port's gain and gain control go back to what they
+  were after the capture. Only the port's own two DMA channels are on for the capture, so its samples are the same 4 bytes
+  as port 1's and `rate` has the same limits; a design that keeps other channels on gives wider samples, and the port's I
+  and Q are picked out of each. `clip_pct`, `peak_dbfs` and every level are the captured port's. The refusals:
+
+  | Request | Error |
+  |---|---|
+  | `rx_port` not 1 or 2 | `bad_request` |
+  | `rx_port` 2 without a numeric `gain` | `bad_request` |
+  | `rx_port` 2 on a front end with one port (`rx_ports` 1) | `unsupported` |
+  | `rx_port` 2 without `raw` | `unsupported`: the receiver's own stream is port 1's |
 - `bursts` with `"ramp": true` (it implies `envelope`) also measures each burst's PA ramp on the gateway, with no I/Q streamed.
   The figures are those of 14.8.2, against the burst's own settled level and payload; the burst's decoded symbols place it, so
   voice B-F are placed as well as a burst with a sync. Each is a record once what follows the burst is in (about 24 ms after its
@@ -658,18 +676,45 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   "lost", "dropped", "edge_res_us"}`; `lost` bursts' samples had gone, `dropped` ones went unmeasured because too many were
   waiting. `edge_res_us` is what the channel's bandwidth allows: set `env_bw` wider to see a faster edge. `info`'s `features` says
   `bursts_ramp`. It keeps the channel's last 0.68 s of outputs (256 KB, PSRAM on a board).
+- `bursts` with `"ramp": true, "trace": true` adds the envelope about each burst's two edges to its `ramp` record, for a plot
+  of the PA's ramp: `"trace": {"t0_ms", "dt_ms", "db": [...]}` about its start and `"tail": {...}`, the same, about its end.
+  Without `ramp`, `trace` is ignored. `info`'s `features` says `bursts_trace`. It works the same on a live stream and with `raw`.
+
+  | | `trace` | `tail` |
+  |---|---|---|
+  | time 0 | the leading edge of the burst's first symbol: `rise_ms`'s zero | the trailing edge of its last symbol: `fall_ms`'s zero |
+  | span | -4.0 to +2.0 ms | -2.0 to +4.0 ms |
+
+  Negative is before, as in `rise_ms` and `fall_ms`: a carrier that reaches -3 dB 0.3 ms before the first symbol has
+  `rise_ms["-3"]` -0.3 and crosses -3 dB at -0.3 ms in `trace`. `db[i]` is at `t0_ms + i * dt_ms`. `t0_ms` is the first point's
+  time, the first output at or after the span's start, so it is within a step of -4.0 (`tail`: -2.0), not on it. `dt_ms` is one
+  output of the channel: 1000 / `rate` of the summary's `envelope`, 0.020833 ms at 48 kS/s (a raw capture at a multiple of 48000
+  S/s, or a live stream at a rate 48000 divides), 289 points a trace. Each point is the 0.1 ms envelope the figures are taken
+  from (`overshoot_db`, `settled_db`; the mean power of the outputs within 0.05 ms, 5 of them at 48 kS/s), nothing smoother, in
+  dB against the burst's `settled_db`, one decimal, no lower than -60.0. The crossings of `rise_ms` and `fall_ms` are of the
+  outputs themselves, placed where that envelope holds: on an edge that takes 0.3 ms or more a trace's crossing is within a few
+  hundredths of a ms of them; a faster edge looks up to 0.1 ms wider in the trace. As the figures, a trace is what `env_bw`
+  lets through (`edge_res_us`).
+
+  A trace is shorter where the samples kept start or end inside its span (a burst at the start or end of a capture): the points
+  there are left out and `t0_ms` is the first one's time. At most 320 points go, the later ones left out (an output rate over
+  53 kS/s). `null`: no point of the span is kept. A record with both is about 4 KB (289 points each), against 0.7 KB
+  without, so the stream takes a capture's output buffer (256 KB, PSRAM on a board) and 9 KB more while it runs; a record that
+  finds no room is counted in the envelope's `dropped`. `rfgbench.py dmr-bursts --trace` (it implies `--ramp`).
 - `bursts` with `"raw": true` does the same from a raw capture of its own (as `capture`'s, above) instead of the receiver's
-  channel: `rfgbench.py dmr-bursts --raw [--ramp] [--rate R]`. Anywhere the front end tunes, at `rate` (a multiple of 48000 in
+  channel: `rfgbench.py dmr-bursts --raw [--ramp] [--rate R] [--gain G] [--rx-port N]`. Anywhere the front end tunes, at `rate` (a multiple of 48000 in
   528000-61440000 S/s, default 2400000), `seconds` long (default 5). Once the samples are in, the gateway mixes the channel to
   0 Hz, filters it to `env_bw` and takes it to 48 kS/s (as the envelope's cut), runs its own DMR decoder on that, and sends the
   bursts, the envelope's segments and, with `ramp`, the ramps, as a live stream's: only the results go, no I/Q. `ready` adds
-  `raw`, `fs` and `center` (MHz); `{"captured": {"t0", "samples", "fs", "center", "clip_pct", "bits"}}` comes when the samples
-  are in (`clip_pct`: the ADC's own rails, I and Q), then the records, then `done` (`reason` `"time"`; `complete` is about the
+  `raw`, `fs`, `center` (MHz), `rx_port` and `gain` (as asked; `null`: the receiver's own); `{"captured": {"t0", "samples", "fs",
+  "center", "clip_pct", "bits", "rx_port", "gain", "peak_dbfs"}}` comes when the samples
+  are in (`clip_pct`: the ADC's own rails, I and Q; `gain`: what the chip reports for the capture; `peak_dbfs`: its largest I
+  or Q against full scale), then the records, then `done` (`reason` `"time"`, with the capture's `rx_port` and `gain` again; `complete` is about the
   decoding alone: the receiver's own losses during the capture aren't its). The burst's `sc` counts the capture's samples from
   0, `t` from its `t0`; the floor is learned over the capture's first `floor_s` (give `floor_db` when it starts keyed).
   `cfo_hz` is from the channel's center, the crystal taken out as the receiver's. The receiver is deaf for the capture, as a
   raw `capture` makes it; the processing after runs beside it (a quarter million samples a tick). `info`'s `features` says
-  `bursts_raw`.
+  `bursts_raw`. `gain` and `rx_port` are a raw `capture`'s (above).
 
 ### 14.3 Jobs
 
@@ -1444,6 +1489,8 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `bursts`, `listen` (with the envelope option) | yes, on the LR2021 stream | yes | yes, on the SDR | no: no receiver |
 | `capture`, `trigger`, `track`: cs8 wideband | yes, the LR2021's rate | yes | yes, cs8 is the RTL's own 8 bits | no |
 | `capture`, `trigger`: channel taps, cs16 | yes | yes | yes | no |
+| `capture`, `bursts`: `raw` | no (`unsupported`) | with the FPGA channelizer (`--fpga-chz`) | no (`unsupported`) | no |
+| `raw` with `rx_port` 2 | no (`unsupported`) | with the FPGA channelizer, the chip in its two-receiver mode and a design whose receive DMA has the second port's channels (`info`'s `rx_ports` is 2); else `unsupported` | no (`unsupported`) | no |
 | `rx`: FM, AM | yes | yes | yes, on the SDR | no |
 | `tune`: center, taps | yes | yes | yes | no |
 | `tune`: gain | yes | yes | yes | no |

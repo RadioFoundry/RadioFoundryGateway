@@ -1097,10 +1097,13 @@ a private test network. Code: `bench_api.c`, `bench_radio.c`, `bench_tx.c`; the 
 - DMR transmit (`WS /tx`) through the SDR's modem or an MMDVM bench radio, only on what `"bench": {"tx": {...}}`
   allows.
 - PA ramps: `tools/bench/burstramp.py` measures a transmitter's ramps burst by burst from a capture (spec §14.8.2). A
-  `bursts` stream with `"ramp": true` measures them on the board (`rfgbench.py dmr-bursts --ramp`, spec §14.2).
+  `bursts` stream with `"ramp": true` measures them on the board (`rfgbench.py dmr-bursts --ramp`, spec §14.2);
+  `--trace` adds the envelope about each burst's start and end to its ramp record, for a plot.
 - PlutoSDR raw captures: `rfgbench.py capture --raw [--rate R]` takes a PlutoSDR's ADC samples, 12 bits, over the
   bench port, at a rate of its own if asked; `rfgbench.py dmr-bursts --raw --ramp [--rate R]` decodes and measures a
-  raw capture on the board and sends only the results (spec §14.2).
+  raw capture on the board and sends only the results (spec §14.2). On a front end with two receive ports (a
+  PlutoSDR in its two-receiver mode), `--rx-port 2 --gain G` on either takes the capture from the second port at that
+  fixed gain; the receiver's own port is left as it was.
 
 **The line protocol** on TCP `CONFIG_RDOF_BENCH_LINE_PORT` (7373; spec §14, `bench_line.c`), for
 `tools/bench/rfgbench.py`:

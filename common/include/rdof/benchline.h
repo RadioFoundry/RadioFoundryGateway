@@ -91,11 +91,16 @@ enum {
 };
 
 /* A frequency the bench lists. Receiver channels come first, in the receiver's order (ch is their index). */
-/* A raw capture, ready: n samples at fs, the first at UTC t0; those at the rails; the ADC's full scale, in counts */
+/* A raw capture, ready: n samples at fs, the first at UTC t0; those at the rails; the ADC's full scale, in counts.
+ * rx_port: the receive port they're from (0: the one asked); gain_db: the gain that port had, as the device reported
+ * it (NAN: not known, the one asked stands); peak: the largest I or Q, in counts (0: not measured). */
 typedef struct {
     long n, clipped;
     double fs, t0, full_scale, center_hz;
     int bits;
+    int rx_port;
+    double gain_db;
+    long peak;
 } rdof_bl_raw_t;
 
 typedef struct {
@@ -389,8 +394,13 @@ typedef struct {
      * running (try again), -1 it can't (why in err). raw_state: 0 still running, 1 ready (*info), -1 failed (why in err).
      * raw_read: its samples [at, at + n) into out. raw_close: done with them.
      * fs_hz: its rate (0: the receiver's); center_hz: where it's tuned (NAN: where the receiver is); gain_db: the RX
- * gain for it, the receiver's own again after (NAN: as it is). */
-    int (*raw_start)(void *ctx, double seconds, double fs_hz, double center_hz, double gain_db, char *err, size_t cap);
+     * gain for it, the receiver's own again after (NAN: as it is). rx_port: the receive port its samples come from, 1
+     * the receiver's own; 2 and up another of the front end's, at gain_db (fixed, never NAN there), the receiver's own
+     * port and gain untouched. raw_ports (optional; NULL: 1): how many ports a raw capture can be from; the engine
+     * refuses a port past it, so raw_start sees only those. */
+    int (*raw_start)(void *ctx, double seconds, double fs_hz, double center_hz, double gain_db, int rx_port, char *err,
+                     size_t cap);
+    int (*raw_ports)(void *ctx);
     int (*raw_state)(void *ctx, rdof_bl_raw_t *info, char *err, size_t cap);
     void (*raw_read)(void *ctx, long at, int16_t *out, long n);
     void (*raw_close)(void *ctx);

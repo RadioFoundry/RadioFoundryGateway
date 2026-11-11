@@ -4053,7 +4053,9 @@ static void advertise_web(int port)
 static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap);
 static int bl_tune_state(void *ctx, char *why, size_t cap);
 static void bl_untune(void *ctx);
-static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, char *err, size_t cap);
+static int bl_raw_ports(void *ctx);
+static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, int rx_port, char *err,
+                        size_t cap);
 static int bl_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap);
 static void bl_raw_read(void *ctx, long at, int16_t *out, long n);
 static void bl_raw_close(void *ctx);
@@ -4135,7 +4137,7 @@ static void bench_start(void)
                   stays, filler, for the sample count the bursts' times come from */
         p.iq_read = NULL, p.iq_filled = NULL, p.iq_warm = NULL, p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
         p.ch_close = bl_ch_close, p.raw_start = bl_raw_start, p.raw_state = bl_raw_state, p.raw_read = bl_raw_read,
-        p.raw_close = bl_raw_close, p.raw_demod = bl_raw_demod;
+        p.raw_close = bl_raw_close, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
     BL.bl = rdof_bl_new(&p);
     if (BL.bl) { /* the ipgw op's mode routed: the TUN device, when this host can make one */
         static const rdof_bl_route_t rt = {.open = bl_route_open, .recv = bl_route_recv, .send = bl_route_send,
@@ -5376,6 +5378,9 @@ static struct {
     int16_t *buf;
     double t0, t_fill, fs, center; /* its rate; where it's tuned, NAN: where the receiver is */
     double gain;                   /* its RX gain, the receiver's again after; NAN: the receiver's */
+    int port;                      /* the receive port it's from: 2 the device's second (at gain, fixed), else the receiver's */
+    double gain_used;              /* the gain its port had, as the device reported it; NAN: not known */
+    long peak;                     /* its largest I or Q, counts */
     long long made;
     char err[160];
 } RAW;
@@ -5619,14 +5624,27 @@ static void *raw_thread(void *arg)
     if ((off_rate || retune) && dev->raw_tune(dev, off_rate ? RAW.fs : 0, retune ? RAW.center : 0, &fs, err, sizeof err))
         rc = -1;
     RAW.fs = fs;
-    const bool gained = !rc && isfinite(RAW.gain);
+    /* the second port: its own gain, fixed; the receiver's port keeps its gain and gain control */
+    const bool second = RAW.port == 2, ported = !rc && second;
+    const bool gained = !rc && !second && isfinite(RAW.gain);
+    double used = NAN;
+    if (ported && dev->raw_port(dev, 2, RAW.gain, &used, err, sizeof err))
+        rc = -1;
     if (gained && dev->set_rx_gain(dev, RAW.gain)) {
         snprintf(err, sizeof err, "the gain %.1f dB: %.100s", RAW.gain, dev->error);
         rc = -1;
     }
+    if (!rc && !second)
+        used = dev->rx_gain(dev); /* as the chip has it: the one asked, or where its gain control stands */
+    RAW.gain_used = used;
     long after = 0;
     if (!rc)
         rc = dev->raw_fill(dev, n, fs, buf, &after, err, sizeof err);
+    if (ported) { /* the receiver's port for the next capture, whether or not this one came */
+        char e0[160] = "";
+        if (dev->raw_port(dev, 1, NAN, NULL, e0, sizeof e0))
+            say("raw capture: the second port's gain didn't come back: %s\n", e0);
+    }
     if (gained && dev->set_rx_gain(dev, raw_gain_back())) {
         say("raw capture: the receiver's gain didn't come back: %s\n", dev->error);
         exit(1); /* run.sh starts it again */
@@ -5714,11 +5732,15 @@ static void *raw_thread(void *arg)
         pthread_mutex_unlock(&W.mu);
     }
     atomic_store(&RAW.fill, false);
-    long clip = 0;
+    long clip = 0, peak = 0;
     if (!rc)
-        for (long i = 0; i < 2 * n; i++)
+        for (long i = 0; i < 2 * n; i++) {
+            const long a = buf[i] < 0 ? -(long)buf[i] : buf[i];
             clip += buf[i] >= 2047 || buf[i] <= -2048;
-    RAW.clipped = clip;
+            if (a > peak)
+                peak = a;
+        }
+    RAW.clipped = clip, RAW.peak = peak;
     snprintf(RAW.err, sizeof RAW.err, "%s", err);
     if (atomic_load(&RAW.closing)) { /* its client went: nothing to keep */
         free(buf);
@@ -5730,13 +5752,29 @@ static void *raw_thread(void *arg)
     return NULL;
 }
 
-static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, char *err, size_t cap)
+/* the receive ports a raw capture can be from */
+static int bl_raw_ports(void *ctx)
+{
+    (void)ctx;
+    return dev && dev->raw_fill && dev->raw_port && dev->rx_ports > 1 ? dev->rx_ports : 1;
+}
+
+static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, int rx_port, char *err,
+                        size_t cap)
 {
     (void)ctx;
     if (atomic_load(&RAW.state))
         return 1;
     if (!dev || !dev->raw_fill) {
         snprintf(err, cap, "this device can't hand over its ADC's samples");
+        return -1;
+    }
+    if (rx_port > 1 && rx_port > bl_raw_ports(NULL)) {
+        snprintf(err, cap, "this device has no receive port %d", rx_port);
+        return -1;
+    }
+    if (rx_port > 1 && !isfinite(gain)) {
+        snprintf(err, cap, "receive port %d needs a gain", rx_port);
         return -1;
     }
     if (fs > 0 && fs != R.rate && !dev->raw_tune) {
@@ -5748,6 +5786,7 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
         return -1;
     }
     RAW.fs = fs > 0 ? fs : R.rate, RAW.center = center, RAW.gain = gain;
+    RAW.port = rx_port > 1 ? rx_port : 1, RAW.gain_used = NAN, RAW.peak = 0;
     const long n = lround(seconds * RAW.fs);
     int16_t *buf = malloc((size_t)n * 4);
     if (!buf) {
@@ -5780,7 +5819,8 @@ static int bl_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap)
     if (st != 2)
         return 0;
     *o = (rdof_bl_raw_t){.n = RAW.n, .clipped = RAW.clipped, .fs = RAW.fs, .t0 = RAW.t0, .full_scale = 2048, .bits = 12,
-                         .center_hz = isfinite(RAW.center) ? RAW.center : R.rx.center_hz};
+                         .center_hz = isfinite(RAW.center) ? RAW.center : R.rx.center_hz,
+                         .rx_port = RAW.port, .gain_db = RAW.gain_used, .peak = RAW.peak};
     return 1;
 }
 

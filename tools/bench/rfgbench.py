@@ -16,7 +16,9 @@ the daemon's client only changes the command it runs.
     rfgbench.py ... hold --session ID [--expect S] [--max S] [--wait-max S]
     rfgbench.py ... run [--session ID] [--modem] [--expect S] [--kind K] -- [python] bench_tx.py ARGS...
     rfgbench.py ... capture [--session ID] --freq MHz --seconds S --out FILE [--pre S] [--gain dB] [--offset-khz K]
+                                [--raw [--rate R] [--rx-port N]]
     rfgbench.py ... dmr-bursts --freq MHz [--seconds S] [--bursts N] [--until-end] [--cc CC] [--envelope] [--out FILE]
+                                [--raw [--rate R] [--gain dB] [--rx-port N]]
     rfgbench.py ... listen --freq MHz [--seconds S]
     rfgbench.py ... capture-trigger --freq MHz --out FILE [--bw Hz] [--pre S] [--post S] [--timeout S] ...
     rfgbench.py ... track --freq MHz [--mode fm|4fsk] [--interval-ms MS] [--timeout S] [--max-s S] [--out FILE]
@@ -720,16 +722,19 @@ def cmd_dmr_bursts(a) -> int:
             print(f"READY {time.strftime('%H:%M:%S', time.localtime(t0))}.{int(t0 * 1000) % 1000:03d} t0={t0:.3f}",
                   file=sys.stderr, flush=True)
             if a.raw:
-                print(f"raw: {a.seconds:g} s at {d.get('fs', 0) / 1e6:g} MS/s, front end at {d.get('center', 0):.6f} MHz "
-                      "(the receiver deaf meanwhile); then decoded on the gateway", file=sys.stderr, flush=True)
+                print(f"raw: {a.seconds:g} s at {d.get('fs', 0) / 1e6:g} MS/s, front end at {d.get('center', 0):.6f} MHz"
+                      f"{port_gain(d)} (the receiver deaf meanwhile); then decoded on the gateway", file=sys.stderr,
+                      flush=True)
             elif a.seconds and not a.until_end:   # the gateway ends it at --seconds; this is in case it doesn't
                 timer.append(threading.Timer(a.seconds + 5.0, lambda: hold["conn"].end()))
                 timer[0].daemon = True
                 timer[0].start()
         elif "captured" in d:                     # --raw: the samples are in; the bursts follow
             cap = d["captured"]
+            peak = cap.get("peak_dbfs")
             print(f"captured {cap['samples']} samples at {cap['fs'] / 1e6:g} MS/s ({cap['bits']} bits, "
-                  f"{cap['clip_pct']:.3f} % at the ADC's rails)", file=sys.stderr, flush=True)
+                  f"{cap['clip_pct']:.3f} % at the ADC's rails{'' if peak is None else f', peak {peak:.1f} dBFS'})"
+                  f"{port_gain(cap)}", file=sys.stderr, flush=True)
             out.write(json.dumps({"captured": cap}) + "\n")
             out.flush()
         elif "burst" in d:
@@ -774,9 +779,12 @@ def cmd_dmr_bursts(a) -> int:
         rc = stream(a.where, {"op": "bursts", "session": a.session, "freq": a.freq, "seconds": a.seconds,
                               "max_bursts": a.bursts, "until_end": a.until_end, "cc": a.cc, "soft": a.soft,
                               "wait_max": a.wait_max, **({"envelope": True} if a.envelope else {}),
-                              **({"ramp": True} if a.ramp else {}),
-                              **({"raw": True, **({"rate": a.rate} if a.rate else {})} if a.raw else {})}, on, hold,
-                    soft_end=True)
+                              **({"ramp": True} if a.ramp or a.trace else {}),
+                              **({"trace": True} if a.trace else {}),
+                              **({"raw": True, **({"rate": a.rate} if a.rate else {}),
+                                  **({"gain": a.gain} if a.gain is not None else {}),
+                                  **({"rx_port": a.rx_port} if a.rx_port is not None else {})} if a.raw else {})},
+                    on, hold, soft_end=True)
         if not hold["done"] and rc == 0:          # the stream ended with no summary: one from here
             s = {"bursts": n[0], "freq": a.freq * 1e6, "reason": "the gateway stopped answering"
                  if timer else "the connection ended"}
@@ -832,8 +840,11 @@ def write_iq(a, req: dict, fmt_bytes: int) -> int:
             f.close()
             with open(out + ".json", "w") as j:
                 json.dump(m, j, indent=1)
+            peak = m.get("peak_dbfs")
             print(f"wrote {m['seconds']:.2f} s of {m['freq'] / 1e6:.5f} MHz (tuned {m['center'] / 1e6:.5f}) to {out}"
-                  f" ({m.get('overflows', 0)} overflows, ADC clipping {m.get('clip_pct', 0):.2f} %)", flush=True)
+                  f" ({m.get('overflows', 0)} overflows, ADC clipping {m.get('clip_pct', 0):.2f} %"
+                  f"{'' if peak is None else f', peak {peak:.1f} dBFS'}){port_gain(m) if m.get('raw') else ''}",
+                  flush=True)
             if m.get("clip_pct", 0) > 1.0:
                 print(f"WARNING: {m['clip_pct']:.1f} % of I/Q samples at the ADC rails: the capture is saturated",
                       flush=True)
@@ -850,7 +861,26 @@ def write_iq(a, req: dict, fmt_bytes: int) -> int:
     return rc
 
 
+def port_gain(d) -> str:
+    """A raw capture's receive port and gain, from a record that names them ("" from a gateway that doesn't)."""
+    if d.get("rx_port") is None:
+        return ""
+    g = d.get("gain")
+    return f", receive port {d['rx_port']}" + ("" if g is None else f" at {g:g} dB")
+
+
+def raw_only(a) -> bool:
+    """--rx-port (and a bursts stream's --gain) are a raw capture's: said, and refused, without --raw."""
+    if a.raw or (a.rx_port is None and (a.cmd_name != "dmr-bursts" or a.gain is None)):
+        return True
+    print(f"{NOTE} --rx-port{' and --gain' if a.cmd_name == 'dmr-bursts' else ''} need --raw: the receiver's own "
+          "stream is its own port's, at its own gain", file=sys.stderr)
+    return False
+
+
 def cmd_capture(a) -> int:
+    if not raw_only(a):
+        return EX_UNAVAILABLE
     check_reach(a, a.freq, tx=False)
     req = {"op": "capture", "session": a.session, "freq": a.freq, "seconds": a.seconds, "pre_s": a.pre,
            "quiet": a.quiet, "mode": a.mode, "offset_khz": a.offset_khz, "wait_max": a.wait_max, "label": a.label}
@@ -862,6 +892,8 @@ def cmd_capture(a) -> int:
         req["raw"] = True
         if a.rate:
             req["rate"] = a.rate
+        if a.rx_port is not None:
+            req["rx_port"] = a.rx_port
     if not a.quiet:
         return write_iq(a, req, 2)
     # --quiet: nothing transmits from the bench during it. A session of its own holds the modem; other sessions'
@@ -1641,6 +1673,9 @@ def main(argv=None) -> int:
     s.add_argument("--seconds", type=float, required=True)
     s.add_argument("--out", required=True)
     s.add_argument("--gain", type=float, default=None)
+    s.add_argument("--rx-port", type=int, default=None, choices=(1, 2),
+                   help="with --raw: the front end's receive port to take it from (info's rx_ports; default the "
+                        "receiver's own, 1). 2 needs --gain: its capture runs at that fixed gain")
     s.add_argument("--pre", type=float, default=2.0)
     s.add_argument("--quiet", action="store_true")
     s.add_argument("--mode", default="rx", choices=("rx", "dmr", "nfm", "wfm"))
@@ -1661,12 +1696,20 @@ def main(argv=None) -> int:
                    help="also the carrier's keyed segments: edges, ramps, steps, clipping, tied to the bursts")
     s.add_argument("--ramp", action="store_true",
                    help="also each burst's PA ramp, measured on the gateway (implies the envelope)")
+    s.add_argument("--trace", action="store_true",
+                   help="with each ramp, the envelope about the burst's start (\"trace\") and end (\"tail\"), for a plot: "
+                        "dB against settled, about 4 KB a burst (implies --ramp; needs info's bursts_trace)")
     s.add_argument("--raw", action="store_true",
                    help="from a raw capture of the ADC's own samples (12 bits on a Pluto), decoded and measured on the gateway, "
                         "only the results sent; the receiver is deaf for --seconds and the processing after (envelope implied)")
     s.add_argument("--rate", type=float, default=0,
                    help="with --raw: its rate, a multiple of 48000 in 528000-61440000 S/s (default 2400000); off the "
                         "receiver's rate nothing transmits meanwhile")
+    s.add_argument("--gain", type=float, default=None,
+                   help="with --raw: the RX gain for its capture, dB (default the receiver's)")
+    s.add_argument("--rx-port", type=int, default=None, choices=(1, 2),
+                   help="with --raw: the front end's receive port to take it from (info's rx_ports; default the "
+                        "receiver's own, 1). 2 needs --gain: its capture runs at that fixed gain")
     s.add_argument("--out", default=None)
     s.add_argument("--file", default=None)
     s.add_argument("--center-mhz", type=float, default=None)

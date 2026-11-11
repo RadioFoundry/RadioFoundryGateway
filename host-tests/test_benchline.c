@@ -688,7 +688,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false}"), "info names the features: %.300s", out);
+    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.6}", now);
     drain(bl, c, out, sizeof out);
@@ -1268,14 +1268,48 @@ static void put_fsk_burst(const uint8_t raw[33], double off_hz, float amp, doubl
     }
 }
 
-static void test_ramp(void)
+/* A record's "trace" or "tail": its t0_ms, dt_ms and points; false when it isn't an object */
+static bool trace_of(const char *rec, const char *name, double *t0, double *dt, float *db, int cap, int *n)
+{
+    char pat[32], v[64];
+    snprintf(pat, sizeof pat, "\"%s\":{", name);
+    const char *p = strstr(rec, pat);
+    if (!p || !field(p, "t0_ms", v, sizeof v))
+        return false;
+    *t0 = atof(v);
+    *dt = field(p, "dt_ms", v, sizeof v) ? atof(v) : 0;
+    p = strstr(p, "\"db\":[");
+    if (!p)
+        return false;
+    p += 6;
+    for (*n = 0; *p && *p != ']' && *n < cap; (*n)++) {
+        char *e;
+        db[*n] = strtof(p, &e);
+        if (e == p)
+            return false;
+        p = *e == ',' ? e + 1 : e;
+    }
+    return *p == ']';
+}
+
+/* Where a trace first (up) or last (down: first going under) crosses level, in ms; NAN none */
+static double trace_cross(double t0, double dt, const float *db, int n, double level, bool up)
+{
+    for (int i = 0; i + 1 < n; i++)
+        if (up ? db[i] < level && db[i + 1] >= level : db[i] >= level && db[i + 1] < level)
+            return t0 + dt * (i + (level - db[i]) / (db[i + 1] - db[i]));
+    return NAN;
+}
+
+static void test_ramp(bool trace)
 {
     rdof_bl_t *bl = rdof_bl_new(&PLAT);
     double now = 2600;
     static char all[1 << 18];
     rdof_bl_ring_init(&ring, 768000);
     put_tone(300, 0, 0);
-    int c = ask(bl, "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":2,\"ramp\":true,\"floor_s\":0.2,\"env_bw\":20000}", now);
+    int c = ask(bl, trace ? "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":2,\"ramp\":true,\"trace\":true,\"floor_s\":0.2,\"env_bw\":20000}"
+                          : "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":2,\"ramp\":true,\"floor_s\":0.2,\"env_bw\":20000}", now);
     size_t total = drain(bl, c, all, sizeof all);
     CHECK(strstr(all, "{\"ready\""), "ready: %s", all);
     total = env_run(bl, c, &now, 100, 0, all, total, sizeof all);
@@ -1311,6 +1345,33 @@ static void test_ramp(void)
                   fabs(dev - 1944) < 200 && strstr(p, "\"slot\":1") && strstr(p, "\"pre_db\":["),
               "burst %d: settled %.2f overshoot %.2f -3 dB at %.3f align %.3f dev %.0f: %s", n, settled, over, r3, align, dev, p);
         CHECK(strstr(p, n ? "\"first\":false" : "\"first\":true"), "the first of the run: %s", p);
+        if (trace) { /* the envelope about each edge, on the figures' own clock: 768 kS/s over 16 is 48 kS/s */
+            static float db[400];
+            double t0 = 0, dt = 0;
+            int m = 0;
+            const double f3 = field(strstr(p, "\"fall_ms\""), "-3", v, sizeof v) ? atof(v) : 99;
+            CHECK(trace_of(p, "trace", &t0, &dt, db, 400, &m), "a trace: %.300s", p);
+            CHECK(fabs(dt - 1 / 48.0) < 1e-6 && t0 >= -4.0 && t0 < -4.0 + dt + 1e-4 && m >= 288 && m <= 289 &&
+                      t0 + dt * (m - 1) <= 2.0 + 1e-4 && t0 + dt * m > 2.0,
+                  "burst %d trace: -4 to +2 ms at 48 kS/s: t0 %.4f dt %.6f n %d", n, t0, dt, m);
+            float lo = 0, pk = -99;
+            for (int i = 0; i < m; i++) {
+                lo = db[i] < lo ? db[i] : lo;
+                pk = db[i] > pk ? db[i] : pk;
+            }
+            const double x3 = trace_cross(t0, dt, db, m, -3, true);
+            CHECK(db[0] < -25 && lo >= -60 && fabs(pk - over) < 0.11 && fabs(x3 - r3) < 0.06,
+                  "burst %d trace: quiet before (%.1f, least %.1f), the overshoot's peak (%.1f, %.2f), -3 dB where rise_ms has it (%.3f, %.3f)",
+                  n, (double)db[0], (double)lo, (double)pk, over, x3, r3);
+            CHECK(trace_of(p, "tail", &t0, &dt, db, 400, &m), "a tail: %.300s", p);
+            const double y3 = trace_cross(t0, dt, db, m, -3, false);
+            CHECK(fabs(dt - 1 / 48.0) < 1e-6 && t0 >= -2.0 && t0 < -2.0 + dt + 1e-4 && m >= 288 && m <= 289 &&
+                      fabs(db[0]) < 1.5 && db[m - 1] < -25 && fabs(y3 - f3) < 0.06,
+                  "burst %d tail: -2 to +4 ms: t0 %.4f dt %.6f n %d, on %.1f, off %.1f, -3 dB at %.3f (fall_ms %.3f)", n, t0, dt, m,
+                  (double)db[0], (double)db[m - 1], y3, f3);
+        } else {
+            CHECK(!strstr(p, "\"trace\"") && !strstr(p, "\"tail\""), "no trace unless asked: %.300s", p);
+        }
         if (e)
             *e = '\n';
     }
@@ -1330,9 +1391,17 @@ static double raw_f_fs, raw_f_center;
 
 static double raw_f_gain;
 
-static int f_raw_start(void *ctx, double seconds, double fs, double center, double gain, char *err, size_t cap)
+/* the fake's receive ports, the port the last capture asked, and what it says back (0 and NAN: nothing) */
+static int raw_f_ports = 1, raw_f_port, raw_f_port_back;
+static double raw_f_gain_back = NAN;
+static long raw_f_peak;
+
+static int f_raw_ports(void *ctx) { return raw_f_ports; }
+
+static int f_raw_start(void *ctx, double seconds, double fs, double center, double gain, int rx_port, char *err,
+                       size_t cap)
 {
-    raw_f_gain = gain;
+    raw_f_gain = gain, raw_f_port = rx_port;
     if (raw_f.fail) {
         snprintf(err, cap, "no room");
         return -1;
@@ -1347,13 +1416,20 @@ static int f_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap)
     if (++raw_f.polls < raw_f.ready_after)
         return 0;
     *o = (rdof_bl_raw_t){.n = raw_f.n ? raw_f.n : 50000, .clipped = 1000, .fs = raw_f_fs > 0 ? raw_f_fs : 19872000, .t0 = 1.8e9, .full_scale = 2048, .bits = 12,
-                          .center_hz = isfinite(raw_f_center) ? raw_f_center : 438e6};
+                          .center_hz = isfinite(raw_f_center) ? raw_f_center : 438e6,
+                          .rx_port = raw_f_port_back, .gain_db = raw_f_gain_back, .peak = raw_f_peak};
     return 1;
 }
 
 /* tone: a carrier at 445.0 MHz (the capture tuned to 445.24) keyed 1 s in, 1000 counts; a count of noise before */
+static void f_raw_fsk(long at, int16_t *out, long n);
+
 static void f_raw_read(void *ctx, long at, int16_t *out, long n)
 {
+    if (raw_f.tone == 2) {
+        f_raw_fsk(at, out, n);
+        return;
+    }
     if (raw_f.tone) {
         for (long i = 0; i < n; i++) {
             const long j = at + i;
@@ -1373,6 +1449,59 @@ static void f_raw_close(void *ctx) { raw_f.closes++; }
 /* the raw bursts stream's decoder: what it was fed, and one burst 100 ms after the key-up */
 static struct { int resets, flushes; long fed, on_n; double on_sum, off_max; bool sent; } dm;
 
+/* tone 2: two 4FSK bursts on 445.0 MHz in a capture at raw_f_fs, their first symbols' leading edges FSK_AT48[] outputs
+ * (48 kS/s) in, 1000 counts, keyed over 0.5 ms (linear in dB from -60) ending 0.25 ms before the first symbol and off
+ * the same way from 0.25 ms after the last; a count of noise elsewhere */
+static const long FSK_AT48[2] = {14400, 17280};
+static uint8_t fsk_raw[33];
+static int fsk_sent;
+
+static void f_raw_fsk(long at, int16_t *out, long n)
+{
+    static double cum[133];
+    static bool made;
+    const double sps = raw_f_fs / 4800, off = 445.0e6 - raw_f_center;
+    if (!made) {
+        made = true;
+        for (int i = 0; i < 33; i++)
+            fsk_raw[i] = (uint8_t)(i * 37 + 11);
+        for (int k = 0; k < 132; k++) {
+            const int dib = (fsk_raw[k / 4] >> (6 - 2 * (k % 4))) & 3;
+            cum[k + 1] = cum[k] + 2 * M_PI * (dib == 1 ? 3 : dib == 0 ? 1 : dib == 2 ? -1 : -3) * 648.0 / 4800;
+        }
+    }
+    for (long i = 0; i < n; i++) {
+        const long j = at + i;
+        double a = 0, ph = 2 * M_PI * off * (double)j / raw_f_fs;
+        for (int b = 0; b < 2; b++) {
+            const double u = ((double)j - (double)FSK_AT48[b] * raw_f_fs / 48000) / sps; /* in symbols */
+            const double ms = u / 4.8, end = 132 / 4.8;
+            if (ms < -0.75 || ms >= end + 0.75)
+                continue;
+            const double db = ms < -0.25 ? -60 * (-0.25 - ms) / 0.5 : ms > end + 0.25 ? -60 * (ms - end - 0.25) / 0.5 : 0;
+            const int k = u < 0 ? 0 : u >= 132 ? 131 : (int)u;
+            a = 1000 * pow(10, db / 20);
+            ph += u < 0 ? 0 : u >= 132 ? cum[132] : cum[k] + (cum[k + 1] - cum[k]) * (u - k);
+        }
+        out[2 * i] = (int16_t)(lround(a * cos(ph)) + (j & 1) * 2 - 1);
+        out[2 * i + 1] = (int16_t)(lround(a * sin(ph)) + (j & 2) - 1);
+    }
+}
+
+/* and its decoder: each burst once its samples are in, at its first symbol's center */
+static int f_fsk_demod(int n, rdof_bl_burst_t *out, int cap)
+{
+    int nb = 0;
+    dm.fed += n;
+    while (fsk_sent < 2 && nb < cap && dm.fed > FSK_AT48[fsk_sent] + 1320 + 100) {
+        out[nb] = (rdof_bl_burst_t){.pos48 = FSK_AT48[fsk_sent] + 5, .dt = 1, .n = 0, .slot = 1 + fsk_sent, .family = 0,
+                                    .cc = 1, .level_dbfs = -6.3f};
+        memcpy(out[nb].raw, fsk_raw, 33);
+        nb++, fsk_sent++;
+    }
+    return nb;
+}
+
 static int f_raw_demod(void *ctx, bool reset, int cc, const float *iq, int n, rdof_bl_burst_t *out, int cap)
 {
     if (reset)
@@ -1381,6 +1510,8 @@ static int f_raw_demod(void *ctx, bool reset, int cc, const float *iq, int n, rd
         dm.flushes++;
         return 0;
     }
+    if (raw_f.tone == 2)
+        return f_fsk_demod(n, out, cap);
     for (int i = 0; i < n; i++) {
         const long k = dm.fed + i;
         const double m = hypot(iq[2 * i], iq[2 * i + 1]);
@@ -1428,6 +1559,10 @@ static void test_raw_bursts(void)
         all[total] = 0;
     }
     CHECK(raw_f_gain == 40, "its gain to the receiver: %.1f", raw_f_gain);
+    CHECK(raw_f_port == 1, "the receiver's own port when none is asked: %d", raw_f_port);
+    CHECK(strstr(all, "\"seconds\":2.000,\"rx_port\":1,\"gain\":40.0}"), "the ready names the port and gain: %.300s", all);
+    CHECK(strstr(all, "\"bits\":12,\"rx_port\":1,\"gain\":40.0,\"peak_dbfs\":null}}"),
+          "captured: the port and gain asked where the receiver says nothing, no peak: %.400s", all);
     CHECK(raw_f.starts == 1 && raw_f_fs == 2400000 && fabs(raw_f_center - 445.24e6) < 1,
           "a capture at 2.4 MS/s (a multiple of 48 kS/s) tuned above: %d %.0f %.0f", raw_f.starts, raw_f_fs, raw_f_center);
     CHECK(strstr(all, "\"ready\"") && strstr(all, "\"raw\":true,\"fs\":2400000.0,\"center\":445.240000"), "ready: %.300s", all);
@@ -1447,9 +1582,184 @@ static void test_raw_bursts(void)
     CHECK(done && strstr(done, "\"bursts\":1,\"reason\":\"time\"") && strstr(done, "\"complete\":true") &&
               strstr(done, "\"ramp\":{\"measured\":") && strstr(done, "\"rate\":48000.0"),
           "done: %s", done ? done : all);
+    CHECK(done && strstr(done, ",\"rx_port\":1,\"gain\":40.0"), "done names the port and gain: %s", done ? done : all);
     CHECK(raw_f.closes == 1, "the capture's memory back at once: %d", raw_f.closes);
     rdof_bl_closed(bl, c, now);
     CHECK(raw_f.closes == 1, "and not again: %d", raw_f.closes);
+    CHECK(!strstr(all, "\"trace\""), "no trace unless asked: %.300s", all);
+    rdof_bl_ring_free(&ring);
+    rdof_bl_free(bl);
+}
+
+/* "trace" on a raw capture at 1.2 MS/s: each ramp record carries the envelope about the burst's start and its end */
+static void test_raw_trace(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.raw_start = f_raw_start, p.raw_state = f_raw_state, p.raw_read = f_raw_read, p.raw_close = f_raw_close;
+    p.raw_demod = f_raw_demod;
+    rdof_bl_t *bl = rdof_bl_new(&p);
+    double now = 3000;
+    static char all[1 << 20];
+    rdof_bl_ring_init(&ring, 768000);
+    put_tone(10, 0, 0);
+    memset(&raw_f, 0, sizeof raw_f);
+    memset(&dm, 0, sizeof dm);
+    fsk_sent = 0;
+    raw_f.tone = 2, raw_f.n = 600000, raw_f.ready_after = 2;
+    int c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, all, sizeof all);
+    CHECK(strstr(all, "\"bursts_trace\":true"), "info names it: %.400s", all);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":0.5,\"raw\":true,\"ramp\":true,\"trace\":true,\"rate\":1200000,"
+                "\"floor_s\":0.2}", now);
+    size_t total = 0;
+    all[0] = 0;
+    for (int i = 0; i < 200 && !strstr(all, "{\"done\""); i++) {
+        rdof_bl_tick(bl, now += 0.01);
+        total += drain(bl, c, all + total, sizeof all - total - 1);
+        all[total] = 0;
+    }
+    CHECK(raw_f_fs == 1200000, "the capture's rate: %.0f", raw_f_fs);
+    CHECK(is_json_lines(all), "not JSON lines: %.2000s", all);
+    const char *done = strstr(all, "{\"done\"");
+    CHECK(done && strstr(done, "\"ramp\":{\"measured\":2,\"lost\":0,\"dropped\":0,"), "both measured: %.600s", done ? done : all);
+    int n = 0;
+    char v[64];
+    for (char *q = all; (q = strstr(q, "{\"ramp\"")); q++, n++) {
+        char *e = strchr(q, '\n');
+        if (e)
+            *e = 0;
+        static float db[400];
+        double t0 = 0, dt = 0;
+        int m = 0;
+        const size_t len = strlen(q);
+        const double r3 = field(q, "-3", v, sizeof v) ? atof(v) : 99, r30 = field(q, "-30", v, sizeof v) ? atof(v) : 99;
+        const double f3 = field(strstr(q, "\"fall_ms\""), "-3", v, sizeof v) ? atof(v) : 99;
+        CHECK(len > 3000 && len < 7168, "burst %d: a record of %zu bytes", n, len);
+        CHECK(trace_of(q, "trace", &t0, &dt, db, 400, &m) && strstr(q, "\"dt_ms\":0.020833,"), "a trace at 48 kS/s: %.300s", q);
+        CHECK(t0 >= -4.0 && t0 < -4.0 + dt + 1e-4 && m >= 288 && m <= 289, "burst %d trace: t0 %.4f n %d", n, t0, m);
+        const double x3 = trace_cross(t0, dt, db, m, -3, true), x30 = trace_cross(t0, dt, db, m, -30, true);
+        /* keyed over 0.5 ms to 0.25 ms before the first symbol: -3 dB 0.275 ms before it, -30 dB 0.5 ms */
+        CHECK(fabs(x3 + 0.275) < 0.08 && fabs(x3 - r3) < 0.06 && fabs(x30 + 0.5) < 0.08 && fabs(x30 - r30) < 0.06,
+              "burst %d trace: -3 dB at %.3f (rise_ms %.3f), -30 dB at %.3f (rise_ms %.3f)", n, x3, r3, x30, r30);
+        CHECK(db[0] < -40 && db[0] >= -60 && fabs(db[m - 1]) < 1.0, "burst %d trace: off %.1f, on %.1f", n, (double)db[0],
+              (double)db[m - 1]);
+        CHECK(trace_of(q, "tail", &t0, &dt, db, 400, &m), "a tail: %.300s", q);
+        const double y3 = trace_cross(t0, dt, db, m, -3, false);
+        CHECK(t0 >= -2.0 && t0 < -2.0 + dt + 1e-4 && m >= 288 && m <= 289 && fabs(y3 - 0.275) < 0.08 && fabs(y3 - f3) < 0.06 &&
+                  fabs(db[0]) < 1.0 && db[m - 1] < -40,
+              "burst %d tail: t0 %.4f n %d, -3 dB at %.3f (fall_ms %.3f), on %.1f, off %.1f", n, t0, m, y3, f3, (double)db[0],
+              (double)db[m - 1]);
+        if (e)
+            *e = '\n';
+    }
+    CHECK(n == 2, "%d ramp records: %.3000s", n, all);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_ring_free(&ring);
+    rdof_bl_free(bl);
+}
+
+/* one request, ticked until it's done or refused: all it sent, text */
+static const char *raw_run(rdof_bl_t *bl, const char *req, double *now, char *all, size_t cap)
+{
+    const int c = ask(bl, req, *now);
+    size_t total = 0;
+    all[0] = 0;
+    for (int i = 0; i < 400 && !strstr(all, "{\"done\"") && !strstr(all, "\"error\""); i++) {
+        rdof_bl_tick(bl, *now += 0.01);
+        total += drain(bl, c, all + total, cap - total - 1);
+        all[total] = 0;
+        for (size_t k = 0; k < total; k++) /* a capture's samples hold zero bytes: text is looked for past them */
+            if (!all[k])
+                all[k] = ' ';
+    }
+    rdof_bl_closed(bl, c, *now);
+    return all;
+}
+
+/* "rx_port": a raw capture from the front end's second receive port, at a fixed gain */
+static void test_raw_rx_port(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.raw_start = f_raw_start, p.raw_state = f_raw_state, p.raw_read = f_raw_read, p.raw_close = f_raw_close;
+    p.raw_demod = f_raw_demod;
+    double now = 3100;
+    static char all[1 << 20];
+    char info[4096];
+    rdof_bl_ring_init(&ring, 768000);
+    put_tone(10, 0, 0);
+    memset(&raw_f, 0, sizeof raw_f);
+    raw_f.ready_after = 2, raw_f.n = 4800;
+    /* a front end with one port (no raw_ports, or 1): port 1 is the receiver's own, port 2 isn't there */
+    rdof_bl_t *bl = rdof_bl_new(&p);
+    int c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, info, sizeof info);
+    CHECK(strstr(info, "\"capture_raw\":true,\"bursts_raw\":true,") && strstr(info, "\"rx_port\":false},\"rx_ports\":1,"),
+          "one port: %.300s",
+          strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
+    rdof_bl_closed(bl, c, now);
+    raw_run(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2,\"gain\":10}", &now, all,
+            sizeof all);
+    CHECK(strstr(all, "\"unsupported\"") && strstr(all, "one receive port") && raw_f.starts == 0,
+          "a capture from a port that isn't there: %.300s", all);
+    raw_run(bl, "{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":1,\"raw\":true,\"rx_port\":2,\"gain\":10}", &now, all,
+            sizeof all);
+    CHECK(strstr(all, "\"unsupported\"") && raw_f.starts == 0, "a bursts stream from one: %.300s", all);
+    raw_run(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":1}", &now, all, sizeof all);
+    CHECK(raw_f.starts == 1 && raw_f_port == 1 && strstr(all, "\"raw\":true,\"rx_port\":1,\"gain\":"),
+          "port 1 is the receiver's own: %d %d %.300s", raw_f.starts, raw_f_port, all);
+    rdof_bl_free(bl);
+    /* two ports */
+    p.raw_ports = f_raw_ports, raw_f_ports = 2;
+    bl = rdof_bl_new(&p);
+    c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, info, sizeof info);
+    CHECK(strstr(info, "\"bursts_raw\":true,") && strstr(info, "\"rx_port\":true},\"rx_ports\":2,"), "two ports: %.300s",
+          strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
+    rdof_bl_closed(bl, c, now);
+    raw_f.starts = 0;
+    static const char *const bad[][2] = {
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":3,\"gain\":10}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":0,\"gain\":10}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":1.5,\"gain\":10}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":\"2\",\"gain\":10}", "bad_request"},
+        /* the second port runs at a fixed gain: none given, or the settings' "auto", is refused */
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2,\"gain\":\"auto\"}", "bad_request"},
+        {"{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":1,\"raw\":true,\"rx_port\":2}", "bad_request"},
+        /* the receiver's own stream is its own port's */
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"rx_port\":2,\"gain\":10}", "unsupported"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        raw_run(bl, bad[i][0], &now, all, sizeof all);
+        CHECK(strstr(all, "\"error\"") && strstr(all, bad[i][1]) && raw_f.starts == 0, "%s: %s, not %.200s", bad[i][0],
+              bad[i][1], all);
+    }
+    /* a capture from port 2: the port and gain to the receiver, and back as the receiver says it made it */
+    raw_f_port_back = 2, raw_f_gain_back = 9.0, raw_f_peak = 1024;
+    raw_run(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2,\"gain\":10}", &now, all,
+            sizeof all);
+    CHECK(raw_f.starts == 1 && raw_f_port == 2 && raw_f_gain == 10, "port 2 at 10 dB to the receiver: %d %d %.1f",
+          raw_f.starts, raw_f_port, raw_f_gain);
+    CHECK(strstr(all, "\"raw\":true,\"rx_port\":2,\"gain\":10.0}"), "the ready: those asked: %.300s", all);
+    const char *done = strstr(all, "{\"done\"");
+    char v[64];
+    CHECK(done && field(done, "rx_port", v, sizeof v) && atoi(v) == 2 && field(done, "gain", v, sizeof v) &&
+              fabs(atof(v) - 9.0) < 0.01 && field(done, "peak_dbfs", v, sizeof v) && fabs(atof(v) + 6.02) < 0.01 &&
+              field(done, "clip_pct", v, sizeof v),
+          "done: the port, the gain the chip took and the peak (half scale): %s", done ? done : all);
+    /* the same for a bursts stream: ready, captured and done */
+    memset(&dm, 0, sizeof dm);
+    raw_f.tone = 1, raw_f.n = 2400000;
+    raw_run(bl, "{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":1,\"raw\":true,\"rx_port\":2,\"gain\":12.5}", &now, all,
+            sizeof all);
+    CHECK(raw_f.starts == 2 && raw_f_port == 2 && raw_f_gain == 12.5, "bursts: port 2 at 12.5 dB: %d %d %.1f", raw_f.starts,
+          raw_f_port, raw_f_gain);
+    CHECK(strstr(all, "\"seconds\":1.000,\"rx_port\":2,\"gain\":12.5}"), "its ready: %.300s", all);
+    CHECK(strstr(all, "\"bits\":12,\"rx_port\":2,\"gain\":9.0,\"peak_dbfs\":-6.02}}"), "its captured: %.500s", all);
+    done = strstr(all, "{\"done\"");
+    CHECK(done && strstr(done, ",\"rx_port\":2,\"gain\":9.0"), "its done: %s", done ? done : all);
+    raw_f_ports = 1, raw_f_port_back = 0, raw_f_gain_back = NAN, raw_f_peak = 0;
     rdof_bl_ring_free(&ring);
     rdof_bl_free(bl);
 }
@@ -2428,7 +2738,7 @@ static void test_lead(void)
     bl = rdof_bl_new(&pl);
     c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"noise\":false,\"lead\":true}"), "info: features.lead: %.200s", strstr(out, "features"));
+    CHECK(strstr(out, "\"noise\":false,\"lead\":true,"), "info: features.lead: %.200s", strstr(out, "features"));
     rdof_bl_closed(bl, c, now);
     static const char *const BAD[][3] = {
         {"voice", "\"lead_ms\":2001", "0-2000"},
@@ -4097,9 +4407,12 @@ int main(int argc, char **argv)
     test_ops();
     test_trigger();
     test_envelope();
-    test_ramp();
+    test_ramp(false);
+    test_ramp(true);
     test_raw_capture();
     test_raw_bursts();
+    test_raw_trace();
+    test_raw_rx_port();
     test_chan(false);
     test_chan(true);
     test_xtal();
