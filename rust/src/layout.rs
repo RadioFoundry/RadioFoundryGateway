@@ -14,6 +14,7 @@ use crate::hblink::{RdofHbSink, RdofLocation, RdofNetBurst, RdofTune};
 use crate::jitter::{RdofJb, RdofJbKey, RdofJbStream};
 use crate::json::RdofJson;
 use crate::jsonp::{JDoc, JNode};
+use crate::keylead::{RdofKeylead, RdofKeyleadSeg};
 use crate::lastheard::{RdofLh, RdofLhEntry};
 use crate::mmdvm::{RdofMmdvmReader, RdofMmdvmStatus, RdofModemConfig};
 use crate::modem::{RdofModem, RdofModemPort, RdofRadio, RdofRssiMap};
@@ -94,6 +95,8 @@ static LAYOUTS: &[Layout] = &layouts![
     ("rdof_sig_src_t", RdofSigSrc),
     ("rdof_sig_mode_t", RdofSigMode),
     ("rdof_bench_noise_t", RdofBenchNoise),
+    ("rdof_keylead_t", RdofKeylead),
+    ("rdof_keylead_seg_t", RdofKeyleadSeg),
     ("rdof_modem_t", RdofModem),
     ("rdof_mrelay_t", RdofMrelay),
     ("rdof_mrelay_heard_t", RdofMrelayHeard),

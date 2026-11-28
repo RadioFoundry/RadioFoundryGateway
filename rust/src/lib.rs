@@ -27,6 +27,8 @@ pub mod json;
 #[cfg(feature = "legacy")]
 pub mod jsonp;
 #[cfg(feature = "legacy")]
+pub mod keylead;
+#[cfg(feature = "legacy")]
 pub mod lastheard;
 #[cfg(feature = "legacy")]
 pub mod layer2;

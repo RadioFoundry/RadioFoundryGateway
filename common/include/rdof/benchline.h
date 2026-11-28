@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "rdof/keylead.h"
 #include "rdof/sigmode.h"
 #include "rdof/txpower.h"
 
@@ -303,6 +304,10 @@ typedef struct {
      * --offset-hz and --offset-sweep; the claim, lease and plan stay on the frequency): NULL, or why not. NULL hook:
      * a job with an offset is unsupported here. */
     const char *(*tx_offset)(void *ctx, double hz);
+    /* Optional: the next burst pushed is a voice key-up's first, and the transmitter sends lead (rdof/keylead.h)
+     * before it: NULL with the modeled time from the key-up to that burst's sync center in *key_to_sync_s, or why
+     * not. NULL hook: a job with a lead is unsupported here. */
+    const char *(*tx_lead)(void *ctx, const rdof_keylead_t *lead, double *key_to_sync_s);
     /* Duplex repeater jobs (bench_repeater; NULL: none), as the transmit jobs: rpt_open takes the transmitter for a
      * repeater on cfg (setting it up may take a while); false with why when it can't. rpt_state: 1 it repeats, 0 not
      * yet, -1 it failed (why). rpt_event: the next thing it heard or did (false: none). rpt_wake: a burst into its

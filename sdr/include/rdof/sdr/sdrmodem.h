@@ -112,6 +112,11 @@ extern "C" {
 #else
 #define RDOF_SDRMODEM_NOISE 0
 #endif
+/* A bench voice job's lead before its first header (rdof_sdrmodem_lead_from, rdof/keylead.h): the same */
+#define RDOF_SDRMODEM_LEAD RDOF_SDRMODEM_NOISE
+#if RDOF_SDRMODEM_LEAD
+#include "rdof/keylead.h"
+#endif
 #define RDOF_SDRMODEM_SENT 32      /* bursts sent, remembered (rdof_sdrmodem_sent_bits) */
 #define RDOF_SDRMODEM_SCHED 16     /* TX_SCHED bursts held */
 #if RDOF_FEATURE_REPEATER
@@ -146,6 +151,7 @@ typedef struct {
 
 typedef struct {
     uint8_t b[RDOF_BURST_BYTES];
+    bool lead;                  /* a lead goes before it (rdof_sdrmodem_lead_from) */
     float off_hz;               /* its carrier offset (rdof_sdrmodem_offset_from) */
 } rdof_sdrmodem_burst_t;
 
@@ -297,6 +303,16 @@ typedef struct rdof_sdrmodem {
 #if RDOF_SDRMODEM_NOISE
     void *noise;                /* a bench job's noise (rdof/signoise.h), NULL none */
 #endif
+#if RDOF_SDRMODEM_LEAD
+    rdof_keylead_t lead;        /* the next lead (kind RDOF_LEAD_NONE: none waiting or being sent) */
+    uint32_t lead_from;         /* the DMR_DATA burst it goes before */
+    bool lead_wait;             /* that burst isn't taken yet */
+    int lead_i;                 /* simplex: its next segment to queue, -1 not begun */
+    int64_t lead_hdr;           /* the header's start once begun (modulator samples) */
+    uint32_t leads;             /* leads sent; the last one's key-up (its ramp's first sample with power) and its
+                                   header's sync center, in modulator samples: */
+    int64_t lead_key, lead_sync;
+#endif
 } rdof_sdrmodem_t;
 
 /* rx_fs: the receiver's wideband rate (a multiple of 48 kS/s); tx_fs: the modulator's; can_full: full duplex.
@@ -326,6 +342,12 @@ float rdof_sdrmodem_pulled_off(const rdof_sdrmodem_t *m);
  * started) on, each goes out hz from the channel, until the next change (the bench's sweep, bench-api.md 14.3). Changes
  * come in order, at most RDOF_SDRMODEM_OFFSETS waiting; false when that many already wait. */
 bool rdof_sdrmodem_offset_from(rdof_sdrmodem_t *m, uint32_t from, double hz);
+#if RDOF_SDRMODEM_LEAD
+/* A lead (rdof/keylead.h) before the from-th DMR burst taken (as rdof_sdrmodem_offset_from counts): simplex, the
+ * burst's start moves back by the lead's length past where it could go and the lead goes out before it with no gap.
+ * One waits at a time: a new one takes the place of one not begun. false: one is being sent, or not simplex. */
+bool rdof_sdrmodem_lead_from(rdof_sdrmodem_t *m, uint32_t from, const rdof_keylead_t *l);
+#endif
 /* A signal mode's transmission (rdof/sigmode.h) in place of DMR, for the bench: the transmitter tuned to hz (tx_tune),
  * then the pulls render src from the next one on. Refused (false, why) while DMR is keyed or queued, in duplex or a
  * split role, or where tx_tune can't reach hz. src NULL ends it (at once) and tunes back to SET_FREQ's frequency. */

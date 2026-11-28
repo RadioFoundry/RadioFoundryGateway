@@ -229,6 +229,18 @@ if(RDOF_COMMON_IS_RUST MATCHES "RDOF_RUST=1")
         target_link_options(rdof_signoise_tests PRIVATE -fsanitize=address,undefined)
     endif()
     add_test(NAME signoise COMMAND rdof_signoise_tests)
+
+    # A voice key-up's lead (rust's keylead.rs, rdof/keylead.h; Rust only): on the SDR modem's output, the key-up to
+    # the first header's sync against the model, the idle bursts heard back, a carrier lead unmodulated and unbroken.
+    add_executable(rdof_keylead_tests test_keylead.c)
+    target_link_libraries(rdof_keylead_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_keylead_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_keylead_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_keylead_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_keylead_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME keylead COMMAND rdof_keylead_tests)
 endif()
 
 # The trunked site controller (rust's t3 feature, rdof/t3.h): its own tests (cargo test: the PDU codec and the

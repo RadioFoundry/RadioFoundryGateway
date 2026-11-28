@@ -2690,6 +2690,9 @@ static const char *bl_cannot(void *ctx, const char *what)
                "only receives";
     if (!strcmp(what, "noise"))
         return "an MMDVM modem's serial protocol sends DMR bursts: no complex baseband to add noise to";
+    if (!strcmp(what, "lead"))
+        return "an MMDVM modem keys up on its own: its own preamble, then its tx_delay (SET_CONFIG's, 100 ms by "
+               "default), before the first burst";
     if (!dev && !strcmp(what, "mssim"))
         return "an MMDVM modem with no SDR: the responder hears through an SDR's channel";
     if (!dev && !strcmp(what, "outbound"))
@@ -2744,6 +2747,11 @@ static struct {
     uint32_t base;    /* the SDR modem's DMR_DATA count when the job took it */
     struct { uint32_t from; double hz; } off[RDOF_SDRMODEM_OFFSETS]; /* carrier offsets not yet handed to it */
     int noff;
+#if RDOF_SDRMODEM_LEAD
+    rdof_keylead_t lead; /* a key-up's lead not yet handed to it (lead_new), before burst lead_from pushed */
+    uint32_t lead_from;
+    bool lead_new;
+#endif
 } BT = {.mu = PTHREAD_MUTEX_INITIALIZER, .heard_ch = -1};
 static bool bt_ticking; /* the main loop holds BT.mu (a modem's reply can come back inside the tick) */
 
@@ -2761,6 +2769,9 @@ static bool bl_tx_open(void *ctx, uint32_t freq, int cc, rdof_bench_power_t powe
         BT.ready = BT.failed = BT.idle = false;
         BT.nin = BT.queued = 0;
         BT.pushed = 0, BT.noff = 0;
+#if RDOF_SDRMODEM_LEAD
+        BT.lead_new = false;
+#endif
     }
     pthread_mutex_unlock(&BT.mu);
     if (busy)
@@ -2806,6 +2817,18 @@ static const char *bl_tx_offset(void *ctx, double hz)
     pthread_mutex_unlock(&BT.mu);
     return full ? "too many offset changes waiting" : NULL;
 }
+
+#if RDOF_SDRMODEM_LEAD
+/* A voice key-up's lead before the next burst pushed: the SDR modem's (the main loop hands it over). */
+static const char *bl_tx_lead(void *ctx, const rdof_keylead_t *l, double *key_to_sync_s)
+{
+    pthread_mutex_lock(&BT.mu);
+    BT.lead = *l, BT.lead_from = BT.pushed, BT.lead_new = true;
+    pthread_mutex_unlock(&BT.mu);
+    *key_to_sync_s = rdof_keylead_key_to_sync_s(l, R.m.mod.ramp);
+    return NULL;
+}
+#endif
 
 static void bl_tx_unkey(void *ctx) {} /* the job's modem unkeys once its queue has gone out */
 
@@ -3469,6 +3492,15 @@ static bool bench_tx_poll(double now)
         if (!rdof_sdrmodem_offset_from(&R.m, BT.base + BT.off[i].from, BT.off[i].hz))
             say("bench: the SDR modem's offset queue is full: %+.0f Hz dropped\n", BT.off[i].hz);
     BT.noff = 0;
+#if RDOF_SDRMODEM_LEAD
+    if (BT.lead_new) { /* before its burst reaches the job's queue: the pacing waits for the lead */
+        BT.lead_new = false;
+        if (rdof_sdrmodem_lead_from(&R.m, BT.base + BT.lead_from, &BT.lead))
+            rdof_benchtx_lead(&BT.tx, rdof_keylead_ms(&BT.lead) / 1000.0);
+        else
+            say("bench: the SDR modem can't send a lead now (not simplex, or one still going)\n");
+    }
+#endif
     for (int i = 0; i < BT.nin && BT.tx.qn < RDOF_BENCHTX_QUEUE; i++)
         BT.tx.q[(BT.tx.qh + BT.tx.qn++) % RDOF_BENCHTX_QUEUE] = BT.in[i];
     BT.nin = 0;
@@ -4085,6 +4117,9 @@ static void bench_start(void)
     p.tx_noise = RDOF_SDRMODEM_NOISE && dev && !R.mmdvm; /* I/Q to the SDR: noise on a job (rdof/signoise.h) */
     if (!p.tx_noise)
         p.modes = rdof_sdr_modes;
+#if RDOF_SDRMODEM_LEAD
+    p.tx_lead = R.mmdvm ? NULL : bl_tx_lead; /* the SDR modem's lead before a voice call (rdof/keylead.h) */
+#endif
     if (R.mmdvm) { /* the modem transmits DMR only: no signal modes */
         p.sig_open = NULL, p.sig_state = NULL, p.sig_close = NULL;
         p.station = bl_station, p.cannot = bl_cannot;

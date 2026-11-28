@@ -36,6 +36,11 @@
 #else
 #define BL_NOISE 0
 #endif
+#if defined(RDOF_RUST) && RDOF_RUST && !defined(ESP_PLATFORM)
+#define BL_LEAD 1 /* a voice key-up's lead (rust's keylead.rs): the SDR modem's */
+#else
+#define BL_LEAD 0
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -67,6 +72,7 @@ typedef struct {
     int nb, bi, maxb, part, nparts;
     int step;                 /* the carrier offset's step set for the key-up (-1: none yet) */
     double key_t;             /* UTC the key-up's first burst was handed over (a step's modeled time) */
+    rdof_keylead_t lead;      /* a voice job's lead before each call's first header (kind RDOF_LEAD_NONE: none) */
     int state;
     double until, started, max_s;
     bool tx_open, listening;
@@ -1169,13 +1175,14 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               "\"bands\":[],\"held_by\":%s,\"waiting\":%s}],"
                               "\"modem\":{\"held_by\":%s,\"waiting\":%s,\"next_job_eta\":{\"eta_s\":%.1f,"
                               "\"worst_s\":%.1f}},\"signal_modes\":{\"tx\":%s,\"rx\":%s},\"jobs\":%s,"
-                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s},\"default_caps\":[]}",
+                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s},\"default_caps\":[]}",
                               txl, bands, st_kind ? st_kind : "sdrmodem", qmodel, notx ? "false" : "true",
                               notx ? "false" : "true", why, modes, held, wq, held, wq, eta, eta, stx, srx, jobs,
                               bl->p.rpt_open ? modes : "[]", bl->p.raw_start ? "true" : "false",
                               bl->p.raw_start && bl->p.raw_demod ? "true" : "false",
                               cannot(bl, "dev_scale") ? "false" : "true",
-                              bl->p.tx_noise && BL_NOISE ? "true" : "false");
+                              bl->p.tx_noise && BL_NOISE ? "true" : "false",
+                              bl->p.tx_lead && BL_LEAD && !cannot(bl, "lead") ? "true" : "false");
     if (k >= line_cap) {
         fail(bl, c, "internal", "info doesn't fit");
         return;
@@ -2458,6 +2465,34 @@ static const char *family_why(rdof_bl_t *bl, const rdof_bj_job_t *j)
     return bl->p.tx_why_family ? bl->p.tx_why_family(bl->p.ctx, j->family) : NULL;
 }
 
+static double lead_s(const job_t *J);
+
+/* A voice job's lead and lead_ms (bench-api.md 14.3) into l: false when refused (said). */
+static bool lead_of(rdof_bl_t *bl, conn_t *c, int obj, const rdof_bj_job_t *j, rdof_keylead_t *l)
+{
+    memset(l, 0, sizeof *l);
+    if (!jhas(bl, obj, "lead") && !jhas(bl, obj, "lead_ms"))
+        return true;
+    if (j->cmd != RDOF_BJ_VOICE) {
+        fail(bl, c, "bad_request", "lead, lead_ms: voice jobs only");
+        return false;
+    }
+    if (!bl->p.tx_lead || !BL_LEAD) {
+        const char *no = cannot(bl, "lead");
+        fail(bl, c, "unsupported", "lead: %s",
+             no ? no : "this bench's transmitter sends no lead before a call (the SDR modem does)");
+        return false;
+    }
+#if BL_LEAD
+    char why[200];
+    if (!rdof_keylead_parse(&bl->doc, obj, j->family, j->cc, l, why, sizeof why)) {
+        fail(bl, c, "bad_request", "%s", why);
+        return false;
+    }
+#endif
+    return true;
+}
+
 static void op_run(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
 {
     (void)ci;
@@ -2488,6 +2523,10 @@ static void op_run(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
     }
     if (j->cmd != RDOF_BJ_LISTEN && j->cmd != RDOF_BJ_REPEATER &&
         !noise_of(bl, c, jo, j->power_dbm, false, &J->job.noise)) {
+        free(J);
+        return;
+    }
+    if (!lead_of(bl, c, jo, j, &J->lead)) {
         free(J);
         return;
     }
@@ -2555,7 +2594,7 @@ static void op_run(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
         c->freqs[0] = j->freq_mhz;
         wait_start(bl, c, W_MODEM, root, now);
         if (c->expect_s <= 0)
-            c->expect_s = J->nparts * (rdof_bj_gap(j) + 0.06 * J->maxb) + 1.0;
+            c->expect_s = J->nparts * (rdof_bj_gap(j) + 0.06 * J->maxb + lead_s(J)) + 1.0;
         return;
     }
     c->state = C_ACTIVE;
@@ -2601,14 +2640,60 @@ static bool run_build(rdof_bl_t *bl, conn_t *c, double now)
     return true;
 }
 
+/* The lead as sent (s), 0 none. */
+static double lead_s(const job_t *J)
+{
+#if BL_LEAD
+    return J->lead.kind ? rdof_keylead_ms(&J->lead) / 1000.0 : 0.0;
+#else
+    (void)J;
+    return 0.0;
+#endif
+}
+
+/* A key-up's lead, handed to the transmitter before its first burst, and its record. false: refused (the job's
+ * over). */
+static bool run_lead(rdof_bl_t *bl, conn_t *c, double now)
+{
+    job_t *J = c->job;
+#if BL_LEAD
+    if (!J->lead.kind)
+        return true;
+    double ks = 0;
+    const char *no = bl->p.tx_lead(bl->p.ctx, &J->lead, &ks);
+    if (no) {
+        run_log(bl, c, now, "can't send the lead: %s", no);
+        run_exit(bl, c, 1, NULL);
+        return false;
+    }
+    const char *name = rdof_keylead_name(&J->lead);
+    const double ms = rdof_keylead_ms(&J->lead);
+    run_log(bl, c, now, "lead: %s for %.1f ms before the first header, the key-up %.1f ms before its sync", name, ms,
+            ks * 1000.0);
+    char line[240];
+    snprintf(line, sizeof line,
+             "{\"type\":\"lead\",\"call\":%d,\"lead\":\"%s\",\"lead_ms\":%.1f,\"key_t\":%.3f,\"t\":%.3f,"
+             "\"key_to_sync_ms\":%.2f}",
+             J->part + 1, name, ms, J->key_t, J->key_t + ks, ks * 1000.0);
+    run_ctx_t r = {bl, c};
+    run_out(&r, line);
+#else
+    (void)bl, (void)now, (void)J;
+#endif
+    return true;
+}
+
 /* Before burst J->bi goes: the carrier offset of its step (bench-api.md 14.3), a sweep's step record when it starts
  * one. false: the platform refused it (the job is over). */
 static bool run_step(rdof_bl_t *bl, conn_t *c, double now)
 {
     job_t *J = c->job;
     const rdof_bj_job_t *j = &J->job;
-    if (J->bi == 0)
+    if (J->bi == 0) {
         J->key_t = utc_now(bl, now);
+        if (!run_lead(bl, c, now))
+            return false;
+    }
     if (!rdof_bj_offsets(j))
         return true;
     const int k = rdof_bj_step_of(j, J->bi);
@@ -3044,7 +3129,11 @@ static void tick_run(rdof_bl_t *bl, conn_t *c, int ci, double now)
         if (why[0])
             run_log(bl, c, now, "%s", why);
         dev_note(bl, c, now, j);
-        run_log(bl, c, now, "%s on %.4f MHz cc %d", CMDS[j->cmd], j->freq_mhz, j->cc);
+        if (J->lead.kind)
+            run_log(bl, c, now, "%s on %.4f MHz cc %d, %s lead %.1f ms", CMDS[j->cmd], j->freq_mhz, j->cc,
+                    J->lead.kind == RDOF_LEAD_IDLE ? "an idle" : "a carrier", lead_s(J) * 1000.0);
+        else
+            run_log(bl, c, now, "%s on %.4f MHz cc %d", CMDS[j->cmd], j->freq_mhz, j->cc);
         J->part = 0;
         run_build(bl, c, now);
         break;

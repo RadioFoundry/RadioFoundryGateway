@@ -417,6 +417,29 @@ static rdof_bl_platform_t plat_offset(void)
     return p;
 }
 
+#if defined(RDOF_RUST) && RDOF_RUST
+/* The same bench, one whose transmitter sends a lead before a voice call */
+static struct {
+    int n, at[8], kind[8], symbols[8];
+    const char *refuse;
+} leads;
+static const char *f_tx_lead(void *ctx, const rdof_keylead_t *l, double *ks)
+{
+    if (leads.refuse)
+        return leads.refuse;
+    if (leads.n < 8)
+        leads.at[leads.n] = offs.pushes, leads.kind[leads.n] = l->kind, leads.symbols[leads.n++] = l->symbols;
+    *ks = rdof_keylead_key_to_sync_s(l, 4.0);
+    return NULL;
+}
+static rdof_bl_platform_t plat_lead(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.tx_lead = f_tx_lead;
+    return p;
+}
+#endif
+
 /* ── helpers ── */
 
 /* Everything c has to send, as text (binary payloads kept, NULs and all). */
@@ -665,7 +688,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false}"), "info names the features: %.300s", out);
+    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false}"), "info names the features: %.300s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.6}", now);
     drain(bl, c, out, sizeof out);
@@ -2383,6 +2406,90 @@ static int run_ob(rdof_bl_t *bl, const char *req, double *now, char *out, size_t
 
 /* bench_tx --offset-hz and --offset-sweep: refused where the carrier can't move or the job's wrong; a sweep's steps
  * set before their first burst, each with a step record; a constant offset for every call. */
+#if defined(RDOF_RUST) && RDOF_RUST
+/* A voice job's lead (bench-api.md 14.3): unsupported without the hook, its refusals, each call's before its first
+ * burst, its records. */
+static void test_lead(void)
+{
+    static char out[1 << 18];
+    double now = 7000;
+    memset(&tx, 0, sizeof tx);
+    memset(&offs, 0, sizeof offs);
+    memset(&leads, 0, sizeof leads);
+    rdof_bl_t *bl = rdof_bl_new(&PLAT);
+    int c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"voice\",\"freq\":438.1125,"
+                    "\"lead_ms\":100}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "sends no lead"), "no tx_lead: %s", out);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_free(bl);
+
+    const rdof_bl_platform_t pl = plat_lead();
+    bl = rdof_bl_new(&pl);
+    c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"noise\":false,\"lead\":true}"), "info: features.lead: %.200s", strstr(out, "features"));
+    rdof_bl_closed(bl, c, now);
+    static const char *const BAD[][3] = {
+        {"voice", "\"lead_ms\":2001", "0-2000"},
+        {"voice", "\"lead_ms\":-1", "0-2000"},
+        {"voice", "\"lead_ms\":\"100\"", "0-2000"},
+        {"voice", "\"lead\":\"idle\"", "needs lead_ms"},
+        {"voice", "\"lead\":\"tone\",\"lead_ms\":100", "carrier or idle"},
+        {"csbk", "\"lead_ms\":100", "voice jobs only"},
+    };
+    for (size_t k = 0; k < sizeof BAD / sizeof BAD[0]; k++) {
+        char req[300];
+        snprintf(req, sizeof req,
+                 "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"%s\",\"freq\":438.1125,%s}}", BAD[k][0],
+                 BAD[k][1]);
+        c = ask(bl, req, now);
+        drain(bl, c, out, sizeof out);
+        CHECK(strstr(out, "\"code\":\"bad_request\"") && strstr(out, BAD[k][2]), "%s: %s", BAD[k][1], out);
+        rdof_bl_closed(bl, c, now);
+    }
+
+    /* two calls, an idle lead of 600 ms each (MS: ten bursts a slot apart), handed over before each first burst */
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"voice\",\"freq\":438.1125,\"superframes\":1,"
+                "\"calls\":2,\"lead\":\"idle\",\"lead_ms\":600}}", now);
+    size_t no = 0;
+    for (int i = 0; i < 900 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        tx_air(bl, now, -1);
+        no = drain_all(bl, c, out, sizeof out, no);
+    }
+    CHECK(strstr(out, "\"exit\":0") && leads.n == 2 && leads.at[0] == 0 && leads.at[1] > 0 &&
+              leads.kind[0] == RDOF_LEAD_IDLE && leads.symbols[0] == 2880 && leads.symbols[1] == 2880,
+          "two calls, each with its lead (%d at %d, %d): %.600s", leads.n, leads.at[0], leads.at[1], out);
+    CHECK(strstr(out, "voice on 438.1125 MHz cc 2, an idle lead 600.0 ms") &&
+              strstr(out, "lead: idle for 600.0 ms before the first header, the key-up 614.6 ms before its sync"),
+          "the log names it: %.800s", out);
+    CHECK(count(out, "\\\"type\\\":\\\"lead\\\"") == 2 &&
+              strstr(out, "\\\"call\\\":2,\\\"lead\\\":\\\"idle\\\",\\\"lead_ms\\\":600.0,") &&
+              strstr(out, "\\\"key_to_sync_ms\\\":614.58}"),
+          "a lead record a call: %.1500s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* refused by the transmitter: the job fails before anything keys */
+    leads.refuse = "busy with another";
+    const int pushed = offs.pushes;
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"voice\",\"freq\":438.1125,\"superframes\":1,"
+                "\"lead_ms\":10}}", now);
+    no = 0;
+    for (int i = 0; i < 300 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        tx_air(bl, now, -1);
+        no = drain_all(bl, c, out, sizeof out, no);
+    }
+    CHECK(strstr(out, "\"exit\":1") && strstr(out, "can't send the lead: busy with another") && offs.pushes == pushed,
+          "refused: %.600s", out);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_free(bl);
+}
+#endif
+
 static void test_offset(void)
 {
     static char out[1 << 18];
@@ -4005,6 +4112,9 @@ int main(int argc, char **argv)
     test_late();
     test_run();
     test_offset();
+#if defined(RDOF_RUST) && RDOF_RUST
+    test_lead();
+#endif
     test_repeater();
     test_outbound();
     test_outbound_voice();

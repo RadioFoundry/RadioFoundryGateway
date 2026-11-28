@@ -81,6 +81,15 @@ static void noise_seen(void)
 #endif
 }
 
+/* A voice job's lead and lead_ms: the bench line reads them (rdof/keylead.h), with the Rust; the same. */
+static void lead_seen(void)
+{
+#if defined(RDOF_RUST) && RDOF_RUST
+    seen_add("lead");
+    seen_add("lead_ms");
+#endif
+}
+
 static double num(const rdof_jdoc_t *d, int obj, const char *key, double dflt)
 {
     const rdof_jnode_t *n = node(d, obj, key);
@@ -538,7 +547,7 @@ static bool parse_job(const rdof_jdoc_t *d, int obj, rdof_bj_job_t *j, uint8_t *
         return false;
     }
     if (j->cmd != RDOF_BJ_LISTEN)
-        noise_seen();
+        noise_seen(), lead_seen();
     j->freq_mhz = num(d, obj, "freq", 438.5);
     j->cc = (int)num(d, obj, "cc", 2);
     j->power = (int)num(d, obj, "power", 255);
