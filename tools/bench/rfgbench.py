@@ -43,6 +43,11 @@ Any tx (and run's bench_tx.py jobs) takes noise on an SDR that sends complex bas
 --noise-offset HZ (its center from --freq), --noise-seed N. --power-dbm stays the carrier's level. tx noise sends the
 noise alone, --power-dbm its level in --noise-bw (bench-api.md 14.6).
 
+run's bench_tx.py voice takes a lead before each call's first header on an SDR modem (info's features.lead): --lead-ms
+MS (0-2000) of --lead carrier (unmodulated, the default) or --lead idle (idle bursts in the call's --family framing: bs
+on both slots every 30 ms with the CACH, ms/ts1/ts2 one every 60 ms). Its lead record gives the lead as sent and the
+key-up's time to the first header's sync (bench-api.md 14.3). An MMDVM modem refuses it: it keys up on its own.
+
 The gateway: --bench, else $RDOF_BENCH_LINE (HOST or HOST:PORT; port 7373 by default; or a gateway's name, which
 DNS-SD finds wherever DHCP put it). find lists them: the ones DNS-SD lists (_rfgbench._tcp) and, for a board too old
 to list itself, any address on this host's networks (a /22 at most) that takes a connection on 7373. Any number of clients may use
@@ -1431,6 +1436,8 @@ def bench_tx_parser() -> argparse.ArgumentParser:
     v.add_argument("--late", type=int)
     v.add_argument("--calls", type=int, default=1)
     v.add_argument("--gap-ms", type=int, default=120)
+    v.add_argument("--lead-ms", type=float)                 # the carrier up this long before each first header
+    v.add_argument("--lead", choices=("carrier", "idle"))   # and what it carries (bench-api.md 14.3)
     v.add_argument("--src2", type=int, default=9990302)
     v.add_argument("--ambe")
     v.add_argument("--talker-alias")
