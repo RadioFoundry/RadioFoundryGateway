@@ -748,6 +748,30 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   its synthesizer per transmission rather than spending the samples' ±4064 Hz (a DMR burst's frequency peaks near
   3.7 kHz): a DMO burst is a transmission of its own, and a continuous one (a BS family's) ends where the step
   changes and keys again at the new carrier, so a sample or two at the seam may go. The Pluto turns its I/Q.
+- A lead before each voice call's first header, for a receiver's sync hunt: `lead_ms` (`--lead-ms`, 0-2000) and
+  `lead` (`--lead`): `carrier` (the default), an unmodulated carrier; `idle`, idle bursts (the idle message, the
+  job's `cc`) in the job's `family`: `bs` on both slots every 30 ms with the CACH, as `outbound` sends (the header
+  follows on TS1 with its own CACH); `ms`, `ts1`, `ts2` one in the call's slot every 60 ms, each keyed on its own as a
+  radio keys each burst. The header follows the lead's end with no gap; the rest of the call goes as without a lead
+  (on the SDR modem in DMO each burst is its own key-up). The lead as sent is `lead_ms` rounded to a symbol
+  (carrier), 30 ms (`bs` idle) or 60 ms (idle in one slot). `lead_ms` 0: the header is the key-up's first burst, as
+  without a lead. With `calls` above 1 each call gets the lead: each call is its own key-up, `gap_ms` (120) after the
+  last one's bursts went out. Leaving both out is the job as before. Refused before anything keys: `lead` without
+  `lead_ms`, a value out of range, either on another command (`bad_request`), and a bench whose transmitter sends
+  no lead (`unsupported`, `info.features.lead` false: an MMDVM modem, which keys up on its own; the W12; a build
+  without the Rust). Only rdofradio's SDR modem sends it; a job with one takes the raw SDR modem, as `family` does.
+  The log's start line names it (`voice on 446.1000 MHz cc 1, an idle lead 600.0 ms`), and before each call's first
+  burst a line and a record: `{"type": "lead", "call": k, "lead", "lead_ms", "key_t", "t", "key_to_sync_ms"}`
+  (`lead_ms` as sent; `key_t` the first burst's hand-over, as a step's `t`; `key_to_sync_ms` the modeled time from
+  the key-up's ramp to the header's sync center; `t` = `key_t` plus that, the header's sync as the bursts' records
+  time it).
+- What goes on air before a voice call's first header with no lead: on the SDR modem, the header's own ramp (4
+  symbols, 0.83 ms) and then the header: 70 symbols, 14.58 ms, from the first sample with power to the header's sync
+  center (host-tested, `keylead`). The bench's side adds nothing: the modem is set up (version, frequency, config,
+  mode) before the first burst is handed over, and the first burst goes at once. An MMDVM modem keys up and sends
+  its own preamble, then `tx_delay` (SET_CONFIG's, 100 ms from rdofradio), before the first burst it was given: about
+  0.65 s measured on a hotspot hat, so about 0.55 s of the modem's own. `tx_delay` is its only knob, in 10 ms steps
+  on top of that, so a lead under about 0.55 s can't be had from one.
 - `bench_repeater` runs a duplex repeater with no network on the job's `rx` (a receiver channel that decodes DMR;
   where none does, the receiver tunes there for the job, as for any job that hears; on rdofradio that channel decodes the job's `cc` while it runs) and `tx` (a TX frequency) for `seconds`: `slots`, `hang` (T_MSInactiv), `call_hang`, and idle beacons every
   `beacon` seconds from `beacon_phase` on (a local BS_Dwn_Act into its receive path, the hang `beacon_len`; skipped
@@ -1430,6 +1454,7 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `ipgw` (IP gateway) | yes | yes | yes | no: it hears through an SDR's channel |
 | `tx`: FM, AM (signal modes) | yes | yes | no: the MMDVM serial protocol carries DMR bursts only, and an RTL-SDR doesn't transmit | no |
 | Noise on a transmit job, the `noise` mode (`features.noise`) | no: it sends frequency, not I/Q | yes | no: no I/Q to add it to | no |
+| A voice job's lead before its first header (`features.lead`) | no | yes | no: the modem keys up on its own (its preamble, then `tx_delay`) | no |
 
 What the last two columns can't do, and why:
 

@@ -119,6 +119,7 @@ What runs:
 | `rdof_hostweb_tests`, `rdof_webapi_tests`, `rdof_radiocfg_tests` | the host web server, the shared web API (byte for byte against the firmware's status), `rdofradio --config` |
 | `rdof_benchline_tests`, `benchsig`, `benchenv`, `benchramp`, `rdof_fm_tests`, `rdof_am_tests`, `rdof_fsk4_tests` | the bench line protocol, signal modes, the carrier envelope, PA ramps, the FM, AM and 4FSK generators and receivers |
 | `signoise` | noise on a bench transmit job (Rust only): the fields and refusals, the attenuation, C/N, band and offset as the SDR modem sends them, the noise mode, the generator's cost |
+| `keylead` | a bench voice job's lead before its first header (Rust only): on the SDR modem's output, the key-up to the header's sync against the model (no lead, carrier and idle, 0-2000 ms), the idle bursts heard back with their sync, cc and spacing, a carrier lead unmodulated and unbroken |
 | `rdof_radio_utc_tests`, `pluto_bundle`, `pluto_usb_serial_tests` | rdofradio's UTC slot timing; the Pluto bundle's `run.sh` and `install.sh` (needs `xz`); `run.sh` giving a USB radio to the generic usb-serial driver |
 | `rdof_memplan_tests`, `rdof_parrot_tests`, `rdof_mssim_tests`, `rdof_lastheard_tests`, `rdof_pffft_tests` | the memory plan, the parrot, the confirmed-data responder, Last heard, pffft against the built-in FFT |
 | `js_netclock`, `js_wifilist` | the page scripts parse (Node) |
@@ -281,7 +282,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `json` | a compact JSON writer, byte for byte stable for the golden tests |
 | `webapi` | the web API shared by the firmware and the host tools: `/api/status`'s shared parts and `caps`, the settings, `/api/log`, `/api/lastheard`, `/api/restart` |
 | `jitter`, `lastheard`, `memplan` | the network jitter buffer; Last heard; the board's memory plan ([memory.md](spec/fw/memory.md)) |
-| `bench*`, `sigmode` | the bench line protocol, its jobs, its guard and its route through the pool; signal modes ([bench-api.md](spec/bench-api.md) §14; Rust only: `sigiq`, the `iq` mode, `sigmulti`, several carriers in one job, and `signoise`, noise on a job and the `noise` mode) |
+| `bench*`, `sigmode` | the bench line protocol, its jobs, its guard and its route through the pool; signal modes ([bench-api.md](spec/bench-api.md) §14; Rust only: `sigiq`, the `iq` mode, `sigmulti`, several carriers in one job, `signoise`, noise on a job and the `noise` mode, and `keylead`, a voice job's lead before its first header) |
 
 `sdr/` modules (headers in `include/rdof/sdr/`):
 
