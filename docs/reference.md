@@ -78,6 +78,9 @@ What runs:
   (`cargo: rust for rdof_rust`), and the library is `build/host/common/rdof_rust-cargo/release/librdof_rust.a`.
   Without cargo the configure step stops and lists what's missing. `-DRDOF_RUST=OFF` builds the C modules instead
   (the configure step says `rdof_common: the C modules (RDOF_RUST off)`).
+- **The measure op.** `-DRDOF_MEAS=full` (the default), `basic` (power, fm and cal) or `off` picks what the bench's
+  `measure` op has ([bench-api.md](spec/bench-api.md) 14.12; Rust only: off with `RDOF_RUST=OFF`). rdofradio's
+  `--meas-cal FILE` is the board's C(f) table.
 - **The C twin.** `rdof_tests_c` runs the core tests on the C files the Rust replaces, while they're kept. Only in a
   Rust build.
 - **Every feature off.** `rdof_tests_min` and `rdof_sdr_tests_min` build with every `RDOF_FEATURE_*` off, on the C
@@ -111,6 +114,7 @@ What runs:
 | `mmdvm_bench_tests` | the whole bench line on `fakemodem` (`host-tests/test_mmdvm_bench.py`) |
 | `rx2_bench_e2e` | receive port 2 beside port 1, no RF (`host-tests/test_rx2_bench.py`): a recording on each port, two clients at once, each port's bursts and captures its own, a center move refused while port 2 runs, `rfgbench.py --rx-port` |
 | `rx2_dual_bench_e2e` | the FPGA channelizer's switch to two ports, no RF (`host-tests/test_rx2_dual_bench.py`, the sim's `--fpga-chz` with `--sim-iq2`): `info`'s `ports_max`, a tune with `"ports": [1, 2]`, each port's bursts and captures its own, port 1's wideband ops, refusals (busy, raw), the switch back at the session's end |
+| `measure_e2e` | the bench's `measure` op on the simulated Pluto's raw captures, no RF (`host-tests/test_measure.py`): a keyed carrier and a spur 30 dB under it; each analysis's record (power, fm, acp, spurs, ramp, harmonics), a sweep in dBc with the carrier clear of its hops' DC guard and the LO's 70 MHz floor, capture lines against records, `keep_iq`, `repeat`, refusals (a bad plan, busy), `rfgbench.py measure` |
 | `dualport` | the Rust two-port helpers (`rust/src/dualport.rs`): NCO steps from the AFC, frames from the float channelizer's outputs, the port-2 FIFO |
 | `fpga_usb_tx_e2e` | the Pluto's FPGA channelizer with a USB radio transmitting, no Pluto (`host-tests/test_fpga_usb_tx.py`): `--sim-sdr`'s simulated block hears `e2e_288k.cu8`; `--listen`, a `--split-tx` repeater, two split repeaters from a `--config` (each radio repeats its own input's call), `--mmdvm` with the bench's taps and a raw capture, all with `--fpga-chz --fpga-duc` |
 | `rdofradio_e2e_t3_composite_sim` | a composite TSCC on the simulated Pluto (`--sim-sdr --fpga-chz --fpga-duc`, `host-tests/e2e_t3_composite_sim.py`): the lend in the log, `trunk.composite.lends` in the MQTT status (a broker on this host when there is one), and in what it sent (`rdofsdr`) both slots on the grid, voice on both while lent, P_SYS_Parms with Payload Channel Type 1 for the lend and C_SYS_Parms around it |

@@ -20,6 +20,7 @@ the daemon's client only changes the command it runs.
     rfgbench.py ... dmr-bursts --freq MHz [--seconds S] [--bursts N] [--until-end] [--cc CC] [--envelope] [--out FILE]
                                 [--rx-port N] [--raw [--rate R] [--gain dB]]
     rfgbench.py ... listen --freq MHz [--seconds S]
+    rfgbench.py ... measure --plan FILE.json [--out FILE] [--repeat N] [--iq-dir DIR] [--on-capture CMD] [--hops]
     rfgbench.py ... capture-trigger --freq MHz --out FILE [--bw Hz] [--pre S] [--post S] [--timeout S] ...
     rfgbench.py ... track --freq MHz [--mode fm|4fsk] [--interval-ms MS] [--timeout S] [--max-s S] [--out FILE]
     rfgbench.py ... tx fm --freq MHz [SEGMENT...] [--pcm FILE] [--ctcss HZ | --dcs 023N] [--dev HZ] [--sub-dev HZ] ...
@@ -928,6 +929,58 @@ def cmd_capture(a) -> int:
         c.close()
 
 
+def cmd_measure(a) -> int:
+    """A measure plan (bench-api.md 14.12): the records as JSON lines on stdout (or --out), each capture line to stderr
+    as it comes (a transmitter keys on it; --on-capture runs a command then), with --iq-dir each capture's samples"""
+    try:
+        plan = json.load(open(a.plan)) if a.plan != "-" else json.load(sys.stdin)
+    except (OSError, ValueError) as e:
+        print(f"{NOTE} --plan: {e}", file=sys.stderr)
+        return 2
+    plan = plan.get("plan", plan)
+    if a.repeat is not None:
+        plan["repeat"] = a.repeat
+    if a.iq_dir:
+        plan["keep_iq"] = True
+        os.makedirs(a.iq_dir, exist_ok=True)
+    out = open(a.out, "w") if a.out else sys.stdout
+    cur = {"f": None, "name": None}
+
+    def on_line(d, data):
+        if "capture" in d:
+            c = d["capture"]
+            print(f"{NOTE} capture step {c['step']} pass {c['pass']} sub {c['sub']}: {c['center_hz'] / 1e6:.4f} MHz "
+                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s", file=sys.stderr, flush=True)
+            if a.on_capture:
+                import subprocess
+                subprocess.Popen(a.on_capture, shell=True, env=dict(os.environ, RDOF_CAPTURE=json.dumps(c)))
+            if cur["f"]:
+                cur["f"].close()
+                cur["f"] = None
+            cur["name"] = "step%d_pass%d_sub%d.cs16" % (c["step"], c["pass"], c["sub"])
+            if not a.captures:
+                return None
+        if "iq" in d:
+            if a.iq_dir and data is not None:
+                if cur["f"] is None:
+                    cur["f"] = open(os.path.join(a.iq_dir, cur["name"] or "iq.cs16"), "wb")
+                cur["f"].write(data)
+            return None
+        if "hop" in d and not a.hops:
+            return None
+        print(json.dumps(d), file=out, flush=True)
+        if "done" in d:
+            return 0 if not d["done"].get("failed") else 1
+        return None
+    try:
+        return stream(a.where, {"op": "measure", "plan": plan}, on_line)
+    finally:
+        if cur["f"]:
+            cur["f"].close()
+        if a.out:
+            out.close()
+
+
 def cmd_capture_trigger(a) -> int:
     check_reach(a, a.freq, tx=False)
     req = {"op": "trigger", "session": a.session, "freq": a.freq, "bw": a.bw, "pre_s": a.pre, "post_s": a.post,
@@ -1739,6 +1792,16 @@ def main(argv=None) -> int:
     s.add_argument("--file", default=None)
     s.add_argument("--center-mhz", type=float, default=None)
     s.add_argument("--fs", type=float, default=None)
+    s = p("measure", cmd_measure, False)
+    s.add_argument("--plan", required=True, help="the plan, JSON (a file, or - for stdin): bench-api.md 14.12")
+    s.add_argument("--out", default=None, help="the records here (JSON lines), not stdout")
+    s.add_argument("--repeat", type=int, default=None, help="the plan this many times (0: until stopped)")
+    s.add_argument("--iq-dir", default=None,
+                   help="each capture's samples (cs16, the ADC's counts) here as stepS_passP_subU.cs16 (keep_iq)")
+    s.add_argument("--on-capture", default=None,
+                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter)")
+    s.add_argument("--captures", action="store_true", help="the capture lines on stdout too")
+    s.add_argument("--hops", action="store_true", help="a sweep's hop lines on stdout too")
     s = p("capture-trigger", cmd_capture_trigger, port=True)
     s.add_argument("--freq", type=float, required=True)
     s.add_argument("--out", required=True)

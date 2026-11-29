@@ -436,6 +436,19 @@ typedef struct {
      * found go in out (at most cap; their count back, -1 no memory): pos48 from the stream's first output, cfo_hz from
      * the channel's center, level_dbfs; the engine sets t and ch. */
     int (*raw_demod)(void *ctx, bool reset, int cc, const float *iq, int n, rdof_bl_burst_t *out, int cap);
+    /* The measure op (bench-api.md 14.12; optional, NULL: unsupported): a plan of raw captures measured on the board.
+     * meas_start takes the request's text (its "plan"): 0 held, -1 not a plan this can run (why in err: bad_request).
+     * meas_go when the receiver's turn comes (no raw capture running): 0 begun, 1 not yet (one winds down), -1 can't
+     * (why in err: unavailable). meas_poll: the next of its output into out, its length (JSON lines, each with its
+     * '\n'); *iq_n > 0: the samples of a capture follow (keep_iq), read with meas_read before the next meas_poll; 0
+     * nothing now; -1 all out, the plan over. meas_stop: done with it (finished or its client gone), at once; the
+     * receiver comes back when the capture under way ends. meas_analyses: the analyses this build has, a JSON list. */
+    int (*meas_start)(void *ctx, const char *text, size_t len, char *err, size_t cap);
+    int (*meas_go)(void *ctx, char *err, size_t cap);
+    long (*meas_poll)(void *ctx, char *out, size_t cap, long *iq_n);
+    void (*meas_read)(void *ctx, long at, int16_t *out, long n);
+    void (*meas_stop)(void *ctx);
+    size_t (*meas_analyses)(void *ctx, char *out, size_t cap);
 } rdof_bl_platform_t;
 
 typedef struct rdof_bl rdof_bl_t;

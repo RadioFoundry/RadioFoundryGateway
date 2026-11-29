@@ -53,6 +53,7 @@ struct rdofradio_dev {
     double rate;    /* what it runs at */
     double tx_rate; /* the transmit stream's: rate, or rate / tx_interp */
     double tx_gain_min, tx_gain_max;
+    double lo_min_hz, lo_max_hz; /* the RX LO's range (0: not known); a measure's sweep stays in it */
     float iq_scale;  /* the bench history's cs8 gain (rdof_bl_ring_scale): 1 for an 8-bit ADC (an RTL-SDR), 16 for an
                         AD9361's 12 */
     char error[200]; /* the last failure */

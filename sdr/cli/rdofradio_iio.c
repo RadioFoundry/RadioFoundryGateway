@@ -64,6 +64,7 @@ typedef struct {
     bool rx_only;
     bool tuned;                                 /* a raw capture's rate or LO in place of these */
     long long was_rate, was_rx_bw, was_tx_bw, was_lo;
+    long long cur_rate, cur_lo; /* tuned: as raw_tune last set them (a plan's captures skip what's unchanged) */
 } iio_t;
 
 static void fail(rdofradio_dev_t *d, const char *what, int err)
@@ -483,15 +484,24 @@ static int raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got, 
             return -1;
         }
         s->tuned = true;
+        s->cur_rate = s->was_rate, s->cur_lo = s->was_lo;
     }
-    if (rate > 0 && llround(rate) != s->was_rate &&
-        (set_rate(d, llround(rate)) || put_ll(d, s->rx_ch, "rf_bandwidth", llround(rate)))) {
-        snprintf(err, cap, "rate %.0f: %s", rate, d->error);
-        return -1;
+    /* a rate change takes the AD9363 about 1.5 s: only when it changes */
+    if (rate > 0 && llround(rate) != s->cur_rate) {
+        s->cur_rate = 0; /* not known if it fails half way */
+        if (set_rate(d, llround(rate)) || put_ll(d, s->rx_ch, "rf_bandwidth", llround(rate))) {
+            snprintf(err, cap, "rate %.0f: %s", rate, d->error);
+            return -1;
+        }
+        s->cur_rate = llround(rate);
     }
-    if (lo_hz > 0 && put_ll(d, s->rx_lo, "frequency", llround(lo_hz))) {
-        snprintf(err, cap, "RX LO %.0f: %s", lo_hz, d->error);
-        return -1;
+    if (lo_hz > 0 && llround(lo_hz) != s->cur_lo) {
+        s->cur_lo = 0;
+        if (put_ll(d, s->rx_lo, "frequency", llround(lo_hz))) {
+            snprintf(err, cap, "RX LO %.0f: %s", lo_hz, d->error);
+            return -1;
+        }
+        s->cur_lo = llround(lo_hz);
     }
     long long g = 0;
     *got = iio_channel_attr_read_longlong(s->rx_ch, "sampling_frequency", &g) < 0 ? rate : (double)g;
@@ -699,6 +709,13 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
     }
     s->raw_from = 1;
     d->rx_ports = 1;
+    if (s->rx_lo) { /* "[70000000 1 6000000000]": the driver's LO range (an AD9363 set up as an AD9364 goes to 70 MHz) */
+        char fa[64];
+        double lo, st, hi;
+        if (iio_channel_attr_read(s->rx_lo, "frequency_available", fa, sizeof fa) > 0 &&
+            sscanf(fa, " [%lf %lf %lf]", &lo, &st, &hi) == 3)
+            d->lo_min_hz = lo, d->lo_max_hz = hi;
+    }
     if (s->txd) {
         s->tx_i = iio_device_find_channel(s->txd, "voltage0", true);
         s->tx_q = iio_device_find_channel(s->txd, "voltage1", true);

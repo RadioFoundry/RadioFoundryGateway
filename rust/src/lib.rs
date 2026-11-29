@@ -28,6 +28,8 @@ pub mod jitter;
 pub mod json;
 #[cfg(feature = "legacy")]
 pub mod jsonp;
+#[cfg(feature = "meas")]
+pub mod meas;
 #[cfg(feature = "legacy")]
 pub mod keylead;
 #[cfg(feature = "legacy")]

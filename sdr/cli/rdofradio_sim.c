@@ -218,6 +218,8 @@ typedef struct {
     struct timespec t0;
     double gain, gain2; /* the ports' */
     double lo, lo_was; /* the RX LO; raw_tune's before */
+    bool tuned;        /* raw_tune has lo_was */
+    int raw_from;      /* raw_port: 2 the second port's, else the receiver's */
     src_t src[2];      /* port 1's, port 2's */
     /* read_words */
     bool words, paused;
@@ -239,7 +241,8 @@ typedef struct {
 /* n samples of what port p's antenna has */
 static void source_on(sim_t *s, src_t *p, rdof_cf_t *x, int n)
 {
-    if (!p->iq) {
+    /* a recording off the tuning (a raw capture tuned elsewhere): noise, not its alias */
+    if (!p->iq || fabs(p->hz - s->lo) > 0.5 * s->d.rate) {
         uint32_t r = p->noise;
         for (int i = 0; i < n; i++) { /* quiet noise, a few cs8 counts */
             r ^= r << 13, r ^= r >> 17, r ^= r << 5;
@@ -484,7 +487,7 @@ static int s_raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, lon
     for (long k = 0; k < n;) {
         const int m = n - k < 1024 ? (int)(n - k) : 1024;
         pace(s, s->written + (uint64_t)m);
-        source(s, x, m);
+        source_on(s, &s->src[s->raw_from == 2 ? 1 : 0], x, m);
         s->written += (uint64_t)m;
         for (int i = 0; i < m; i++)
             out[2 * (k + i)] = to12(x[i].re), out[2 * (k + i) + 1] = to12(x[i].im);
@@ -500,7 +503,8 @@ static int s_raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got
         snprintf(err, cap, "the simulated SDR runs at %.0f S/s only", d->rate);
         return -1;
     }
-    s->lo_was = s->lo;
+    if (!s->tuned) /* a plan's captures tune again and again: back to the first's */
+        s->lo_was = s->lo, s->tuned = true;
     if (lo_hz)
         s->lo = lo_hz;
     *got = d->rate;
@@ -509,7 +513,20 @@ static int s_raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got
 static int s_raw_untune(rdofradio_dev_t *d)
 {
     sim_t *s = (sim_t *)d;
-    s->lo = s->lo_was;
+    if (s->tuned)
+        s->lo = s->lo_was, s->tuned = false;
+    return 0;
+}
+/* the second port (--sim-iq2) for the raw captures that follow, its gain as asked; 1 the receiver's again */
+static int s_raw_port(rdofradio_dev_t *d, int port, double gain_db, double *got_db, char *err, size_t cap)
+{
+    sim_t *s = (sim_t *)d;
+    (void)err, (void)cap;
+    s->raw_from = port;
+    if (port == 2)
+        s->gain2 = gain_db;
+    if (got_db)
+        *got_db = port == 2 ? gain_db : s->gain;
     return 0;
 }
 
@@ -631,7 +648,10 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *su, char *err, 
         s->d.raw_fill = s_raw_fill;
         s->d.raw_tune = s_raw_tune;
         s->d.raw_untune = s_raw_untune;
-        if (src_path[1][0]) { /* --sim-iq2: both ports when the block stops for them (rx_dual) */
+        s->d.lo_min_hz = 70e6, s->d.lo_max_hz = 6e9; /* an AD9363 set up as an AD9364, as the Pluto's */
+        if (src_path[1][0]) { /* --sim-iq2: both ports when the block stops for them (rx_dual), a raw capture's too */
+            s->d.rx_ports = 2;
+            s->d.raw_port = s_raw_port;
             s->d.read2 = s_read2;
             s->d.rx_dual = s_rx_dual;
             s->d.rx_gain2 = s_gain2;

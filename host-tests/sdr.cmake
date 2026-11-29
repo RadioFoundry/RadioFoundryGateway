@@ -341,6 +341,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME rx2_dual_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_dual_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(rx2_dual_bench_e2e PROPERTIES TIMEOUT 120)
+    # the measure op on the simulated Pluto's raw captures: a plan's records, keep_iq, the refusals
+    add_test(NAME measure_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(measure_e2e PROPERTIES TIMEOUT 120)
     # the Pluto's FPGA channelizer (--sim-sdr's block) with a USB radio transmitting: --split-tx, two split
     # repeaters from a --config, --mmdvm; e2e_288k.cu8 heard through the block
     add_test(NAME fpga_usb_tx_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fpga_usb_tx.py

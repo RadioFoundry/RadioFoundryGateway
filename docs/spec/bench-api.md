@@ -490,6 +490,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 | `activity`, `burstlog`, `bridge` | | `unsupported` |
 | `mssim` | `session`, `action` (`arm`, `disarm`, `status`), arm: `freq`, `cc`, `power`, `seconds` (300, at most 1800) and the profile's fields; `since` | `{"mssim": {"armed", "arming", "answered", "ended", "log": [entry], "next"}}` (arm: `{"mssim": {"armed": true, "freq", "cc", "note"}}`) |
 | `ipgw` | `session`, `action` (`arm`, `disarm`, `status`: the default), arm: `freq`, `cc` (1), `power_dbm` or `power`, `seconds` (300, at most 1800), `id` (0), `mode` (`listen`, `routed`); listen: `listen` (0: any free port), `to` (`"a.b.c.d"` or `"a.b.c.d:port"`; the client's address); routed: `hosts` (`["a.b.c.d/n"]`; the bench's subnet) | arm: `{"ipgw": {"armed": true, "listen", "id", "freq", "cc", "to", "seconds"}}` (routed: `"mode": "routed"`, `radio_net`, `hosts` in place of `listen`, `to`); status and disarm: `{"ipgw": {"armed", "session", "mode", "freq", "cc", "id", "listen", "to" (routed: "lan", "listen" 0, "hosts"), "left_s", "up_packets", "down_packets", "down_inbound", "routed_down", "flows", "heard", "tx", "counters"}}` (none armed: `{"ipgw": {"armed": false}}`); section 14.10 |
+| `measure` | `plan` (section 14.12) | `{"ready": t, "measure": true}`, `{"capture": ...}` as each capture starts, `{"hop": ...}` a sweep's hops, `{"record": ...}` a step, with `keep_iq` `{"iq": ...}` + int16 samples, `{"done": summary}` |
 
 - `mssim` is a timed confirmed-data responder (rdofradio and a board with an SDR modem; `rdof/mssim.h`): it plays a radio that answers
   confirmed data packets N slots after they end, for testing the far end's retries and turnaround. `arm` takes the
@@ -635,7 +636,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   any move the calibration still finds, it takes up. `gain` (dB) is the RX gain for the capture, the receiver's own
   again after (`--gain`; without it, the receiver's). The front end
   is tuned 10 % of the rate above `freq` when `freq` isn't within 35 % of the rate of where it is, so any frequency the chip
-  tunes works; `ready`'s and `meta`'s `center` say where. `info`'s `features` says `capture_raw`; a receiver without it answers `unsupported` (today a PlutoSDR running
+  tunes works; `ready`'s and `meta`'s `center` say where. `info`'s `features` says `capture_raw` (and `measure`, section 14.12, the analyses a plan can ask for); a receiver without it answers `unsupported` (today a PlutoSDR running
   `--fpga-chz` has it). Its DMA blocks (up to 32 MB each) are all queued before the first sample, so the DMA fills them back to
   back and its samples are in a row; if the ADC core's DMA overflow flag says otherwise, it fails (`unavailable`) rather than
   hand over a gap. They're copied to memory before the first goes out, so its length is what the DMA memory holds: about 2.5
@@ -1613,3 +1614,96 @@ of its own, sample for sample with port 1's, and a receiver for its taps whose b
 shows each port as an SDR card with its channels and its own spectrum. `rfgbench.py` takes `--rx-port N` on each
 receive command, and `tune --ports 2` (or 1) for the switch. With `--fpga-chz`, the switch reads both ports through
 the iio layer's two-receiver mode, and the sim does it with `--sim-iq2` (`rx2_dual_bench_e2e`).
+
+### 14.12 Measure: a plan measured on the board
+
+`measure` runs a plan of raw captures on the receiver and measures each one on the board, so only the results cross the
+network. The plan holds the receiver from its first capture to its last: the board retunes between steps, and nothing
+transmits from the bench until it ends. rdofradio has it on a receiver with raw captures (a Pluto, and `--sim-sdr
+--fpga-chz` for the host tests); `info`'s `features.measure` lists the analyses this build has, or is `false`.
+
+Request: `{"op": "measure", "plan": PLAN}`. `rfgbench.py measure --plan FILE.json` sends one (the file is the plan,
+or `{"plan": ...}`). PLAN:
+
+| Field | Meaning |
+|---|---|
+| `steps` | the steps, in order (at most 256); each a capture and its analyses |
+| `defaults` | any step field, for every step that doesn't give it |
+| `repeat` | the steps this many times (default 1; 0: until the client closes the connection) |
+| `keep_iq` | each capture's samples too, after its lines |
+| `cal` | `[[hz, dB], ...]`: C(f) for this plan, in place of the board's table |
+
+A step: `freq_hz` (the carrier), `center_hz` (default `freq_hz` + 10 % of the rate), `rate` (520834-61440000 S/s,
+default 960000), `gain_db` (default the receiver's own; needed on port 2), `rx_port` (1 or 2), `seconds` (up to 10, and
+16777216 samples), `settle_s` (left out at the start, default 0.03), `analyses` (a list of names, or objects
+`{"type": name, field: value}`; an analysis's fields may also be in the step or the defaults):
+
+| Analysis | Fields | Record |
+|---|---|---|
+| `power` | `bw_hz` (12500), `threshold_dbfs` (default halfway between the floor and the top), `edge_s` (0.005, trimmed off each keyed part), `min_s`, `gap_s` | `power`: `mean_dbfs`, `dbm`, `segments` (each keyed part: `t0`, `t1` from the capture's start, `utc0`, `utc1`, `mean_dbfs`, `dbm`), `segments_total` |
+| `fm` | `bw_hz` (16000) | `fm`: `cfo_hz` (mean), `cfo_min_hz`, `cfo_max_hz`, `dev_pos_hz`, `dev_neg_hz`, `dev_rms_hz`, `power_dbfs`, `dbm`, `seconds` (keyed time used) |
+| `acp` | `offsets` (Hz, or `{"hz", "bw_hz"}`; default ±12.5 and ±25 kHz) | `acp`: `main_dbfs`, `main_dbm`, `channels` (`offset_hz`, `bw_hz`, `dbc`, `floor_dbc`) |
+| `spurs` | `threshold_dbc` (-70), `exclude_hz` (12500 about the carrier), `max` (20) | `spurs`: `carrier_dbfs`, `floor_dbc_hz`, `peaks` (`hz`, `offset_hz`, `dbc`; `lo`: at the LO, `image`: a stronger peak's image) |
+| `ramp` | `tol_hz` (100) | `ramp`: each keyed part's `rise_ms`, `fall_ms` (10-90 %), `overshoot_db`, `flat_dbfs`, `settle_1db_ms`, `pre_dbfs`, `post_dbfs`, `cfo_hz`, `cfo_5ms_hz` (the offset each 5 ms from the rise), `freq_settle_ms` (until within `tol_hz`); and the worst of each |
+| `harmonics` | `n` ([0.5, 2, 3, 4, 5]), `bw_hz` (25000 × n), `gain_db`, `seconds` (0.2), `two_gain_db`, `tol_db` (1) | `harmonics`: `fundamental_dbfs`, `n` (each: `n`, `freq_hz`, `gain_db`, `dbfs`, `dbc`, `floor_dbc`, `below_floor`, `cal`, and with `two_gain_db` `gain2_db`, `dbfs2`, `delta_db`, `tracks`) |
+| `cal` | `ref_dbm` (the level at the radio's port; needed), `store` | `cal`: `ref_dbm`, `dbfs`, `c_db`, `stored` |
+| `sweep` | `start_hz` (70e6), `stop_hz` (3000e6; up to 6000e6), `rate` (30.72e6), `samples` (65536 a hop), `peaks` (3 a hop), `inband_hz` (5e6 about `freq_hz`), `threshold_dbc` (-60), `threshold_db` (-100, with no fundamental), `dc_guard_hz` (100e3) | a hop line each hop, and the record's `sweep` (below) |
+
+Every analysis but the sweep shares the step's capture. The spectral ones (`acp`, `spurs`) use a Welch spectrum
+(Blackman-Harris, `rbw_hz` 250, `averages` 64) over the keyed parts; the record's `spectrum` has `rbw_hz`, `averages`,
+`main_dbfs` and `floor_dbfs_hz`. `harmonics` makes one more capture a harmonic (two with `two_gain_db`: the second
+`two_gain_db` lower): a harmonic the front end makes itself doesn't drop with the gain, one at the radio's port does, so
+`tracks` says whether `delta_db` is within `tol_db` of the gain's step. `ramp` is the envelope's: 10-90 % of each keyed
+part's flat top; `bursts` `ramp` (14.2) is a DMR burst's, against its symbols.
+
+A sweep is a step of its own. It hops `0.8 × rate` at a time across `start_hz`-`stop_hz` and measures each hop's
+spectrum, left out: the DC guard about each hop's LO, and the outer 10 % each side. With `freq_hz`, the hops move so
+the carrier sits 0.2 of the rate above a hop's LO, clear of its DC guard. A hop line: `{"hop": {"step", "pass", "i",
+"center_hz", "gain_db", "t0", "clip_pct", "dbfs", "dbm", "floor_dbfs", "peaks": [[hz, dbfs], ...]}}`. The record's
+`sweep`:
+
+- `start_hz`, `stop_hz` as measured; `asked_start_hz`, `asked_stop_hz` when the board's LO range cut them. `lo_min_hz`
+  and `lo_max_hz` are that range: nothing below `lo_min_hz` less 40 % of the rate is seen, nor anything within
+  `dc_guard_hz` of a hop's LO (a Pluto's AD9363 tunes from 70 MHz; `null`: not known).
+- `hops`, `fs`, `t0`, `t1` (the first hop's start, the last's end), `fundamental_hz`, `inband_hz`.
+- Sums over every hop, in `unit` (`"dbm"` with C(f) for every hop, else `"in_db"`: dBFS less the gain): `in_band`
+  (within `inband_hz` of the carrier), `out_band` (all the rest, the noise in it too), `out_excess` (the rest's bins
+  6 dB or more over their hop's floor, less the floor: what the transmitter adds), `fundamental` (the carrier's peak).
+- The same in dBc, against `fundamental`: `in_band_dbc`, `out_band_dbc`, `out_excess_dbc`.
+- `peaks`: the strongest outside `inband_hz`, over `threshold_dbc` (or `threshold_db` with no carrier), at most 64:
+  `hz`, `dbfs`, `gain_db`, the level in `unit`, `dbc`, `image` (a stronger peak's image about its hop's LO).
+
+At 30.72 MS/s and 65536 samples a hop, 70-3000 MHz is 120 hops of 2.1 ms of samples each; the time a hop takes on
+a Pluto (the retune and the DMA buffer's setup) isn't measured yet.
+
+Replies, JSON lines:
+
+- `{"ready": t, "measure": true}` once the plan has the receiver.
+- `{"capture": {"step", "pass", "sub", "center_hz", "fs", "rx_port", "gain_db", "t0", "settle_s", "seconds"}}` as each
+  capture's samples start: `t0` is its first sample's UTC (the settling ones included), so a client keys a transmitter
+  on it. `sub` 0 is the step's own capture, then the harmonics' or the sweep's hops. `gain_db` is what the chip took.
+- `{"record": {...}}` once a step's last capture is in. Its head: `step`, `pass`, `freq_hz`, `center_hz`, `fs`,
+  `rx_port`, `gain_db`, `t0` (after the settling), `sc0` (the sample counter: the plan's samples so far), `samples`,
+  `settle_s`, `clip_pct`, `peak_dbfs`, `cal_db` (C at `freq_hz`, `null` with none), `channel_dbfs` (the whole capture
+  in `bw_hz`), `floor_dbfs`, `top_dbfs`, `threshold_dbfs`, `keyed`; then each analysis's object. A capture that failed:
+  `{"record": {"step", "pass", "sub", "error"}}`, and the plan goes on with the next step.
+- With `keep_iq`, after each capture's lines: `{"iq": {"seq", "n", "sc", "flags"}, "bytes": N}` frames of its samples
+  (int16 I, Q, the ADC's counts: ±2048 on an AD936x), the settling ones included. The next capture waits until the
+  client has them.
+- `{"done": {"captures", "failed", "seconds", "stopped"}}`.
+
+dBm = dBFS − gain + C(f). C(f) comes from the plan's `cal`, else the board's table: rdofradio's `--meas-cal FILE`
+(`[[hz, dB], ...]`, read at start, interpolated in frequency; past its ends it holds the end's value within 1 %, and
+gives none beyond), which a `cal` analysis with `"store":
+true` adds to (from a reference of `ref_dbm` at the port) and rdofradio writes back when the plan ends. With no C at
+a frequency, its `dbm` fields are `null`; every dBc figure stands without it.
+
+Refused: a plan this can't read, or a field out of range (`bad_request`, naming it); a plan while another runs
+(`busy`); an analysis this build leaves out (`unsupported`, below); a receiver with no raw captures (`unsupported`).
+Closing the connection stops the plan after the capture in progress; the receiver goes back as it was.
+
+The build: `RDOF_MEAS` (CMake; `full` by default) picks the analyses. `full` has them all (Rust feature `meas_full`).
+`basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). The
+analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pluto's image takes `RDOF_PLUTO_MEAS`
+(`tools/pluto/build.sh`) for its flash, and a full build can run from RAM in its place. The host test is
+`measure_e2e` (`host-tests/test_measure.py`).

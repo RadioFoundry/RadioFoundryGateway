@@ -46,7 +46,11 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#ifdef ESP_PLATFORM
 #define NODES 384
+#else
+#define NODES 4096 /* a measure plan's steps (bench-api.md 14.12) */
+#endif
 #define WAIT_MAX_S 900.0       /* a wait with no wait_max */
 #define UNTIL_END_S 0.3        /* bursts --until-end: quiet this long after a burst ends the watch */
 #define SLOT_MS 30.0
@@ -60,7 +64,7 @@
 
 enum { C_FREE = 0, C_LINE, C_ACTIVE, C_DONE };
 enum { OP_NONE = 0, OP_RAW, OP_SESSION, OP_CLAIM, OP_HOLD, OP_RUN, OP_BURSTS, OP_LISTEN, OP_CAPTURE, OP_TRIGGER, OP_TX, OP_RX,
-       OP_TUNE };
+       OP_TUNE, OP_MEASURE };
 enum { W_NONE = 0, W_MODEM, W_FREQ };
 /* a run's job */
 enum { J_WAIT = 0, J_OPEN, J_SEND, J_DRAIN, J_GAP, J_LISTEN, J_RPT_SETUP, J_RPT_RUN, J_OB_SETUP, J_OB_RUN, J_OB_DRAIN };
@@ -243,6 +247,8 @@ typedef struct {
     int raw_port;                                   /* the receive port it's from: 1 the receiver's own */
     bool raw_ready;                                 /* its ready said (once its samples are being taken) */
     double rdy_fs, rdy_center;                      /* the ready's rate and center, where the receiver doesn't say */
+    char *mbuf;                                     /* measure: its next output, on its way to out */
+    bool meas_iq;                                   /* measure: a capture's samples going out (sc to sc_end) */
     rdof_bl_raw_t raw;
     bool rerun; /* came while a retune restarted the receiver: runs again once it's done */
     /* run */
@@ -659,6 +665,7 @@ static bool env_open(rdof_bl_t *bl, conn_t *c, int root, const rdof_bl_window_t 
 static void op_bursts_raw(rdof_bl_t *bl, conn_t *c, int root, double now);
 static void envx_free(struct envx *x);
 static void raw_release(rdof_bl_t *bl, int ci);
+static void op_measure(rdof_bl_t *bl, conn_t *c, double now);
 /* A trigger's end: its channel closed (ch_open's), then freed */
 static void trig_end(rdof_bl_t *bl, trig_t *t)
 {
@@ -844,6 +851,8 @@ void rdof_bl_closed(rdof_bl_t *bl, int ci, double now)
     if (c->op == OP_RX)
         bl->n_iq--;
     raw_release(bl, ci);
+    free(c->mbuf);
+    c->mbuf = NULL;
     sig_end(bl, c);
     trig_end(bl, c->trig);
     c->trig = NULL;
@@ -1306,6 +1315,10 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
             snprintf(sp, sizeof sp, "%d", pw);
         snprintf(txl, sizeof txl, "{\"max_key_s\":%.1f,\"max_dbm\":%s,\"power\":%s}", mk, sd, sp);
     }
+    /* the measure op's analyses (bench-api.md 14.12), false: no measure op */
+    char meas[160] = "false";
+    if (bl->p.meas_start && bl->p.meas_analyses && !bl->p.meas_analyses(bl->p.ctx, meas, sizeof meas))
+        snprintf(meas, sizeof meas, "false");
     /* the station's digital modes: DMR, and the repeater jobs' others (rpt_modes) */
     char modes[48] = "[\"dmr\"";
     if (bl->p.rpt_open && (bl->p.rpt_modes & (1u << RDOF_MODE_P25)))
@@ -1320,7 +1333,7 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               "\"bands\":[],\"held_by\":%s,\"waiting\":%s}],"
                               "\"modem\":{\"held_by\":%s,\"waiting\":%s,\"next_job_eta\":{\"eta_s\":%.1f,"
                               "\"worst_s\":%.1f}},\"signal_modes\":{\"tx\":%s,\"rx\":%s},\"jobs\":%s,"
-                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s,\"rx_port_stream\":%s},\"rx_ports\":%d,\"default_caps\":[]}",
+                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s,\"rx_port_stream\":%s,\"measure\":%s},\"rx_ports\":%d,\"default_caps\":[]}",
                               txl, bands, st_kind ? st_kind : "sdrmodem", qmodel, notx ? "false" : "true",
                               notx ? "false" : "true", why, modes, held, wq, held, wq, eta, eta, stx, srx, jobs,
                               bl->p.rpt_open ? modes : "[]", bl->p.raw_start ? "true" : "false",
@@ -1329,7 +1342,7 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               bl->p.tx_noise && BL_NOISE ? "true" : "false",
                               bl->p.tx_lead && BL_LEAD && !cannot(bl, "lead") ? "true" : "false",
                               raw_ports(bl) > 1 || live_ports(&w) > 1 ? "true" : "false",
-                              live_ports(&w) > 1 ? "true" : "false", raw_ports(bl));
+                              live_ports(&w) > 1 ? "true" : "false", meas, raw_ports(bl));
     if (k >= line_cap) {
         fail(bl, c, "internal", "info doesn't fit");
         return;
@@ -4605,6 +4618,8 @@ static void request(rdof_bl_t *bl, int ci, double now)
         op_ipgw(bl, c, ci, root, now);
     else if (!strcmp(op, "stop"))
         op_stop(bl, c, root, now);
+    else if (!strcmp(op, "measure"))
+        op_measure(bl, c, now);
     else if (!strcmp(op, "activity") || !strcmp(op, "burstlog") || !strcmp(op, "bridge"))
         fail(bl, c, "unsupported", "this bench has no %s yet", op);
     else
@@ -5912,8 +5927,94 @@ static void raw_release(rdof_bl_t *bl, int ci)
     if (bl->raw_conn != ci + 1)
         return;
     bl->raw_conn = 0;
-    if (bl->p.raw_close)
+    if (bl->c[ci].op == OP_MEASURE) {
+        if (bl->p.meas_stop)
+            bl->p.meas_stop(bl->p.ctx);
+    } else if (bl->p.raw_close)
         bl->p.raw_close(bl->p.ctx);
+}
+
+/* A measure plan (bench-api.md 14.12): raw captures, one after the other, each measured on the board; their records
+ * out as JSON lines, their samples too with keep_iq. The receiver's for the whole plan, so it waits for a raw capture
+ * under way, and raw captures wait for it. The plan's parsed now: a bad one is refused at once. */
+static void op_measure(rdof_bl_t *bl, conn_t *c, double now)
+{
+    if (!bl->p.meas_start) {
+        fail(bl, c, "unsupported", "this bench doesn't measure on the board (a receiver with raw captures, built with "
+             "RDOF_MEAS)");
+        return;
+    }
+    char err[200] = "";
+    const int r = bl->p.meas_start(bl->p.ctx, c->line, c->ln, err, sizeof err);
+    if (r) {
+        fail(bl, c, r == -2 ? "busy" : strncmp(err, "unsupported", 11) ? "bad_request" : "unsupported", "%s",
+             err[0] ? err : "not a plan");
+        return;
+    }
+    if (!big_out(c, 0) || !(c->mbuf = malloc(RDOF_BL_OUT_IQ))) {
+        bl->p.meas_stop(bl->p.ctx);
+        fail(bl, c, "unavailable", "no memory for a measure plan's records");
+        return;
+    }
+    c->op = OP_MEASURE;
+    c->raw_phase = 0, c->meas_iq = false, c->raw_since = now;
+    c->state = C_ACTIVE;
+}
+
+static void tick_measure(rdof_bl_t *bl, conn_t *c, double now)
+{
+    const int ci = (int)(c - bl->c);
+    char err[200] = "";
+    if (c->raw_phase == 0) { /* waiting for the receiver */
+        if (bl->raw_conn)
+            return;
+        const int r = bl->p.meas_go(bl->p.ctx, err, sizeof err);
+        if (r > 0)
+            return;
+        if (r < 0) {
+            bl->p.meas_stop(bl->p.ctx);
+            fail(bl, c, "unavailable", "%s", err[0] ? err : "the plan couldn't start");
+            c->state = C_DONE;
+            return;
+        }
+        bl->raw_conn = ci + 1;
+        c->raw_phase = 1;
+        emit(bl, c, "{\"ready\":%.6f,\"measure\":true}", bl->p.utc ? bl->p.utc(bl->p.ctx) : now);
+    }
+    for (;;) {
+        if (c->meas_iq) { /* a capture's samples, as the client takes them */
+            if (c->sc >= c->sc_end) {
+                c->meas_iq = false;
+                continue;
+            }
+            long want = (long)(c->sc_end - c->sc);
+            if (want > RAW_SAMPLES)
+                want = RAW_SAMPLES;
+            if (room(c) < (size_t)(4 * want + 160))
+                return;
+            bl->p.meas_read(bl->p.ctx, (long)c->sc, (int16_t *)(void *)bl->iq, want);
+            char hdr[160];
+            const int hn = snprintf(hdr, sizeof hdr, "{\"iq\":{\"seq\":%lu,\"n\":%ld,\"sc\":%llu,\"flags\":0},\"bytes\":%ld}\n",
+                                    (unsigned long)c->iseq++, want, (unsigned long long)c->sc, 4 * want);
+            put_bytes(c, hdr, (size_t)hn);
+            put_bytes(c, bl->iq, (size_t)(4 * want));
+            c->sc += (uint64_t)want;
+            continue;
+        }
+        long iq_n = 0;
+        const size_t cap = room(c) < RDOF_BL_OUT_IQ ? room(c) : RDOF_BL_OUT_IQ;
+        const long k = bl->p.meas_poll(bl->p.ctx, c->mbuf, cap, &iq_n);
+        if (k < 0) { /* the plan's over, its last line out */
+            c->state = C_DONE;
+            raw_release(bl, ci);
+            return;
+        }
+        if (k == 0 && iq_n <= 0)
+            return;
+        put_bytes(c, c->mbuf, (size_t)k);
+        if (iq_n > 0)
+            c->meas_iq = true, c->sc = 0, c->sc_end = (uint64_t)iq_n;
+    }
 }
 
 #define RAW_LATE_S 30 /* past its seconds with nothing from the receiver: it has failed */
@@ -6821,6 +6922,8 @@ void rdof_bl_tick(rdof_bl_t *bl, double now)
             tick_capture(bl, c, now);
         else if (c->state == C_ACTIVE && c->op == OP_RAW)
             tick_raw(bl, c, now);
+        else if (c->state == C_ACTIVE && c->op == OP_MEASURE)
+            tick_measure(bl, c, now);
         else if (c->state == C_ACTIVE && c->op == OP_TRIGGER)
             tick_trigger(bl, c, now);
         else if (c->state == C_ACTIVE && c->op == OP_BURSTS && c->ex) {

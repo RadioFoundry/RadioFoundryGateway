@@ -55,6 +55,11 @@ Modules with no C twin (new code is written in Rust only; its C callers build wi
 | `dualport.rs` | `rdof/sdr/dualport.h`: two ports with the FPGA channelizer (the NCO steps, frames from the float channelizer, port 2's FIFO) |
 | `keylead.rs` | `rdof/keylead.h`: a bench voice job's lead before its first header (its fields and the segments the SDR modem sends) |
 
+The bench's `measure` op (`meas.rs`, C API `rdof/sdr/meas.h`; [bench-api.md](../docs/spec/bench-api.md) 14.12) is
+Rust only, behind `meas` (the plan, captures and records, with power, fm and cal) and `meas_full` (acp, spurs,
+harmonics, sweep and ramp too). CMake's `RDOF_MEAS` (`full`, `basic`, `off`) picks one; its tests run under
+`cargo test --features meas_full`.
+
 The Tier III trunked site ([tier3.md](../docs/spec/fw/tier3.md) sections 8 and 9) is Rust only, behind two
 features: `t3`, the controller (`t3site.rs`, `t3tscc.rs` and the other `t3*.rs`, with the MS simulator `t3ms.rs` and
 the air model `t3air.rs`), and `tier3`, the site around it in `rdofradio` (`t3unit.rs`, `t3cfg.rs`, `t3rf.rs`,
