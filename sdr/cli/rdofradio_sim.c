@@ -479,6 +479,8 @@ static int s_raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, lon
         return -1;
     }
     rdof_cf_t x[1024];
+    if (d->raw_flowing)
+        d->raw_flowing(0);
     for (long k = 0; k < n;) {
         const int m = n - k < 1024 ? (int)(n - k) : 1024;
         pace(s, s->written + (uint64_t)m);

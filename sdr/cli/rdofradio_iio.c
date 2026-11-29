@@ -366,6 +366,8 @@ static int raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, long 
         return -1;
     }
     const bool status = iio_device_reg_write(s->rxd, ADC_DMA_STATUS, 4) == 0; /* clear it */
+    if (d->raw_flowing) /* the buffer's made: the DMA runs, the guard's samples first */
+        d->raw_flowing((double)RAW_GUARD / rate);
     iio_context_set_timeout(s->ctx, (unsigned)((double)len / rate * 1000) + 5000);
     long got = 0, skip = RAW_GUARD; /* the first samples: what the FIFOs held from before */
     int rc = 0;

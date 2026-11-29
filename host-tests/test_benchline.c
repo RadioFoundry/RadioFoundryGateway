@@ -1389,7 +1389,7 @@ static void test_ramp(bool trace)
 
 /* ── a raw capture: the ADC's own samples, made in the background, one at a time ── */
 
-static struct { int starts, polls, closes, ready_after, fail, tone; long n; } raw_f;
+static struct { int starts, polls, closes, ready_after, fail, tone, flow; long n; } raw_f;
 
 static double raw_f_fs, raw_f_center;
 
@@ -1417,8 +1417,12 @@ static int f_raw_start(void *ctx, double seconds, double fs, double center, doub
 
 static int f_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap)
 {
-    if (++raw_f.polls < raw_f.ready_after)
+    if (++raw_f.polls < raw_f.ready_after) {
+        if (raw_f.flow && raw_f.polls >= raw_f.flow) /* its samples being taken */
+            *o = (rdof_bl_raw_t){.fs = raw_f_fs > 0 ? raw_f_fs : 19872000, .t0 = 1.8e9 - 0.5, .full_scale = 2048,
+                                  .center_hz = isfinite(raw_f_center) ? raw_f_center : 438e6, .gain_db = NAN};
         return 0;
+    }
     *o = (rdof_bl_raw_t){.n = raw_f.n ? raw_f.n : 50000, .clipped = 1000, .fs = raw_f_fs > 0 ? raw_f_fs : 19872000, .t0 = 1.8e9, .full_scale = 2048, .bits = 12,
                           .center_hz = isfinite(raw_f_center) ? raw_f_center : 438e6,
                           .rx_port = raw_f_port_back, .gain_db = raw_f_gain_back, .peak = raw_f_peak};
@@ -1663,6 +1667,44 @@ static void test_raw_trace(void)
     rdof_bl_free(bl);
 }
 
+/* A raw capture's ready waits until its samples are being taken (a rate change restarts the receiver first), with the
+ * first one's t0; a receiver that never says so: ready when it's in, ahead of the samples */
+static void test_raw_ready_late(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.raw_start = f_raw_start, p.raw_state = f_raw_state, p.raw_read = f_raw_read, p.raw_close = f_raw_close;
+    p.raw_demod = f_raw_demod;
+    rdof_bl_t *bl = rdof_bl_new(&p);
+    double now = 5000;
+    static char all[1 << 20];
+    for (int flow = 6; flow >= 0; flow -= 6) {
+        memset(&raw_f, 0, sizeof raw_f);
+        raw_f.n = 1000, raw_f.ready_after = 12, raw_f.flow = flow;
+        const int c = ask(bl, "{\"op\":\"capture\",\"freq\":445.0,\"seconds\":0.001,\"raw\":true,\"rate\":520834}", now);
+        size_t total = 0;
+        all[0] = 0;
+        int said = -1;
+        for (int i = 0; i < 100 && !strstr(all, "{\"done\""); i++) {
+            rdof_bl_tick(bl, now += 0.01);
+            total += drain(bl, c, all + total, sizeof all - total - 1);
+            all[total] = 0;
+            if (said < 0 && strstr(all, "\"ready\""))
+                said = raw_f.polls;
+        }
+        const char *r = strstr(all, "{\"ready\"");
+        if (flow) {
+            CHECK(said == flow, "ready at poll %d, the samples taken from %d: %.300s", said, flow, all);
+            CHECK(r && !strncmp(r, "{\"ready\":1799999999.500000,", 27) && strstr(r, "\"fs\":520834.000"), "its t0: %.200s", r);
+        } else {
+            CHECK(said == 12, "ready at poll %d: when it's in, 12", said);
+            CHECK(r && !strncmp(r, "{\"ready\":1800000000.000000,", 27), "the capture's t0: %.200s", r);
+        }
+        CHECK(r == all, "the ready first: %.200s", all);
+        rdof_bl_closed(bl, c, now);
+    }
+    rdof_bl_free(bl);
+}
+
 /* one request, ticked until it's done or refused: all it sent, text */
 static const char *raw_run(rdof_bl_t *bl, const char *req, double *now, char *all, size_t cap)
 {
@@ -1745,7 +1787,7 @@ static void test_raw_rx_port(void)
             sizeof all);
     CHECK(raw_f.starts == 1 && raw_f_port == 2 && raw_f_gain == 10, "port 2 at 10 dB to the receiver: %d %d %.1f",
           raw_f.starts, raw_f_port, raw_f_gain);
-    CHECK(strstr(all, "\"raw\":true,\"rx_port\":2,\"gain\":10.0}"), "the ready: those asked: %.300s", all);
+    CHECK(strstr(all, "\"raw\":true,\"rx_port\":2,\"gain\":9.0}"), "the ready: the gain the chip took: %.300s", all);
     const char *done = strstr(all, "{\"done\"");
     char v[64];
     CHECK(done && field(done, "rx_port", v, sizeof v) && atoi(v) == 2 && field(done, "gain", v, sizeof v) &&
@@ -1759,7 +1801,7 @@ static void test_raw_rx_port(void)
             sizeof all);
     CHECK(raw_f.starts == 2 && raw_f_port == 2 && raw_f_gain == 12.5, "bursts: port 2 at 12.5 dB: %d %d %.1f", raw_f.starts,
           raw_f_port, raw_f_gain);
-    CHECK(strstr(all, "\"seconds\":1.000,\"rx_port\":2,\"gain\":12.5}"), "its ready: %.300s", all);
+    CHECK(strstr(all, "\"seconds\":1.000,\"rx_port\":2,\"gain\":9.0}"), "its ready: %.300s", all);
     CHECK(strstr(all, "\"bits\":12,\"rx_port\":2,\"gain\":9.0,\"peak_dbfs\":-6.02}}"), "its captured: %.500s", all);
     done = strstr(all, "{\"done\"");
     CHECK(done && strstr(done, ",\"rx_port\":2,\"gain\":9.0"), "its done: %s", done ? done : all);
@@ -4660,6 +4702,7 @@ int main(int argc, char **argv)
     test_raw_bursts();
     test_raw_trace();
     test_raw_rx_port();
+    test_raw_ready_late();
     test_chan(false);
     test_chan(true);
     test_xtal();

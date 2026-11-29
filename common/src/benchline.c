@@ -241,6 +241,8 @@ typedef struct {
     double raw_secs, raw_since, raw_fs, raw_center; /* raw_fs 0: the receiver's rate; raw_center NAN: where it is */
     double raw_gain;                                /* NAN: the receiver's gain */
     int raw_port;                                   /* the receive port it's from: 1 the receiver's own */
+    bool raw_ready;                                 /* its ready said (once its samples are being taken) */
+    double rdy_fs, rdy_center;                      /* the ready's rate and center, where the receiver doesn't say */
     rdof_bl_raw_t raw;
     bool rerun; /* came while a retune restarted the receiver: runs again once it's done */
     /* run */
@@ -1732,12 +1734,9 @@ static void op_capture_raw(rdof_bl_t *bl, conn_t *c, int root, double now, doubl
     c->raw_port = port;
     c->raw = (rdof_bl_raw_t){.gain_db = NAN};
     c->raw_since = now;
+    c->raw_ready = false; /* said once its samples are being taken: a client keys on it (raw_progress) */
+    c->rdy_fs = fs > 0 ? fs : w->fs, c->rdy_center = isfinite(center) ? center : w->center_hz;
     c->state = C_ACTIVE;
-    char g[24];
-    emit(bl, c, "{\"ready\":%.6f,\"shared\":false,\"center\":%.6f,\"pre_s\":0,\"fs\":%.3f,\"fmt\":\"cs16\",\"sc0\":0,\"raw\":true,"
-                "\"rx_port\":%d,\"gain\":%s}",
-         bl->p.utc ? bl->p.utc(bl->p.ctx) : now, (isfinite(center) ? center : w->center_hz) / 1e6,
-         fs > 0 ? fs : w->fs, port, gain_json(c->gain, g, sizeof g));
 }
 
 static void op_capture(rdof_bl_t *bl, conn_t *c, int root, double now)
@@ -5919,6 +5918,25 @@ static void raw_release(rdof_bl_t *bl, int ci)
 
 #define RAW_LATE_S 30 /* past its seconds with nothing from the receiver: it has failed */
 
+/* A raw capture's ready, once the receiver takes its samples at its rate and tuning: t0 the first's UTC as the receiver
+ * says (r), so a client that keys on it is heard from the start. A receiver that doesn't say until it's in: then. */
+static void raw_say_ready(rdof_bl_t *bl, conn_t *c, const rdof_bl_raw_t *r)
+{
+    if (c->raw_ready)
+        return;
+    c->raw_ready = true;
+    const double fs = r->fs > 0 ? r->fs : c->rdy_fs, center = r->center_hz > 0 ? r->center_hz : c->rdy_center;
+    const double t0 = r->t0 > 0 ? r->t0 : bl->p.utc ? bl->p.utc(bl->p.ctx) : 0;
+    char g[24];
+    if (c->raw_b)
+        emit(bl, c, "{\"ready\":%.6f,\"raw\":true,\"fs\":%.1f,\"center\":%.6f,\"seconds\":%.3f,\"rx_port\":%d,\"gain\":%s}",
+             t0, fs, center / 1e6, c->raw_secs, c->raw_port, gain_json(c->gain, g, sizeof g));
+    else
+        emit(bl, c, "{\"ready\":%.6f,\"shared\":false,\"center\":%.6f,\"pre_s\":0,\"fs\":%.3f,\"fmt\":\"cs16\",\"sc0\":0,"
+                    "\"raw\":true,\"rx_port\":%d,\"gain\":%s}",
+             t0, center / 1e6, fs, c->raw_port, gain_json(c->gain, g, sizeof g));
+}
+
 /* A raw capture under way: started when its turn comes, polled until it's in. 1 in (raw_phase 2), 0 not yet, -1 failed */
 static int raw_progress(rdof_bl_t *bl, conn_t *c, double now)
 {
@@ -5948,10 +5966,17 @@ static int raw_progress(rdof_bl_t *bl, conn_t *c, double now)
             raw_release(bl, ci);
             return -1;
         }
-        if (r == 0)
+        if (r == 0) {
+            if (c->raw.t0 > 0 && !c->raw_ready) { /* its samples are being taken */
+                if (isfinite(c->raw.gain_db))
+                    c->gain = c->raw.gain_db;
+                raw_say_ready(bl, c, &c->raw);
+            }
             return 0;
+        }
         if (isfinite(c->raw.gain_db)) /* the gain its port had, where the receiver said: the records' from here on */
             c->gain = c->raw.gain_db;
+        raw_say_ready(bl, c, &c->raw);
         c->raw_phase = 2;
     }
     return 1;
@@ -6053,11 +6078,10 @@ static void op_bursts_raw(rdof_bl_t *bl, conn_t *c, int root, double now)
     c->gain = isfinite(c->raw_gain) ? c->raw_gain : w.gain_db;
     c->raw_port = port;
     c->raw = (rdof_bl_raw_t){.gain_db = NAN};
+    c->raw_ready = false; /* said once its samples are being taken (raw_progress) */
+    c->rdy_fs = fs, c->rdy_center = rw.center_hz;
     c->state = C_ACTIVE;
     bl->n_bursts++;
-    char g[24];
-    emit(bl, c, "{\"ready\":%.3f,\"raw\":true,\"fs\":%.1f,\"center\":%.6f,\"seconds\":%.3f,\"rx_port\":%d,\"gain\":%s}",
-         bl->p.utc ? bl->p.utc(bl->p.ctx) : now, fs, rw.center_hz / 1e6, secs, port, gain_json(c->gain, g, sizeof g));
 }
 
 static void trig_fir(const float *restrict taps, const float *restrict x, int h, float *yi, float *yq);

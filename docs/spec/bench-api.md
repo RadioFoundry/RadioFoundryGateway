@@ -647,8 +647,12 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   `meta` is as `capture`'s, with `fmt` `"cs16"`, `raw` `true`, `bits` 12, `full_scale` 2048, `clip_pct` (the rails, I and Q),
   `scale_db` -24.08 (a level from cs16 scaled by 32768, less this, is the ADC's dBFS). `t0` comes from when the DMA block ended.
   `gain` in a raw capture's `meta` is the gain the chip reports for it (`null` when the front end can't say), `peak_dbfs` its
-  largest I or Q against full scale (`null` when nothing measured it), `rx_port` the port it came from. `ready` has `rx_port`
-  and `gain` (the gain asked for; `null`: the receiver's own).
+  largest I or Q against full scale (`null` when nothing measured it), `rx_port` the port it came from. `ready` comes once
+  the samples are being taken, at the capture's rate, tuning, port and gain (after any rate change, which restarts the
+  receiver and takes about 1.5 s on a PlutoSDR): its time is the first sample's UTC, so a client that keys on `ready` is
+  heard from the capture's start. It comes after any capture ahead of this one, too. A receiver that can't say when its
+  samples start sends it when the capture is in. `ready` has `rx_port` and `gain` (as the chip took it, else as asked;
+  `null`: the receiver's own). `bursts` with `raw` does the same.
 - `rx_port` (1 or 2, default 1) picks the receive port a raw capture takes, on a front end with two (`info`'s `rx_ports` is
   2 and `features` says `rx_port`): `rfgbench.py capture --raw --rx-port 2 --gain G`, and the same on `dmr-bursts --raw`.
   Port 1 is the receiver's own. Port 2 is the chip's second receive input, for a signal wired to it through fixed

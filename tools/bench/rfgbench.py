@@ -100,8 +100,8 @@ def address(given: Optional[str]) -> Tuple[str, int]:
         raise Gone("no gateway: give --bench HOST[:PORT] or set RDOF_BENCH_LINE")
     host, _, port = spec.rpartition(":") if spec.count(":") == 1 else (spec, "", "")
     host = host or spec
-    try:
-        socket.getaddrinfo(host, None, socket.AF_INET)
+    try:                                     # the address, once: a .local name costs seconds a lookup on macOS
+        host = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
     except OSError:                          # not a host name: a gateway's own name, from DNS-SD (rfgbench find)
         hit = resolve_name(host)
         if not hit:

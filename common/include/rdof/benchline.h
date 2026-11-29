@@ -416,7 +416,9 @@ typedef struct {
     bool tx_noise;
     /* A raw capture (optional): the ADC's own samples, int16 I, Q, for a capture with "raw": a receiver that has to stop
      * listening to hand them over does it for this long. raw_start begins one in the background: 0 begun, 1 another is
-     * running (try again), -1 it can't (why in err). raw_state: 0 still running, 1 ready (*info), -1 failed (why in err).
+     * running (try again), -1 it can't (why in err). raw_state: 0 still running, 1 ready (*info), -1 failed (why in err);
+     * running, once its samples are being taken at its rate and tuning, *info's t0 the UTC its first kept one has (with
+     * its fs, center_hz and gain_db as known; t0 0 until then): the engine says ready then, else at 1.
      * raw_read: its samples [at, at + n) into out. raw_close: done with them.
      * fs_hz: its rate (0: the receiver's); center_hz: where it's tuned (NAN: where the receiver is); gain_db: the RX
      * gain for it, the receiver's own again after (NAN: as it is). rx_port: the receive port its samples come from, 1

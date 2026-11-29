@@ -5766,6 +5766,7 @@ static struct {
     long n, clipped;
     int16_t *buf;
     double t0, t_fill, fs, center; /* its rate; where it's tuned, NAN: where the receiver is */
+    _Atomic double t_first;        /* its first kept sample's UTC, once they're being taken (0 before) */
     double gain;                   /* its RX gain, the receiver's again after; NAN: the receiver's */
     int port;                      /* the receive port it's from: 2 the device's second (at gain, fixed), else the receiver's */
     double gain_used;              /* the gain its port had, as the device reported it; NAN: not known */
@@ -6025,6 +6026,12 @@ static int fx_take(int chunk, long timeout_us)
 
 /* the receiver's gain after a raw capture with its own: a tune's, else the settings' */
 static double raw_gain_back(void) { return TU.gained ? TU.gain_db : rx_gain_set; }
+
+/* raw_fill's samples are being taken: the bench's ready goes out then (a client keys on it) */
+static void raw_flowing(double first_in_s)
+{
+    atomic_store(&RAW.t_first, bl_utc(NULL) + first_in_s);
+}
 
 static void *raw_thread(void *arg)
 {
@@ -6347,6 +6354,7 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
         return -1;
     }
     RAW.buf = buf, RAW.n = n, RAW.err[0] = 0;
+    atomic_store(&RAW.t_first, 0.0);
     atomic_store(&RAW.closing, false);
     atomic_store(&RAW.state, 1);
     pthread_t th;
@@ -6369,8 +6377,14 @@ static int bl_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap)
         snprintf(err, cap, "%s", RAW.err);
         return -1;
     }
-    if (st != 2)
+    if (st != 2) {
+        const double t1 = atomic_load(&RAW.t_first);
+        if (st == 1 && t1 > 0) /* being taken: RAW.fs and gain_used are set before raw_fill */
+            *o = (rdof_bl_raw_t){.fs = RAW.fs, .t0 = t1, .full_scale = 2048, .bits = 12,
+                                 .center_hz = isfinite(RAW.center) ? RAW.center : R.rx.center_hz,
+                                 .rx_port = RAW.port, .gain_db = RAW.gain_used};
         return 0;
+    }
     *o = (rdof_bl_raw_t){.n = RAW.n, .clipped = RAW.clipped, .fs = RAW.fs, .t0 = RAW.t0, .full_scale = 2048, .bits = 12,
                          .center_hz = isfinite(RAW.center) ? RAW.center : R.rx.center_hz,
                          .rx_port = RAW.port, .gain_db = RAW.gain_used, .peak = RAW.peak};
@@ -8476,6 +8490,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", derr);
         return 1;
     }
+    dev->raw_flowing = raw_flowing;
     WS.agc = isnan(gain);
     rx_gain_set = gain;
     WS.tx_gain = dev->tx_gain_min;
