@@ -1246,8 +1246,8 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
     }
     /* the receive ports the receiver hears on: each one's gain, AGC, tune, spare channels and requests on it */
     if (k < line_cap)
-        k += (size_t)snprintf(line + k, line_cap - k, "],\"port_mode\":\"%s\",\"ports\":[",
-                              w.mode ? w.mode : "single");
+        k += (size_t)snprintf(line + k, line_cap - k, "],\"port_mode\":\"%s\",\"ports_max\":%d,\"ports\":[",
+                              w.mode ? w.mode : "single", w.ports_max > live_ports(&w) ? w.ports_max : live_ports(&w));
     for (int p = 1; p <= live_ports(&w) && k < line_cap; p++) {
         char pt[160], g[24], tf[12] = "null";
         tune_json(bl, p, pt, sizeof pt);

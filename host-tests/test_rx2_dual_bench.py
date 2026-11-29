@@ -113,6 +113,7 @@ try:
     check(info.get("port_mode") == "fpga" and [p["rx_port"] for p in info.get("ports", [])] == [1],
           "info: the block, one port: %s %s" % (info.get("port_mode"), json.dumps(info.get("ports"))))
     check(info.get("iq") == "channels", "info: the block's channels, no wideband: %s" % info.get("iq"))
+    check(info.get("ports_max") == 2, "info: a switch to two ports offered: %s" % info.get("ports_max"))
     center = info["window"]["center"]
     out = b.ask({"op": "bursts", "freq": F2, "rx_port": 2, "seconds": 1})[0]
     check(out and out[-1].get("code") == "unsupported" and "ports" in out[-1].get("error", ""),

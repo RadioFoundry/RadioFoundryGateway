@@ -12,7 +12,7 @@ the daemon's client only changes the command it runs.
     rfgbench.py ... session --label L [--expect S] [--max S]     prints {"session": ID}; held until stdin closes
     rfgbench.py ... claim --session ID MHz... [--caps rx,dmr] [--wait-max S] [--rx-port N]
     rfgbench.py ... release --session ID [MHz...] [--hold ID] [--tune] [--rx-port N]
-    rfgbench.py ... tune --session ID [--center MHz|auto] [--gain dB|auto] [--taps MHz...] [--rx-port N]   the session's own window
+    rfgbench.py ... tune --session ID [--center MHz|auto] [--gain dB|auto] [--taps MHz...] [--ports 1|2] [--rx-port N]   the session's own window
     rfgbench.py ... hold --session ID [--expect S] [--max S] [--wait-max S]
     rfgbench.py ... run [--session ID] [--modem] [--expect S] [--kind K] -- [python] bench_tx.py ARGS...
     rfgbench.py ... capture [--session ID] --freq MHz --seconds S --out FILE [--pre S] [--gain dB] [--offset-khz K]
@@ -673,6 +673,8 @@ def cmd_tune(a) -> int:
     for k in ("center", "gain", "taps"):
         if getattr(a, k) is not None:
             req[k] = getattr(a, k)
+    if a.ports is not None:
+        req["ports"] = list(range(1, a.ports + 1))
     return stream(a.where, on_port(a, req), printer)
 
 
@@ -1673,6 +1675,9 @@ def main(argv=None) -> int:
     s.add_argument("--gain", type=_mhz_or_auto, default=None, help="dB, or auto (the settings')")
     s.add_argument("--taps", type=float, nargs="*", default=None,
                    help="receiver channels in the window, MHz (none: drop the taps)")
+    s.add_argument("--ports", type=int, choices=(1, 2), default=None,
+                   help="the receive ports it hears on after: 2 switches the FPGA channelizer's front end to both "
+                        "(info's ports_max), 1 back to port 1 alone")
     s = p("hold", cmd_hold)
     s.add_argument("--station", default="modem")
     s.add_argument("--expect", type=float, default=None)

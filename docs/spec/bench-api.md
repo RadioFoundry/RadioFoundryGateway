@@ -473,12 +473,12 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 
 | op | request | replies |
 |---|---|---|
-| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
+| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
 | `status` | | `sdr`, `receiver` (`seconds`, `overflows`, `clip_pct`, `dsp_skipped`, `decode_dropped`, `captures`), `held`, `waiting`, `sessions`, `tx` (section 7's) |
 | `session` | `label`, `expect_s`, `max_s` | `{"session": ID, "label"}`, then nothing until the connection closes (the session ends with it) or the session's `max_s` runs out (`{"ended": "max_s"}`) |
 | `claim` | `session`, `freqs`, `caps`, `wait_max` | queued / granted, `{"claimed": [MHz], "window"}` |
 | `release` | `session`, `freqs` (none: all), `hold`, `tune` | `{"released": [MHz], "hold", "tune"}` |
-| `tune` | `session`, `center` (MHz or `"auto"`), `gain` (dB or `"auto"`), `taps` ([MHz]) | `{"tuned": {"session", "window", "channels": [{"freq", "ch", "id"}]}}` once the receiver runs at it |
+| `tune` | `session`, `center` (MHz or `"auto"`), `gain` (dB or `"auto"`), `taps` ([MHz]), `ports` (`[1]` or `[1, 2]`, section 14.11) | `{"tuned": {"session", "window", "channels": [{"freq", "ch", "id"}]}}` once the receiver runs at it |
 | `hold` | `session`, `expect_s`, `max_s`, `wait_max` | queued / granted, `{"held": ID}`: the modem is the session's until `release --hold ID` or the session ends |
 | `run` | `session`, `job` (section 14.3), `argv`, `kind`, `expect_s`, `max_s`, `wait_max` | queued / granted, `{"started": ID}`, `{"out": line}` and `{"err": line}`, `{"exit": code}` |
 | `bursts` | `session`, `freq`, `seconds`, `max_bursts`, `until_end`, `cc`, `soft` | `{"ready": t0}`, `{"burst": record}`, `{"done": summary}`, or `no_signal` |
@@ -1490,7 +1490,7 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `capture`, `trigger`, `track`: cs8 wideband | yes, the LR2021's rate | yes | yes, cs8 is the RTL's own 8 bits | no |
 | `capture`, `trigger`: channel taps, cs16 | yes | yes | yes | no |
 | `capture`, `bursts`: `raw` | no (`unsupported`) | with the FPGA channelizer (`--fpga-chz`) | no (`unsupported`) | no |
-| `rx_port` 2 on the receive ops (section 14.11) | no (`unsupported`) | rdofradio without `--fpga-chz` on a device that streams both ports; `--fpga-chz` takes port 1 alone (`unsupported`) | no (`unsupported`) | no |
+| `rx_port` 2 on the receive ops (section 14.11) | no (`unsupported`) | rdofradio without `--fpga-chz` on a device that streams both ports; with `--fpga-chz`, after a tune with `"ports": [1, 2]` | no (`unsupported`) | no |
 | `raw` with `rx_port` 2 | no (`unsupported`) | with the FPGA channelizer, the chip in its two-receiver mode and a design whose receive DMA has the second port's channels (`info`'s `rx_ports` is 2); else `unsupported` | no (`unsupported`) | no |
 | `rx`: FM, AM | yes | yes | yes, on the SDR | no |
 | `tune`: center, taps | yes | yes | yes | no |
@@ -1568,7 +1568,8 @@ A front end can have a second receive port (an AD936x's RX2 in its two-receiver 
 antenna input and its own gain, and shares port 1's LO and rate: it hears the same window.
 
 - `info`: `port_mode` is how the front end feeds the ports (`"software"`: rdofradio's own channelizer; `"fpga"`: the
-  FPGA's block, which takes port 1 alone; `"single"`: one port). `ports` has one entry a port it hears on: `rx_port`,
+  FPGA's block, which takes port 1 alone until a tune switches it; `"single"`: one port). `ports_max` is the most ports
+  it can hear on (2 with `"fpga"`: a tune with `"ports"` offers port 2). `ports` has one entry a port it hears on: `rx_port`,
   `gain` (dB; `null`: not known), `agc`, `tune` (as `info`'s, that port's), `taps_free` (channels a tune can still point
   there; `null`: not said) and `requests` (the requests on it now). `features.rx_port_stream` says the receive ops take
   `rx_port`. Each channel has `rx_port`; port 2's channels are its taps.
@@ -1584,6 +1585,21 @@ antenna input and its own gain, and shares port 1's LO and rate: it hears the sa
 - Refused on port 2: a `bench_repeater` and an `outbound` (`unsupported`: they hear on port 1), and a channel-tap
   stream on a receiver with no wideband I/Q (`unsupported`).
 
+A front end whose channelizer takes port 1 alone (`port_mode` `"fpga"`, `ports_max` 2) switches to both ports on a
+port-1 `tune` with `"ports": [1, 2]`. It leaves its own channelizer for both ports' plain samples and channelizes
+port 1 in software, so the rate is capped (rdofradio: 1.536 MS/s) and the switch takes about a second with port 1
+deaf. Port 1's channels, the receiver, AFC and transmit carry on as before; `info`'s `iq` goes from `"channels"` to
+`"wideband"`, so the wideband ops work on port 1 too. `"ports": [1]` switches back, as does the end of the session's
+tune (its `release` with `"tune": true` or the session's end); while port 2 is in use, the switch back waits until it
+is idle. Refused:
+
+| Case | Error |
+|---|---|
+| `ports` with `rx_port` 2, or not `[1]` / `[1, 2]` | `bad_request` |
+| `[1, 2]` past `ports_max` | `unsupported` |
+| a switch while another session or request uses the receiver, or port 2 is in use | `busy` |
+| a raw `capture` / `bursts` while both ports stream | `unavailable` (a plain capture of either port has their samples) |
+
 Locks: analysis on either port is shared. A port's gain and taps belong to whoever tuned that port. The center and the
 rate belong to port 1, and moving them waits until port 2 is idle. Transmit is as before.
 
@@ -1591,4 +1607,5 @@ rdofradio hears on port 2 when its device streams both ports and it runs its own
 of its own, sample for sample with port 1's, and a receiver for its taps whose bursts go to the bench alone. Its
 `--sim-sdr` does this with `--sim-iq2 FILE:MHZ` (port 2's recording) for the host tests (`rx2_bench_e2e`). The page
 shows each port as an SDR card with its channels and its own spectrum. `rfgbench.py` takes `--rx-port N` on each
-receive command.
+receive command, and `tune --ports 2` (or 1) for the switch. With `--fpga-chz`, the switch reads both ports through
+the iio layer's two-receiver mode, and the sim does it with `--sim-iq2` (`rx2_dual_bench_e2e`).

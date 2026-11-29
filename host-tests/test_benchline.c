@@ -4022,7 +4022,7 @@ static void test_dual(void)
     /* info: both ports, each its gain and spare channels */
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"port_mode\":\"software\",\"ports\":[{\"rx_port\":1,\"gain\":20.0,\"agc\":false,\"tune\":null,"
+    CHECK(strstr(out, "\"port_mode\":\"software\",\"ports_max\":2,\"ports\":[{\"rx_port\":1,\"gain\":20.0,\"agc\":false,\"tune\":null,"
                       "\"taps_free\":4,\"requests\":0},{\"rx_port\":2,\"gain\":35.0,\"agc\":false,\"tune\":null,"
                       "\"taps_free\":8,\"requests\":0}]") &&
               strstr(out, "\"rx_port\":true,\"rx_port_stream\":true}"),

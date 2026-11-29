@@ -110,6 +110,8 @@ What runs:
 | `rdofradio_e2e_mqttnet` | two gateways on `fakemodem`s joined by the MQTT network through a local broker (`host-tests/e2e_mqttnet.sh`) |
 | `mmdvm_bench_tests` | the whole bench line on `fakemodem` (`host-tests/test_mmdvm_bench.py`) |
 | `rx2_bench_e2e` | receive port 2 beside port 1, no RF (`host-tests/test_rx2_bench.py`): a recording on each port, two clients at once, each port's bursts and captures its own, a center move refused while port 2 runs, `rfgbench.py --rx-port` |
+| `rx2_dual_bench_e2e` | the FPGA channelizer's switch to two ports, no RF (`host-tests/test_rx2_dual_bench.py`, the sim's `--fpga-chz` with `--sim-iq2`): `info`'s `ports_max`, a tune with `"ports": [1, 2]`, each port's bursts and captures its own, port 1's wideband ops, refusals (busy, raw), the switch back at the session's end |
+| `dualport` | the Rust two-port helpers (`rust/src/dualport.rs`): NCO steps from the AFC, frames from the float channelizer's outputs, the port-2 FIFO |
 | `fpga_usb_tx_e2e` | the Pluto's FPGA channelizer with a USB radio transmitting, no Pluto (`host-tests/test_fpga_usb_tx.py`): `--sim-sdr`'s simulated block hears `e2e_288k.cu8`; `--listen`, a `--split-tx` repeater, two split repeaters from a `--config` (each radio repeats its own input's call), `--mmdvm` with the bench's taps and a raw capture, all with `--fpga-chz --fpga-duc` |
 | `rdofradio_e2e_t3_composite_sim` | a composite TSCC on the simulated Pluto (`--sim-sdr --fpga-chz --fpga-duc`, `host-tests/e2e_t3_composite_sim.py`): the lend in the log, `trunk.composite.lends` in the MQTT status (a broker on this host when there is one), and in what it sent (`rdofsdr`) both slots on the grid, voice on both while lent, P_SYS_Parms with Payload Channel Type 1 for the lend and C_SYS_Parms around it |
 | `rdof_sdr_tests`, `rdof_sdr_tests_min`, `rdof_sdr_edge_tests` | the SDR receive path against golden vectors; the corners they don't reach ([SDR tests](#sdr-tests)) |
@@ -283,7 +285,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `json` | a compact JSON writer, byte for byte stable for the golden tests |
 | `webapi` | the web API shared by the firmware and the host tools: `/api/status`'s shared parts and `caps`, the settings, `/api/log`, `/api/lastheard`, `/api/restart` |
 | `jitter`, `lastheard`, `memplan` | the network jitter buffer; Last heard; the board's memory plan ([memory.md](spec/fw/memory.md)) |
-| `bench*`, `sigmode` | the bench line protocol, its jobs, its guard and its route through the pool; signal modes ([bench-api.md](spec/bench-api.md) §14; Rust only: `sigiq`, the `iq` mode, `sigmulti`, several carriers in one job, `signoise`, noise on a job and the `noise` mode, and `keylead`, a voice job's lead before its first header) |
+| `bench*`, `sigmode` | the bench line protocol, its jobs, its guard and its route through the pool; signal modes ([bench-api.md](spec/bench-api.md) §14; Rust only: `sigiq`, the `iq` mode, `sigmulti`, several carriers in one job, `signoise`, noise on a job and the `noise` mode, `keylead`, a voice job's lead before its first header, and `dualport`, two ports with the FPGA channelizer) |
 
 `sdr/` modules (headers in `include/rdof/sdr/`):
 
@@ -293,6 +295,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `iq` | cu8, cs8, cs16 to complex float |
 | `channelizer` | overlap-save channelizer (N = 64 x decimation, hop 3N/4), Kaiser filter, per-channel NCO; `plan_center` |
 | `chzfx`, `chzhw` | the PlutoSDR FPGA channelizer's bit-exact integer model and its frames; the block's driver (probe, start, frames, the TX interpolator) |
+| `dualport` | Rust only: two ports with the FPGA channelizer, port 1 channelized in software (its NCO steps, frames, port 2's FIFO) |
 | `plutofpga` | a Pluto board from its facts, a bitstream's check (host only) |
 | `fm` | RRC taps, discriminator (a polynomial atan2), the 81-tap matched filter, power |
 | `demod` | squelch, sync search over the four families, 4FSK slicing, CACH, voice flywheel with EMB checks |
@@ -1108,6 +1111,8 @@ a private test network. Code: `bench_api.c`, `bench_radio.c`, `bench_tx.c`; the 
 - Receive ports: when the receiver hears on two ports, `--rx-port 2` on any receive command (`claim`, `tune`,
   `dmr-bursts`, `capture`, `capture-trigger`, `track`, `rx`, `listen`, `run`) works on the second, beside a client on
   the first (spec §14.11). Port 2 shares port 1's center; a port-1 tune that moves it is refused while port 2 is in use.
+  With the FPGA channelizer the receiver hears on port 1 alone until `rfgbench.py tune --ports 2` switches it to both
+  (port 1 channelized in software, up to 1.536 MS/s); `--ports 1` or the session's end switches back.
 
 **The line protocol** on TCP `CONFIG_RDOF_BENCH_LINE_PORT` (7373; spec §14, `bench_line.c`), for
 `tools/bench/rfgbench.py`:
@@ -1474,7 +1479,8 @@ transmit job on an SDR that sends I/Q. What each front end can do: spec §14.9.
   (the modem keeps its own deviation).
 - **Tuning:** `tune` and a `trigger` or `rx` outside the window move the receiver for the job (bench-api.md §14.2).
 - **With the FPGA channelizer** there's no wideband I/Q: capture, trigger, track and rx take the receiver's channels
-  (2.5 s of each kept).
+  (2.5 s of each kept). A tune with `"ports": [1, 2]` stops the block for both ports' plain samples, with the wideband
+  history back on port 1 and a second history on port 2 until it switches back.
 - **DNS-SD:** when the bench line and the page listen past loopback, rdofradio lists them (`_rfgbench._tcp` with TXT
   `kind` and `ver`, `_http._tcp`) through the host's responder, by running `avahi-publish-service` (a PlutoSDR's
   firmware has avahi) or macOS's `dns-sd` for as long as it runs; with neither, nothing is listed
@@ -1639,7 +1645,7 @@ channelizer: every channel at once, 15 on the Pluto+ where the ARM manages 10. I
 - **The idle gate's noise** comes from the channels: the 25th percentile across all channels, the least of the last
   16 chunks.
 - **The AFC** writes the block's NCO steps once a turn.
-- **No wideband I/Q.** The page's spectrum is the channels' own: a 64-point FFT of each channel's 48 kS/s, its 33
+- **No wideband I/Q** (but for a tune's two ports, bench-api.md §14.11). The page's spectrum is the channels' own: a 64-point FFT of each channel's 48 kS/s, its 33
   bins within 12 kHz (750 Hz each) a piece of the row (`rdof_hostweb_spectrum_pieces`, `pieces` in
   `/api/spectrum`), so a signal off a channel's center shows.
   - The page shows each at its frequency, dimmed past the channel filter's 7.5 kHz cutoff (attenuated there), joins
