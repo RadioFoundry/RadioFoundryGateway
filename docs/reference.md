@@ -1570,8 +1570,10 @@ step by step: [plutosdr.md](plutosdr.md).
 **Build:** `tools/pluto/build.sh` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older than the
 firmware's, against ADI's v0.38 sysroot. It writes `build/pluto/rdof-pluto.tar.gz` (`rdofradio`, `rdofsdr`,
 `rdofchz`; they need only libiio, libad9361 and libc) and `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` (the
-installer, below; each GitHub release has it too). It fails when `rdofradio.xz` is over 600 KiB, the most the
-installer can put in the Pluto's settings flash with about 70 KB to spare.
+installer, below; each GitHub release has it too). It fails when `rdofradio.xz` is over 605 KiB, the most the
+installer puts in the Pluto's settings flash: `run.sh` wants 80 KB left after the program, since jffs2 refuses writes
+once less than an erase block (64 KB) is free past them (2026-11-29: an image that left 68 KB failed half-installed).
+A bigger one goes on the SD card's RDOF partition, or runs from RAM.
 
 **Run** from `/tmp` (RAM):
 

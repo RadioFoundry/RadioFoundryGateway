@@ -18,7 +18,7 @@
 # accepted and ignored): it saves flash room for a bigger program, such as the trunked site's. RDOF_PLUTO_MEAS
 # (off, basic or full; off by default) is the bench's measure op (docs/spec/bench-api.md 14.12): basic measures
 # power, fm and cal; full adds acp, spurs, harmonics, sweep and ramp. Neither fits the flash today (2026-11-29,
-# c0e52c04 xz: off 612,568 B, basic 624,920, full 632,008, against 614,400): build one to run from RAM.
+# c0e52c04 xz: off 612,568 B, basic 624,920, full 632,008, against 619,520): build one to run from RAM.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$ROOT/build/pluto
@@ -126,11 +126,13 @@ fi
 # xz: about 15 % smaller than gzip -9 (the Pluto's flash holds about 700 KB of program); crc32, no filter: busybox's
 # unxz decodes it. lp=1,pb=1 suit Thumb-2's 2-byte units: 3 KB less than lc=2,lp=2,pb=2
 xz --check=crc32 --lzma2=preset=9e,lc=3,lp=1,pb=1 -c "$OUT/rdofradio" > "$OUT/$B/rdofradio.xz"
-# install.sh puts it in the settings flash (896 KB), which needs about 70 KB free beside it and the settings: 600 KiB
-# at most (RDOF_PLUTO_MAX_XZ for a build that only runs from RAM)
+# install.sh puts it in the settings flash (896 KB: 704 KB once jffs2 keeps its 3 erase blocks, the settings and
+# run.sh beside it), and run.sh's fits() wants 80 KB left after it: 605 KiB at most (2026-11-29: 96 KB free beside a
+# 604,052 B image; a 632,560 B one left 68 KB and the install failed half-done). RDOF_PLUTO_MAX_XZ for a build that
+# only runs from RAM
 XZ=$(wc -c < "$OUT/$B/rdofradio.xz")
-if [ "$XZ" -gt "${RDOF_PLUTO_MAX_XZ:-614400}" ]; then
-    echo "rdofradio.xz is $XZ bytes, over ${RDOF_PLUTO_MAX_XZ:-614400}: too big for the Pluto's flash" >&2
+if [ "$XZ" -gt "${RDOF_PLUTO_MAX_XZ:-619520}" ]; then
+    echo "rdofradio.xz is $XZ bytes, over ${RDOF_PLUTO_MAX_XZ:-619520}: too big for the Pluto's flash" >&2
     exit 1
 fi
 echo "$VERSION" > "$OUT/$B/VERSION"
