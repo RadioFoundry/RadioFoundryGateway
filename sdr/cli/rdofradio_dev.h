@@ -82,6 +82,13 @@ struct rdofradio_dev {
      * port's gain and gain control as they were found. 0, or -1 with why in err. NULL: one port. */
     int rx_ports;
     int (*raw_port)(rdofradio_dev_t *d, int port, double gain_db, double *got_db, char *err, size_t cap);
+    /* Both receive ports streaming at once (rx_streams 2), on the one LO at the one rate: read2 in place of read, up
+     * to n samples of each port, x1 and x2 in step (the same instants). rx_gain2 / set_rx_gain2: port 2's gain, as
+     * rx_gain / set_rx_gain are port 1's. 0 and NULL: port 1 alone streams. */
+    int rx_streams;
+    int (*read2)(rdofradio_dev_t *d, rdof_cf_t *x1, rdof_cf_t *x2, int n, long timeout_us);
+    double (*rx_gain2)(rdofradio_dev_t *d);
+    int (*set_rx_gain2)(rdofradio_dev_t *d, double db);
     /* The transmit buffer anew, empty (after a rate change); 0 or -1 */
     int (*tx_restart)(rdofradio_dev_t *d);
     int (*rx_resume)(rdofradio_dev_t *d);
@@ -109,6 +116,8 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *s, char *err, s
 /* --sim-iq FILE:MHZ: what it hears, a cu8 recording at the device's rate centered on MHZ (before the open). 0, or -1
  * with why in err. */
 int rdofradio_sim_source(const char *spec, char *err, size_t cap);
+/* --sim-iq2 FILE:MHZ: the same for a second receive port; the simulated SDR then streams both (read2). */
+int rdofradio_sim_source2(const char *spec, char *err, size_t cap);
 /* --sim-sdr --fpga-chz: the simulated FPGA channelizer's registers (rdof/sdr/chzhw.h); a device opened after with
  * words_rate hands over its DMA frames. */
 void rdofradio_sim_chz(rdof_chzhw_io_t *io);
