@@ -147,6 +147,7 @@
 #include "rdof/txpower.h"
 #include "rdof/split.h"
 #include "rdof/sdr/chzhw.h"
+#include "rdof/sdr/dualport.h"
 #include "rdof/sdr/plutofpga.h"
 #include "rdof/sdr/modes.h"
 #include "rdof/sdr/ppm.h"
@@ -683,6 +684,30 @@ static struct {
     long ovf;                /* overflow bits seen set (STATUS IN_OVF, DMA_OVF) */
     double t_rx;             /* seconds the last read spent in the receiver */
 } FX = {.addr = FX_ADDR};
+
+/* Two receive ports with --fpga-chz (rdof/sdr/dualport.h, Rust): a port-1 tune's "ports": [1, 2] stops the block and
+ * streams both ports' plain samples (rdofradio_iio.c rx_dual). The float channelizer does the block's work on port 1
+ * here, its outputs the block's frames (fx_put), so the receiver, the AFC, the transmitter and the timelines go on as
+ * they were; both ports' samples go to the bench's histories and the page, port 2's to its taps' receiver. The tune's
+ * end puts the block back. The switch takes the receiver as a raw capture does: the loop turns on silence meanwhile.
+ * (below, dm_*) */
+#define DM_READ 16384         /* plain samples a read */
+#define DM_MAX_RATE 1536000.0 /* the ARM's channelizer at 1.536 MS/s: 73% of a core */
+#define DM_LIMIT_HZ 3000.0    /* a channel's NCO step this far from its bins moves them */
+static struct {
+    bool can;                 /* the device switches (rx_dual) at a rate the ARM keeps up with, and the build has it */
+    atomic_bool on;           /* both ports stream, the block stopped */
+    atomic_int busy;          /* the switch's thread: 1 to two ports, -1 back */
+    atomic_bool tuned;        /* a tune switched it: its end switches back */
+    rdof_chz_t chz;           /* the receiver's thread's while on */
+    bool chz_ok;
+    double base[RDOF_CHZFX_MAX_CH], corr[RDOF_CHZFX_MAX_CH];
+    rdof_cf_t *x1, *x2, *y;   /* a read's samples, DM_READ each; the channelizer's outputs, C rows of ystride */
+    int ystride;
+    rdof_iq16_t *fr;          /* those as output instants */
+    rdof_dualport_fifo_t fifo;/* the samples read, for the loop's turns */
+    long long clipped;        /* channel samples past int16 */
+} DM;
 
 /* Whether the block takes R and D for step = R D: its sizes (CAPS) and the model's. */
 static bool fx_fits(int step, int r, int d)
@@ -2329,8 +2354,12 @@ static void bl_window(void *ctx, rdof_bl_window_t *w)
     /* tx_lo_hz, tx_hi_hz 0: a job tunes anywhere, a repeater's TX LO moving for it (owner_yield) */
     w->tx_fs = R.tx_rate;
     w->tx_reach_hz = R.tx_rate > 0 ? tx_place_reach() : 0;
+    const bool dm = atomic_load(&DM.on);
     w->ports = P2.on ? 2 : 1;
-    w->mode = FX.on ? "fpga" : "software";
+    w->mode = FX.on && !dm ? "fpga" : "software";
+    w->ports_max = DM.can ? 2 : 0;
+    w->ports_tuned = dm && atomic_load(&DM.tuned);
+    w->no_wide = FX.on && !dm;
     w->agc = !TU.gained && isnan(rx_gain_set) && dev && dev->set_rx_gain;
     w->gain2_db = P2.on && dev->rx_gain2 ? dev->rx_gain2(dev) : NAN;
     w->agc2 = P2.on && !P2.gained && isnan(rx_gain_set);
@@ -4030,6 +4059,7 @@ static bool bench_rpt_poll(double now)
 /* A chunk of the wideband stream, before the receiver: into the history (2.5 s), with the clock's reference.
  * fresh: the read that gave it waited for the device (FRESH_S), so the loop wasn't behind. filler: zeros in place of
  * samples the device lost (a capture counts them in gap_samples). */
+/* A turn's wideband samples to the bench's histories (in NULL: none, counted), filler where the receiver lost them */
 static void bench_feed(const rdof_cf_t *in, int n, bool fresh, bool filler)
 {
     if (!BL.bl)
@@ -4037,13 +4067,16 @@ static void bench_feed(const rdof_cf_t *in, int n, bool fresh, bool filler)
     const double utc = wall_s();
     pthread_mutex_lock(&BL.mu);
     long clip = 0;
-    if (FX.on) { /* no wideband I/Q: counted, not written (19.9 MS/s of zeros put took a third of the loop) */
+    if (!in) { /* no wideband I/Q (the block's frames): counted, not written (19.9 MS/s of zeros put took a third of
+                * the loop) */
         rdof_bl_ring_skip(&BL.ring, n);
+        if (P2.ring.buf)
+            rdof_bl_ring_skip(&P2.ring, n);
     } else {
         rdof_bl_ring_put(&BL.ring, (const float *)in, n, &clip);
         if (filler)
             rdof_bl_ring_mark_filler(&BL.ring, n);
-        if (P2.on) { /* port 2's, sample for sample (filler: in is zeros) */
+        if (P2.ring.buf) { /* port 2's, sample for sample (filler: in is zeros) */
             long clip2 = 0;
             rdof_bl_ring_put(&P2.ring, (const float *)(filler ? in : P2.in), n, &clip2);
             if (filler)
@@ -4159,13 +4192,53 @@ static bool bl_route_lan(void *ctx, uint32_t *ip, uint32_t *mask)
     return true;
 }
 
+/* A turn while both ports stream (--fpga-chz's two ports): their samples from the reads to the bench's histories and
+ * the page, port 2's in P2.in for its taps' receiver. false: they don't (the block's frames: no wideband I/Q). */
+#ifdef RDOF_HOST_WEB
+static void web_spectrum(const rdof_cf_t *in, int n);
+#endif
+static bool dm_turn(int n, bool fresh)
+{
+    if (!atomic_load(&DM.on))
+        return false;
+    static rdof_cf_t x1[CHUNK];
+    n = n < CHUNK ? n : CHUNK;
+    int got = 0;
+#if RDOF_RUST
+    got = rdof_dualport_take(&DM.fifo, x1, P2.in, n);
+#endif
+#ifdef RDOF_HOST_WEB
+    web_spectrum(x1, n);
+#endif
+    if (got > 0)
+        bench_feed(x1, got, fresh, false);
+    if (got < n) /* the switch's first turns: the stream's first read not in yet */
+        bench_feed(x1 + got, n - got, fresh, true);
+    return true;
+}
+
+/* The history and the receive port 2 for two ports with --fpga-chz: its buffers, made once */
+static bool dm_alloc(void)
+{
+    const int most = DM_READ / FX.step + 2 * RDOF_CHZ_OUT_FFT + 8; /* outputs a read can make: its own and a block */
+    DM.ystride = most;
+    DM.x1 = malloc(sizeof *DM.x1 * DM_READ), DM.x2 = malloc(sizeof *DM.x2 * DM_READ);
+    DM.y = malloc(sizeof *DM.y * (size_t)most * (size_t)FX.C);
+    DM.fr = malloc(sizeof *DM.fr * (size_t)most * (size_t)FX.C);
+    DM.fifo = (rdof_dualport_fifo_t){.p1 = malloc(sizeof(rdof_cf_t) * 4 * DM_READ),
+                                     .p2 = malloc(sizeof(rdof_cf_t) * 4 * DM_READ), .cap = 4 * DM_READ};
+    return DM.x1 && DM.x2 && DM.y && DM.fr && DM.fifo.p1 && DM.fifo.p2 && most <= FX.cap;
+}
+
 static void bench_start(void)
 {
     if (bench_port < 0)
         return;
     /* --fpga-chz has no wideband I/Q to keep: a short ring of filler, which counts the samples. An MMDVM modem with
      * no SDR keeps none: its jobs transmit, nothing receives for the bench */
-    if (dev && !rdof_bl_ring_init(&BL.ring, FX.on ? 4L * CHUNK : (long)(2.5 * R.rate))) {
+    /* two ports with --fpga-chz: a tune can switch to them, the histories kept for then */
+    DM.can = RDOF_RUST && FX.on && dev && dev->rx_dual && dev->read2 && R.rate <= DM_MAX_RATE && dm_alloc();
+    if (dev && !rdof_bl_ring_init(&BL.ring, FX.on && !DM.can ? 4L * CHUNK : (long)(2.5 * R.rate))) {
         fprintf(stderr, "bench: no memory for the history\n");
         return;
     }
@@ -4183,6 +4256,15 @@ static void bench_start(void)
             fprintf(stderr, "bench: receive port 2 streams beside port 1\n");
         } else {
             fprintf(stderr, "bench: no memory for port 2's history: port 1 alone\n");
+        }
+    }
+    if (DM.can) { /* both streams when a tune's "ports" asks: port 2's history counts with port 1's meanwhile */
+        if (rdof_bl_ring_init(&P2.ring, (long)(2.5 * R.rate))) {
+            rdof_bl_ring_skip(&P2.ring, (long)stream_samples());
+            P2.ring.scale = dev->iq_scale > 0 ? dev->iq_scale : 16;
+            fprintf(stderr, "bench: receive port 2 with a tune's \"ports\": [1, 2] (the block stops for it)\n");
+        } else {
+            DM.can = false;
         }
     }
     /* cs8 from a wider ADC (an AD9361's 12 bits at 1/2048 a step): its low 8 bits, where a bench signal is (a call at
@@ -4223,9 +4305,11 @@ static void bench_start(void)
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */
         p.iq_read = NULL, p.iq_filled = NULL, p.tune = NULL, p.tune_state = NULL, p.untune = NULL;
-    if (FX.on) /* no wideband I/Q: capture, trigger, track and rx take a channel's own outputs (bl_ch_*); the ring
-                  stays, filler, for the sample count the bursts' times come from */
-        p.iq_read = NULL, p.iq_filled = NULL, p.iq_warm = NULL, p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
+    if (FX.on && !DM.can) /* no wideband I/Q: capture, trigger, track and rx take a channel's own outputs (bl_ch_*);
+                             the ring stays, filler, for the sample count the bursts' times come from */
+        p.iq_read = NULL, p.iq_filled = NULL, p.iq_warm = NULL;
+    if (FX.on) /* with DM.can the wideband's too, while both ports stream (the window's no_wide says when) */
+        p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
         p.ch_close = bl_ch_close, p.raw_start = bl_raw_start, p.raw_state = bl_raw_state, p.raw_read = bl_raw_read,
         p.raw_close = bl_raw_close, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
     BL.bl = rdof_bl_new(&p);
@@ -4655,6 +4739,8 @@ static void p2_poll(void)
     pthread_mutex_unlock(&TU.mu);
 }
 
+static bool dm_switch(bool to2, char *why, size_t cap);
+
 /* the receiver's thread, between chunks */
 static void bench_tune_poll(void)
 {
@@ -4672,14 +4758,21 @@ static void bench_tune_poll(void)
     TU.want = 0;
     pthread_mutex_unlock(&TU.mu);
     char why[160] = "";
-    bool ok = true;
-    if (want == 1)
+    bool ok = true, switching = false;
+    const bool dm = atomic_load(&DM.on);
+    if (want == 1) {
         ok = tune_apply(&t, why, sizeof why);
-    else if (TU.on)
-        tune_restore(false);
+        if (ok && ((t.ports == 2 && !dm) || (t.ports == 1 && dm))) /* the ports' switch after: its thread says */
+            ok = switching = dm_switch(t.ports == 2, why, sizeof why);
+    } else {
+        if (TU.on)
+            tune_restore(false);
+        if (dm && atomic_load(&DM.tuned))
+            ok = switching = dm_switch(false, why, sizeof why);
+    }
     pthread_mutex_lock(&TU.mu);
     if (!TU.want) {
-        TU.state = ok ? 1 : -1;
+        TU.state = switching ? 0 : ok ? 1 : -1;
         snprintf(TU.why, sizeof TU.why, "%s", why);
     }
     pthread_mutex_unlock(&TU.mu);
@@ -4695,6 +4788,14 @@ static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, 
     const bool two = t->rx_port == 2;
     if (two && !P2.on) {
         snprintf(why, cap, "port 2 isn't streaming");
+        return "unsupported";
+    }
+    if (t->ports == 2 && !P2.on && !DM.can) {
+        snprintf(why, cap, "this receiver hears on one port");
+        return "unsupported";
+    }
+    if (t->ports == 1 && P2.on && !atomic_load(&DM.on)) {
+        snprintf(why, cap, "this receiver streams both ports from its start");
         return "unsupported";
     }
     if (isfinite(t->gain_db) && t->gain_db != RDOF_BL_TUNE_AUTO &&
@@ -5714,13 +5815,22 @@ static void fx_on_ch(void *ctx, uint32_t seq, const rdof_iq16_t *x, int n)
     FX.expect = seq + 1;
 }
 
+/* The instant, as the receiver counts them, from which an NCO step set now takes effect: the block's (FRAMES now and
+ * its delay), or with two ports the channelizer's next output */
+static int64_t fx_from(void)
+{
+    if (atomic_load(&DM.on))
+        return FX.nall;
+    return (int64_t)(uint32_t)(rdof_chzhw_frames(&FX.h) - FX.seq0) - FX.skipped + FX_LATE;
+}
+
 /* The receiver's AFC moved channel c: its NCO's next step (to the block after the turn, all at once). The channel
  * sample the step takes effect from: FRAMES now, as the receiver counts. */
 static int64_t fx_correction(void *ctx, int c, double hz)
 {
     if (c < 0 || c >= FX.C)
         return -1;
-    const int64_t from = (int64_t)(uint32_t)(rdof_chzhw_frames(&FX.h) - FX.seq0) - FX.skipped + FX_LATE;
+    const int64_t from = fx_from();
     if (!(FX.cal && c == 0)) { /* channel 0 is on the pulse: its step comes back at the calibration's end */
         FX.inc[c] = rdof_chzfx_inc(FX.off[c] + hz, R.rate);
         FX.dirty = true;
@@ -5737,8 +5847,9 @@ static void fx_cal(bool on)
         return;
     FX.cal = on;
     FX.inc[0] = rdof_chzfx_inc(on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0], R.rate);
-    fx_nco(0, on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0],
-           (int64_t)(uint32_t)(rdof_chzhw_frames(&FX.h) - FX.seq0) - FX.skipped + FX_LATE);
+    fx_nco(0, on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0], fx_from());
+    if (atomic_load(&DM.on) || atomic_load(&DM.busy)) /* the channelizer here takes FX.inc at its next read */
+        return;
     rdof_chzhw_set_inc(&FX.h, FX.inc);
     FX.dirty = false;
 }
@@ -5791,7 +5902,8 @@ static void fx_rx(void)
     }
     const int split = R.rx.C / 3 > 0 ? R.rx.C / 3 : 1;
 #ifdef RDOF_HOST_WEB
-    web_spectrum_chs(FX.y, FX.ny, FX.C);
+    if (!atomic_load(&DM.on)) /* else the wideband's (dm_turn) */
+        web_spectrum_chs(FX.y, FX.ny, FX.C);
 #endif
     for (int k = 0; k < FX.ny; k += FX_MAX) {
         const int n = FX.ny - k < FX_MAX ? FX.ny - k : FX_MAX;
@@ -5806,10 +5918,33 @@ static void fx_rx(void)
         rdof_sdr_rx_bursts(&R.rx, 0, R.rx.C);
         rdof_sdr_rx_finish(&R.rx);
     }
-    if (FX.dirty && !atomic_load(&RAW.fill)) { /* the raw capture's thread has the block */
+    /* the raw capture's or the switch's thread has the block; with two ports the channelizer takes the steps */
+    if (FX.dirty && !atomic_load(&RAW.fill) && !atomic_load(&DM.on) && !atomic_load(&DM.busy)) {
         rdof_chzhw_set_inc(&FX.h, FX.inc);
         FX.dirty = false;
     }
+}
+
+/* A read of both ports: kept for the loop's turns, and port 1's through the channelizer, its outputs the block's
+ * frames (each channel mixed as the block's NCO step says: the AFC's, the calibration's) */
+static void dm_chz(int n)
+{
+#if RDOF_RUST
+    rdof_dualport_put(&DM.fifo, DM.x1, DM.x2, n);
+    const uint32_t moved = rdof_dualport_steer(R.rate, FX.inc, DM.base, DM.corr, FX.C, DM_LIMIT_HZ);
+    for (int c = 0; c < FX.C; c++) {
+        if (moved >> c & 1)
+            rdof_chz_set_offset(&DM.chz, c, DM.base[c]);
+        DM.chz.correction_hz[c] = DM.corr[c];
+    }
+    const int m = rdof_chz_process(&DM.chz, DM.x1, n, DM.y, DM.ystride);
+    DM.clipped += rdof_dualport_frames(DM.y, DM.ystride, FX.C, m, DM.fr);
+    for (int k = 0; k < m; k++)
+        fx_put(DM.fr + (size_t)k * FX.C);
+    FX.dirty = false;
+#else
+    (void)n;
+#endif
 }
 
 /* The loop's turn in place of a device read: up to chunk wideband samples' worth of output instants, a whole number
@@ -5848,6 +5983,18 @@ static int fx_take(int chunk, long timeout_us)
         fx_fixed += k * FX.step;
         FX.base = FX.nall - FX.ny;
         fx_rx();
+    } else if (FX.j >= FX.ny && atomic_load(&DM.on)) { /* both ports' samples: the channelizer here */
+        const int nr = dev->read2(dev, DM.x1, DM.x2, DM_READ, timeout_us);
+        if (nr < 0)
+            return nr;
+        FX.ny = FX.j = 0;
+        const double t = now_s();
+        dm_chz(nr);
+        FX.base = FX.nall - FX.ny;
+        fx_rx();
+        FX.t_rx = now_s() - t;
+        if (!FX.ny)
+            return RDOF_DEV_TIMEOUT;
     } else if (FX.j >= FX.ny) {
         const uint64_t *w;
         const int nw = dev->read_words(dev, &w, timeout_us);
@@ -6040,6 +6187,119 @@ static void *raw_thread(void *arg)
     return NULL;
 }
 
+/* Back to the block from two ports: the stream's plain samples off, the block started with the steps the channels
+ * have now. Its thread has the receiver (RAW.fill). Exits when the stream doesn't come back (run.sh starts it). */
+static void dm_block_back(void)
+{
+    char e[160] = "";
+    atomic_store(&DM.on, false);
+    P2.on = false;
+    if (dev->rx_dual(dev, false)) {
+        say("two ports: the block's stream didn't come back: %s\n", dev->error);
+        exit(1);
+    }
+    memcpy(FX.cfg.inc, FX.inc, sizeof FX.inc);
+    rdof_chzhw_rx_init(&FX.prx, FX.C, fx_on_ch, NULL, NULL);
+    if (rdof_chzhw_start(&FX.h, &FX.cfg, 0, 0, e, sizeof e) || dev->rx_resume(dev)) {
+        say("two ports: the receive stream didn't come back: %s\n", e[0] ? e : dev->error);
+        exit(1);
+    }
+    fx_resync = true;
+    if (DM.chz_ok)
+        rdof_chz_free(&DM.chz), DM.chz_ok = false;
+}
+
+/* The switch (DM.busy: 1 to two ports, -1 back to the block), as a raw capture takes the receiver: the loop turns
+ * on silence meanwhile, the transmitter goes on (the rate stays). A tune of port 1 waits for it (TU.state). */
+static void *dm_thread(void *arg)
+{
+    (void)arg;
+    const bool to2 = atomic_load(&DM.busy) > 0;
+    char err[160] = "";
+    atomic_store(&RAW.ack, false);
+    atomic_store(&RAW.fill, true);
+    while (!atomic_load(&RAW.ack))
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+    dev->rx_pause(dev);
+    int rc = 0;
+    if (to2) {
+        rdof_chzhw_stop(&FX.h);
+        DM.fifo.r = DM.fifo.n = 0;
+        for (int c = 0; c < FX.C; c++)
+            DM.base[c] = NAN;
+#if RDOF_RUST
+        rdof_dualport_steer(R.rate, FX.inc, DM.base, DM.corr, FX.C, DM_LIMIT_HZ);
+#endif
+        if (dev->rx_dual(dev, true)) {
+            snprintf(err, sizeof err, "both ports' stream: %.120s", dev->error);
+            rc = -1;
+        } else if (rdof_chz_init(&DM.chz, R.rate, DM.base, FX.C, FX.step, RDOF_CHZ_OUT_FFT, RDOF_CHZ_CUTOFF_HZ)) {
+            rdof_chz_free(&DM.chz);
+            snprintf(err, sizeof err, "no channelizer for %d channels at %.0f S/s", FX.C, R.rate);
+            rc = -1;
+        } else {
+            DM.chz_ok = true;
+            for (int c = 0; c < FX.C; c++)
+                DM.chz.correction_hz[c] = DM.corr[c];
+            if (dev->rx_resume(dev)) {
+                snprintf(err, sizeof err, "both ports' stream: %.120s", dev->error);
+                rc = -1;
+            }
+        }
+        if (rc) {
+            dev->rx_pause(dev);
+            dm_block_back();
+        } else {
+            pthread_mutex_lock(&BL.mu);
+            TU.hist_from = BL.ring.w; /* the history before it is the block's filler */
+            pthread_mutex_unlock(&BL.mu);
+            P2.on = true;
+            atomic_store(&DM.on, true);
+        }
+    } else {
+        dm_block_back();
+    }
+    if (!rc)
+        atomic_store(&DM.tuned, to2);
+    atomic_store(&RAW.fill, false);
+    say("two ports: %s\n", rc ? err : to2 ? "both stream, the ARM's channelizer on port 1" : "the block again");
+    pthread_mutex_lock(&TU.mu);
+    if (!TU.want && TU.state == 0) {
+        TU.state = rc ? -1 : 1;
+        snprintf(TU.why, sizeof TU.why, "%s", err);
+    }
+    pthread_mutex_unlock(&TU.mu);
+    atomic_store(&DM.busy, 0);
+    return NULL;
+}
+
+/* Two ports on (to2) or the block again: the switch's thread started (TU.state waits for it); false with why when
+ * it can't be now. */
+static bool dm_switch(bool to2, char *why, size_t cap)
+{
+    if (to2 && !DM.can) {
+        snprintf(why, cap, "this receiver can't stream both ports at %.0f S/s with the FPGA channelizer", R.rate);
+        return false;
+    }
+    if (atomic_load(&RAW.state)) {
+        snprintf(why, cap, "a raw capture has the receiver");
+        return false;
+    }
+    int idle = 0;
+    if (!atomic_compare_exchange_strong(&DM.busy, &idle, to2 ? 1 : -1)) {
+        snprintf(why, cap, "a switch of ports is under way");
+        return false;
+    }
+    pthread_t th;
+    if (pthread_create(&th, NULL, dm_thread, NULL)) {
+        atomic_store(&DM.busy, 0);
+        snprintf(why, cap, "no thread for the switch");
+        return false;
+    }
+    pthread_detach(th);
+    return true;
+}
+
 /* the receive ports a raw capture can be from */
 static int bl_raw_ports(void *ctx)
 {
@@ -6053,6 +6313,11 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
     (void)ctx;
     if (atomic_load(&RAW.state))
         return 1;
+    if (atomic_load(&DM.on) || atomic_load(&DM.busy)) {
+        snprintf(err, cap, "the receiver streams both ports (a tune's \"ports\"): a capture of either has their "
+                 "samples now");
+        return -1;
+    }
     if (!dev || !dev->raw_fill) {
         snprintf(err, cap, "this device can't hand over its ADC's samples");
         return -1;
@@ -6226,7 +6491,7 @@ static void clock_read(double t, bool fresh)
         WS.lost += lost;
         SC.total += lost;
         for (; lost > 0; lost -= CHUNK) {
-            bench_feed(zeros, lost < CHUNK ? (int)lost : CHUNK, false, true);
+            bench_feed(FX.on && !atomic_load(&DM.on) ? NULL : zeros, lost < CHUNK ? (int)lost : CHUNK, false, true);
             /* not with --fpga-chz: that receiver takes the block's channel outputs (fx_take), never wideband
              * samples, and has no channelizer of its own to put these through (the process died here on a
              * PlutoSDR, right after the line above) */
@@ -6595,10 +6860,14 @@ static void rx_turn(void)
 #endif
         if (FX.on)
             bench_chan_feed(n / FX.step);
-        bench_feed(in, n, t - t_in >= FRESH_S, FX.on);
+        const bool dm = FX.on && dm_turn(n, t - t_in >= FRESH_S); /* as the main loop's */
+        if (!dm)
+            bench_feed(FX.on ? NULL : in, n, t - t_in >= FRESH_S, FX.on);
         const double t3 = now_s();
         if (!FX.on)
             rx_chunk(in, n), p2_chunk(P2.in, n);
+        else if (dm)
+            p2_chunk(P2.in, n);
         const double t4 = now_s();
         WS.spec += t3 - t, WS.rx += t4 - t3;
     }
@@ -8472,7 +8741,8 @@ int main(int argc, char **argv)
         const long long raw_k = fx_raw_made - raw_seen; /* a raw capture's: one line at its end */
         raw_seen = fx_raw_made, raw_quiet += raw_k;
         if (raw_quiet && !atomic_load(&RAW.fill)) {
-            say("receive: %.2f s not heard for a raw capture (%lld channel frames, %.1f ms of them late, made up)%s\n",
+            say("receive: %.2f s not heard for a raw capture or a switch of ports (%lld channel frames, %.1f ms of "
+                "them late, made up)%s\n",
                 ((double)raw_quiet * FX.step + raw_lag) / rate, raw_quiet, 1e3 * raw_lag / rate,
                 R.full ? "; calibrating again once idle" : "");
             raw_quiet = 0, raw_lag = 0;
@@ -8798,10 +9068,16 @@ int main(int argc, char **argv)
 #endif
         if (FX.on)
             bench_chan_feed(n / FX.step);
-        bench_feed(in, n, dt_read >= FRESH_S, FX.on); /* --fpga-chz: filler, the receiver had its turn in the read */
+        /* --fpga-chz: the receiver had its turn in the read; the block's frames have no wideband I/Q (counted), two
+         * ports' reads do */
+        const bool dm = FX.on && dm_turn(n, dt_read >= FRESH_S);
+        if (!dm)
+            bench_feed(FX.on ? NULL : in, n, dt_read >= FRESH_S, FX.on);
         const double t3 = now_s();
         if (!FX.on)
             rx_chunk(in, n), p2_chunk(P2.in, n);
+        else if (dm)
+            p2_chunk(P2.in, n);
         const double t4 = now_s();
         t_proc += t4 - t2;
         WS.spec += t3 - t2, WS.rx += t4 - t3;

@@ -313,7 +313,44 @@ int main(void)
     CHECK(!d->raw_fill(d, N, d->rate, x, &after, err, sizeof err) && !wrong(x, N, 1), "port 1 as ever: %ld wrong (%s)",
           wrong(x, N, 1), err);
     sticky = false;
+
+    /* both ports streaming with the block off (rx_dual): read2 deinterleaves each 8-byte sample */
+    static rdof_cf_t y1[N], y2[N];
+    CHECK(d->rx_dual && d->read2 && d->rx_gain2 && d->set_rx_gain2 && !d->rx_streams, "a mode switch, not a start mode");
+    d->rx_pause(d);
+    CHECK(!d->rx_dual(d, true) && !d->rx_resume(d) && iio_device_get_sample_size(&F.rxd) == 8, "plain: %s", d->error);
+    long bad = 0, at = 0;
+    for (int k = 0; k < 3 && !bad;) {
+        const int n = d->read2(d, y1, y2, 5000, 100000);
+        if (n <= 0)
+            break;
+        for (int i = 0; i < n; i++, at++)
+            bad += lrintf(y1[i].re * 2048) != fake_sample(0, at) || lrintf(y1[i].im * 2048) != fake_sample(1, at) ||
+                   lrintf(y2[i].re * 2048) != fake_sample(2, at) || lrintf(y2[i].im * 2048) != fake_sample(3, at);
+        k++;
+    }
+    CHECK(at == 15000 && !bad, "both ports in step: %ld of %ld wrong", bad, at);
+    wrote[0] = 0;
+    CHECK(!d->set_rx_gain2(d, 30) && d->rx_gain2(d) == 30 && !strcmp(wrote, "voltage1.mode=manual;voltage1.gain=30.0;"),
+          "port 2's gain its own: %s", wrote);
+    CHECK(!d->set_rx_gain2(d, NAN) && !strcmp(F.phy.ch[1].mode, "slow_attack") && F.phy.ch[0].gain == 71,
+          "and its AGC; port 1's untouched");
+    d->rx_pause(d);
+    CHECK(!d->rx_dual(d, false) && !d->rx_resume(d) && buffers == 1, "the words again: %s", d->error);
     d->close(d);
+
+    /* no block: both ports from the start (rx_ports 2) */
+    {
+        const rdofradio_dev_setup_t su = {.rate = 768000, .rx_hz = 438e6, .tx_hz = 438e6, .gain = NAN, .stream = "",
+                                          .rx_only = true, .rx_ports = 2};
+        fake_reset();
+        d = rdofradio_iio_open("local:", &su, err, sizeof err);
+        CHECK(d && d->rx_streams == 2 && d->read2 && !d->start(d), "two ports streaming: %s", err);
+        const int n = d ? d->read2(d, y1, y2, 100, 100000) : 0;
+        CHECK(n == 100 && lrintf(y2[99].re * 2048) == fake_sample(2, 99), "port 2's samples: %d", n);
+        if (d)
+            d->close(d);
+    }
 
     /* the chip in its one-receiver mode (no voltage1 in), the same design: one port */
     two_ports = false;

@@ -279,6 +279,8 @@ typedef struct {
     double ms_until;          /* an armed responder's (mssim) tune, held until then or its disarm; 0 none (port 1) */
     double since;
     double center0;
+    int ports0;               /* and the ports it heard on (a switch of them moved both ports' windows too) */
+    bool revert_wait;         /* port 1: its tune ended, and its going back to one port waits for port 2's users */
 } tune_t;
 
 struct rdof_bl {
@@ -937,6 +939,16 @@ static int raw_ports(rdof_bl_t *bl)
 
 static void get_window(rdof_bl_t *bl, rdof_bl_window_t *w);
 
+/* A wideband history to cut from now: the platform's iq_read, while the window has one */
+static bool has_wide(rdof_bl_t *bl)
+{
+    if (!bl->p.iq_read)
+        return false;
+    rdof_bl_window_t w;
+    get_window(bl, &w);
+    return !w.no_wide;
+}
+
 /* A request's "rx_port" (bench-api.md 14.2), into c->port: 1, the receiver's own port, when it isn't given; 2, the
  * front end's second: a raw capture's on a front end that has one, with a "gain" to fix it at; any receive op's while
  * the receiver hears on both. 0: refused, and said. */
@@ -954,13 +966,14 @@ static int req_rx_port(rdof_bl_t *bl, conn_t *c, int root, bool raw)
         return 1;
     rdof_bl_window_t w;
     get_window(bl, &w);
-    if (raw_ports(bl) < 2 && live_ports(&w) < 2) {
+    if (raw_ports(bl) < 2 && live_ports(&w) < 2 && w.ports_max < 2) {
         fail(bl, c, "unsupported", "rx_port 2: this bench's front end has one receive port");
         return 0;
     }
     if (!raw && live_ports(&w) < 2) {
         fail(bl, c, "unsupported", "rx_port 2: the receiver hears on its own port alone now (%s mode); a raw capture "
-             "(\"raw\": true) can take port 2", w.mode ? w.mode : "single");
+             "(\"raw\": true) can take port 2%s", w.mode ? w.mode : "single",
+             w.ports_max >= 2 ? ", and a tune with \"ports\": [1, 2] hears on both" : "");
         return 0;
     }
     if (raw && !isfinite(jnum(bl, root, "gain", NAN))) {
@@ -1210,7 +1223,7 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
     size_t k = (size_t)snprintf(line, line_cap,
                                 "{\"window\":%s,\"tune\":%s,\"sdr\":\"%s\",\"iq\":\"%s\",\"device\":%s,\"channels\":[",
                                 win, tune, w.running ? "shared" : "stopped",
-                                bl->p.iq_read ? "wideband" : bl->p.ch_open ? "channels" : "none", dev);
+                                !w.no_wide && bl->p.iq_read ? "wideband" : bl->p.ch_open ? "channels" : "none", dev);
     for (int i = 0; i < bl->nf && k < line_cap; i++) {
         const rdof_bl_freq_t *f = &bl->f[i];
         char caps[96], held[128] = "null", qid[40];
@@ -1731,8 +1744,9 @@ static void op_capture(rdof_bl_t *bl, conn_t *c, int root, double now)
 {
     if (!req_session(bl, c, root, false))
         return;
-    const bool chan = !bl->p.iq_read && bl->p.ch_open; /* no wideband history: its channel's own outputs */
-    if (!bl->p.iq_read && !chan && !(jbool(bl, root, "raw") && bl->p.raw_start)) {
+    const bool wide = has_wide(bl);
+    const bool chan = !wide && bl->p.ch_open; /* no wideband history: its channel's own outputs */
+    if (!wide && !chan && !(jbool(bl, root, "raw") && bl->p.raw_start)) {
         fail(bl, c, "unsupported", "this bench keeps no I/Q");
         return;
     }
@@ -1843,8 +1857,9 @@ static void op_trigger(rdof_bl_t *bl, conn_t *c, int root, double now, bool trac
 {
     if (!req_session(bl, c, root, false))
         return;
-    const bool chan = !bl->p.iq_read && bl->p.ch_open; /* no wideband history: its channel's own outputs */
-    if (!bl->p.iq_read && !chan) {
+    const bool wide = has_wide(bl);
+    const bool chan = !wide && bl->p.ch_open; /* no wideband history: its channel's own outputs */
+    if (!wide && !chan) {
         fail(bl, c, "unsupported", "this bench keeps no I/Q");
         return;
     }
@@ -2126,6 +2141,8 @@ static bool tune_ask(rdof_bl_t *bl, conn_t *c, const rdof_bl_tune_t *t, double n
     T->wait = (int)(c - bl->c);
     T->untune_after = false;
     T->center0 = w.center_hz;
+    T->ports0 = live_ports(&w);
+    T->revert_wait = false;
     return true;
 }
 
@@ -2140,6 +2157,20 @@ static void untune_now(rdof_bl_t *bl, int port, double now)
     T->retuning = 2;
     T->since = now;
     T->center0 = w.center_hz;
+    T->ports0 = live_ports(&w);
+    T->revert_wait = false;
+}
+
+/* Port 2 in use: its tune, or a request on it */
+static bool port2_busy(const rdof_bl_t *bl)
+{
+    const tune_t *T = &bl->tn[1];
+    if (T->retuning || T->tuned || T->sess >= 0 || T->conn >= 0)
+        return true;
+    for (int i = 0; i < RDOF_BL_CONNS; i++)
+        if (bl->c[i].state == C_ACTIVE && on_window(&bl->c[i]) && cport(&bl->c[i]) == 2)
+            return true;
+    return false;
 }
 
 /* The tune's owner went (its session, its request, a release): the settings again, once a tune being applied has. */
@@ -2148,10 +2179,16 @@ static void tune_end(rdof_bl_t *bl, int port, double now)
     tune_t *T = &bl->tn[port_of(port) - 1];
     T->sess = T->conn = -1;
     T->ms_until = 0;
-    if (T->retuning == 1)
+    if (T->retuning == 1) {
         T->untune_after = true;
-    else if (T->tuned && !T->retuning)
-        untune_now(bl, port, now);
+    } else if (T->tuned && !T->retuning) {
+        rdof_bl_window_t w;
+        get_window(bl, &w);
+        if (port_of(port) == 1 && w.ports_tuned && port2_busy(bl))
+            T->revert_wait = true; /* one port again once port 2's users are done (tick_tune) */
+        else
+            untune_now(bl, port, now);
+    }
 }
 
 /* Receive port `port`'s window changed (both ports' when the center they share moved): the streams cut from it end
@@ -2205,7 +2242,8 @@ static void tick_tune_1(rdof_bl_t *bl, int port, double now)
     if (st == 1 && now - T->since < RETUNE_MAX_S && !w.running) /* applied: done once the receiver runs again */
         return;
     const int was = T->retuning;
-    const bool moved = port == 1 && fabs(w.center_hz - T->center0) > 1.0; /* port 2's window went with it */
+    /* port 2's window went with it: the center moved, or the ports switched */
+    const bool moved = port == 1 && (fabs(w.center_hz - T->center0) > 1.0 || live_ports(&w) != T->ports0);
     T->retuning = 0;
     refresh_freqs(bl);
     if (was == 2) {
@@ -2248,6 +2286,9 @@ static void tick_tune_1(rdof_bl_t *bl, int port, double now)
 
 static void tick_tune(rdof_bl_t *bl, double now)
 {
+    tune_t *T1 = &bl->tn[0];
+    if (T1->revert_wait && T1->sess < 0 && T1->conn < 0 && !T1->retuning && !port2_busy(bl))
+        untune_now(bl, 1, now);
     if (!bl->tn[0].retuning && !bl->tn[1].retuning)
         return;
     for (int p = 1; p <= 2; p++)
@@ -2279,6 +2320,8 @@ static bool tune_num(rdof_bl_t *bl, int root, const char *key, double *v, double
 /* {"op":"tune","session":S,"center":MHz|"auto","gain":dB|"auto","taps":[MHz,...],"rx_port":P}: the receive port's
  * window is the session's until it ends or releases it ("tune": true), as PUT /sdr under an exclusive lease. Port 2
  * shares port 1's center: its tune sets its taps and gain. */
+static bool tune_ports(rdof_bl_t *bl, conn_t *c, int root, rdof_bl_tune_t *t);
+
 static void op_tune(rdof_bl_t *bl, conn_t *c, int root, double now)
 {
     if (!req_session(bl, c, root, true))
@@ -2321,6 +2364,8 @@ static void op_tune(rdof_bl_t *bl, conn_t *c, int root, double now)
         fail(bl, c, "unsupported", "a tune sets the center, the gain and the taps; the rate and ppm are the bench's");
         return;
     }
+    if (jhas(bl, root, "ports") && !tune_ports(bl, c, root, &t))
+        return;
     const int arr = jget(bl, root, "taps");
     const rdof_jnode_t *a = rdof_jnode(&bl->doc, arr);
     if (a && a->type != RDOF_JNULL) {
@@ -2343,6 +2388,56 @@ static void op_tune(rdof_bl_t *bl, conn_t *c, int root, double now)
     bl->tn[port - 1].conn = -1;
     c->op = OP_TUNE;
     c->state = C_ACTIVE;
+}
+
+/* A tune's "ports" ([1] or [1, 2], or the count), into t->ports: on rx_port 1, where the front end can switch; a
+ * switch only with nothing else on the receiver. false when it failed c. */
+static bool tune_ports(rdof_bl_t *bl, conn_t *c, int root, rdof_bl_tune_t *t)
+{
+    const int arr = jget(bl, root, "ports");
+    const rdof_jnode_t *a = rdof_jnode(&bl->doc, arr);
+    int n = 0;
+    if (a && a->type == RDOF_JNUM && (a->num == 1 || a->num == 2)) {
+        n = (int)a->num;
+    } else if (a && a->type == RDOF_JARR && (a->count == 1 || a->count == 2)) {
+        n = a->count;
+        for (int i = 0; i < a->count; i++) {
+            const rdof_jnode_t *f = rdof_jnode(&bl->doc, rdof_jat(&bl->doc, arr, i));
+            if (!f || f->type != RDOF_JNUM || f->num != i + 1)
+                n = 0;
+        }
+    }
+    if (!n) {
+        fail(bl, c, "bad_request", "ports is [1] or [1, 2]");
+        return false;
+    }
+    if (cport(c) != 1) {
+        fail(bl, c, "bad_request", "ports is rx_port 1's: the receiver's ports, which share its center");
+        return false;
+    }
+    rdof_bl_window_t w;
+    get_window(bl, &w);
+    const int now_n = live_ports(&w), most = w.ports_max > now_n ? w.ports_max : now_n;
+    if (n > most) {
+        fail(bl, c, "unsupported", "this bench's receiver hears on one port");
+        return false;
+    }
+    if (n != now_n) { /* the switch stops the receiver's stream: no one else on it */
+        for (int i = 0; i < RDOF_BL_CONNS; i++) {
+            const conn_t *o = &bl->c[i];
+            if (o != c && o->state == C_ACTIVE && on_window(o) && (c->sess < 0 || o->sess != c->sess)) {
+                fail(bl, c, "busy", "switching the receiver to %d port%s needs it to itself, and another request is "
+                     "using it", n, n > 1 ? "s" : "");
+                return false;
+            }
+        }
+        if (n < now_n && port2_busy(bl)) {
+            fail(bl, c, "busy", "rx_port 2 is in use");
+            return false;
+        }
+    }
+    t->ports = n;
+    return true;
 }
 
 /* A request's frequency is outside the window, or has no channel (a trigger, rx, capture, bursts): busy while its
@@ -3984,14 +4079,15 @@ static void op_rx(rdof_bl_t *bl, conn_t *c, int root, double now)
         return;
     /* a channel's own outputs: where there's no wideband history, or the platform makes one anywhere (ch_any: none
        cut from the history on the bench's core, a quarter of a W12's core 0 at 384 kS/s) */
-    bool chan = bl->p.ch_open && (!bl->p.iq_read || bl->p.ch_any);
-    if (!bl->p.iq_read && !chan) {
+    const bool wide = has_wide(bl);
+    bool chan = bl->p.ch_open && (!wide || bl->p.ch_any);
+    if (!wide && !chan) {
         fail(bl, c, "unsupported", "this bench keeps no I/Q");
         return;
     }
     if (!req_rx_port(bl, c, root, false))
         return;
-    if (cport(c) == 2 && !bl->p.iq_read) {
+    if (cport(c) == 2 && !wide) {
         fail(bl, c, "unsupported", "rx_port 2: this receiver keeps its channels' I/Q, port 1's alone");
         return;
     }
@@ -4022,7 +4118,7 @@ static void op_rx(rdof_bl_t *bl, conn_t *c, int root, double now)
     if (r && chan &&
         !chsrc_open(bl, &r->cs, mhz * 1e6, rdof_bl_seen_hz(&w, mhz * 1e6), w.fs, 2 * SRX_FLOOR_S + 2, bw)) {
         chsrc_close(bl, &r->cs);
-        if (!bl->p.iq_read) {
+        if (!wide) {
             free(r);
             no_channel(bl, c, mhz);
             return;
@@ -5239,8 +5335,9 @@ static void put_num(char *out, size_t cap, double v, int prec)
 /* raw: on a raw capture's samples (w its rate and tuning), from its first on, once they're in */
 static bool env_open(rdof_bl_t *bl, conn_t *c, int root, const rdof_bl_window_t *w, double now, bool raw)
 {
-    const bool chan = !raw && !bl->p.iq_read && bl->p.ch_open;
-    if (!raw && !bl->p.iq_read && !chan) {
+    const bool wide = has_wide(bl);
+    const bool chan = !raw && !wide && bl->p.ch_open;
+    if (!raw && !wide && !chan) {
         fail(bl, c, "unsupported", "envelope: this bench keeps no I/Q");
         return false;
     }

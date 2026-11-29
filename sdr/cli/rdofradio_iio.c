@@ -54,6 +54,9 @@ typedef struct {
     struct iio_buffer *rxb, *txb;
     size_t len;          /* samples a DMA buffer */
     size_t rx_len;       /* a receive buffer's: len, or words for the FPGA channelizer */
+    size_t words_len;    /* the FPGA channelizer's (rx_len while it runs), for rx_dual */
+    size_t len_plain;    /* a receive buffer of plain samples' */
+    bool dual;           /* both ports' channels on, plain samples: read2 (rx_streams 2, or rx_dual's) */
     const int16_t *rp;   /* the receive buffer's next sample, r_left of them */
     size_t r_left;
     int16_t *wp;         /* the transmit buffer's next free sample, w_left of them */
@@ -117,6 +120,26 @@ static double rx_gain(rdofradio_dev_t *d)
     return g;
 }
 
+/* port 2's gain (ad9361-phy voltage1): fixed, or its own AGC */
+static int set_rx_gain2(rdofradio_dev_t *d, double db)
+{
+    iio_t *s = (iio_t *)d;
+    int r = (int)iio_channel_attr_write(s->rx2_ch, "gain_control_mode", isnan(db) ? "slow_attack" : "manual");
+    if (r < 0 || (!isnan(db) && (r = iio_channel_attr_write_double(s->rx2_ch, "hardwaregain", db)) < 0)) {
+        fail(d, "port 2's gain", r);
+        return -1;
+    }
+    return 0;
+}
+
+static double rx_gain2(rdofradio_dev_t *d)
+{
+    double g = NAN;
+    if (iio_channel_attr_read_double(((iio_t *)d)->rx2_ch, "hardwaregain", &g) < 0)
+        return NAN;
+    return g;
+}
+
 static double bandwidth(rdofradio_dev_t *d)
 {
     long long bw = 0;
@@ -124,6 +147,8 @@ static double bandwidth(rdofradio_dev_t *d)
         return NAN;
     return (double)bw;
 }
+
+static int dual_check(rdofradio_dev_t *d);
 
 static int start(rdofradio_dev_t *d)
 {
@@ -139,6 +164,8 @@ static int start(rdofradio_dev_t *d)
         fail(d, "receive buffer", errno);
         return -1;
     }
+    if (s->dual && dual_check(d))
+        return -1;
     if (s->rx_only)
         return 0;
     iio_device_set_kernel_buffers_count(s->txd, TX_BUFFERS);
@@ -186,6 +213,57 @@ static int rd(rdofradio_dev_t *d, rdof_cf_t *x, int n, long timeout_us)
     return k;
 }
 
+/* Both ports at once: a DMA sample is voltage0..3, port 1's I and Q then port 2's (dual_check) */
+static int rd2(rdofradio_dev_t *d, rdof_cf_t *x1, rdof_cf_t *x2, int n, long timeout_us)
+{
+    iio_t *s = (iio_t *)d;
+    if (!s->rxb)
+        return RDOF_DEV_ERROR;
+    if (!s->r_left) {
+        const ssize_t r = iio_buffer_refill(s->rxb);
+        if (r < 0) {
+            if (r == -ETIMEDOUT || r == -EAGAIN)
+                return RDOF_DEV_TIMEOUT;
+            fail(d, "read", (int)r);
+            return RDOF_DEV_ERROR;
+        }
+        s->rp = iio_buffer_start(s->rxb);
+        s->r_left = (size_t)((const char *)iio_buffer_end(s->rxb) - (const char *)s->rp) / (4 * sizeof(int16_t));
+    }
+    const int k = (size_t)n < s->r_left ? n : (int)s->r_left;
+    const float scale = 1.0f / 2048.0f;
+    enum { STAGE = 4096 }; /* one wide copy, then the conversion (rd's) */
+    static int16_t stage[4 * STAGE];
+    for (int done = 0; done < k;) {
+        const int m = k - done < STAGE ? k - done : STAGE;
+        memcpy(stage, s->rp + 4 * done, (size_t)m * 4 * sizeof(int16_t));
+        for (int i = 0; i < m; i++) {
+            x1[done + i].re = (float)stage[4 * i] * scale;
+            x1[done + i].im = (float)stage[4 * i + 1] * scale;
+            x2[done + i].re = (float)stage[4 * i + 2] * scale;
+            x2[done + i].im = (float)stage[4 * i + 3] * scale;
+        }
+        done += m;
+    }
+    s->rp += 4 * k;
+    s->r_left -= (size_t)k;
+    return k;
+}
+
+/* The receive buffer laid out as rd2 reads it: 8-byte samples, voltage0..3 in order. 0, or -1 with why in d->error. */
+static int dual_check(rdofradio_dev_t *d)
+{
+    iio_t *s = (iio_t *)d;
+    struct iio_channel *const ch[4] = {s->rx_i, s->rx_q, s->rx2_i, s->rx2_q};
+    const char *const at0 = iio_buffer_start(s->rxb);
+    bool ok = iio_buffer_step(s->rxb) == 4 * (ptrdiff_t)sizeof(int16_t);
+    for (int i = 0; ok && i < 4; i++)
+        ok = (const char *)iio_buffer_first(s->rxb, ch[i]) - at0 == i * (ptrdiff_t)sizeof(int16_t);
+    if (!ok)
+        snprintf(d->error, sizeof d->error, "the receive DMA's samples aren't both ports' I and Q in a row");
+    return ok ? 0 : -1;
+}
+
 /* the FPGA channelizer's frames: a DMA buffer's words as they are */
 static int rd_words(rdofradio_dev_t *d, const uint64_t **w, long timeout_us)
 {
@@ -209,6 +287,22 @@ static void rx_pause(rdofradio_dev_t *d)
     if (s->rxb)
         iio_buffer_destroy(s->rxb);
     s->rxb = NULL;
+    s->r_left = 0;
+}
+
+/* The next rx_resume's samples: both ports' plain (on), or the FPGA channelizer's words again; the caller stopped
+ * or starts the block between rx_pause and rx_resume. The same scan elements either way (all four), so the same
+ * 8-byte samples. */
+static int rx_dual(rdofradio_dev_t *d, bool on)
+{
+    iio_t *s = (iio_t *)d;
+    if (!s->rx2_ch) {
+        snprintf(d->error, sizeof d->error, "this device has one receive port");
+        return -1;
+    }
+    s->dual = on;
+    s->rx_len = on ? s->len_plain : s->words_len;
+    return 0;
 }
 
 #define RAW_BLOCK (8L << 20) /* 4-byte samples a DMA block at most (32 MB): one block stops at 64 MB */
@@ -448,7 +542,8 @@ static int rx_resume(rdofradio_dev_t *d)
         fail(d, "receive buffer", errno);
         return -1;
     }
-    return 0;
+    s->r_left = 0;
+    return s->dual ? dual_check(d) : 0;
 }
 
 static double mono_s(void)
@@ -674,9 +769,19 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         d->read_words = rd_words;
         d->rx_pause = rx_pause, d->raw_fill = raw_fill, d->rx_resume = rx_resume, d->raw_tune = raw_tune,
         d->raw_untune = raw_untune, d->tx_restart = tx_restart;
-        if (s->rx2_ch)
-            d->rx_ports = 2, d->raw_port = raw_port;
+        if (s->rx2_ch) /* port 2: a raw capture's, or both ports streaming with the block off (rx_dual) */
+            d->rx_ports = 2, d->raw_port = raw_port, d->rx_dual = rx_dual, d->read2 = rd2, d->rx_gain2 = rx_gain2,
+            d->set_rx_gain2 = set_rx_gain2;
+    } else if (su->rx_ports >= 2 && s->rx2_ch) { /* both ports from the start */
+        iio_channel_enable(s->rx_i);
+        iio_channel_enable(s->rx_q);
+        iio_channel_enable(s->rx2_i);
+        iio_channel_enable(s->rx2_q);
+        s->dual = true;
+        d->rx_streams = 2, d->read2 = rd2, d->rx_gain2 = rx_gain2, d->set_rx_gain2 = set_rx_gain2;
     } else {
+        if (su->rx_ports >= 2)
+            fprintf(stderr, "iio: one receive port here (not the chip's two-receiver mode): port 1 alone\n");
         iio_channel_enable(s->rx_i);
         iio_channel_enable(s->rx_q);
     }
@@ -685,7 +790,7 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         iio_channel_enable(s->tx_i);
         iio_channel_enable(s->tx_q);
     }
-    s->len = s->rx_len = stream_len(su->stream, d->rate);
+    s->len = s->rx_len = s->len_plain = stream_len(su->stream, d->rate);
     d->tx_rate = d->rate;
     if (su->tx_interp > 1) {
         /* the transmit stream at rate / tx_interp, in buffers of about 5 ms: the queue (two), the one being filled,
@@ -699,7 +804,7 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
     if (su->words_rate > 0) {
         /* 10 ms of the channelizer's words a receive buffer */
         const size_t n = (size_t)(su->words_rate / 100);
-        s->rx_len = n < 512 ? 512 : (n + 63) / 64 * 64;
+        s->rx_len = s->words_len = n < 512 ? 512 : (n + 63) / 64 * 64;
     }
     if (!s->rx_only)
         d->tx_block = (int)s->len, d->tx_nbuf = TX_BUFFERS - 1, d->tx_room = tx_room; /* the one being filled */

@@ -17,6 +17,8 @@ pub mod bits;
 #[cfg(feature = "legacy")]
 pub mod config;
 #[cfg(feature = "legacy")]
+pub mod dualport;
+#[cfg(feature = "legacy")]
 mod ffi;
 #[cfg(feature = "legacy")]
 pub mod hblink;

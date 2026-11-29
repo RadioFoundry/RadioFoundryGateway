@@ -241,6 +241,18 @@ if(RDOF_COMMON_IS_RUST MATCHES "RDOF_RUST=1")
         target_link_options(rdof_keylead_tests PRIVATE -fsanitize=address,undefined)
     endif()
     add_test(NAME keylead COMMAND rdof_keylead_tests)
+
+    # Two receive ports on the FPGA channelizer's design (rust's dualport.rs, rdof/sdr/dualport.h; Rust only): the
+    # block's NCO steps as the float channelizer's, a tone through it at the block's scale, the two-port ring.
+    add_executable(rdof_dualport_tests test_dualport.c)
+    target_link_libraries(rdof_dualport_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_dualport_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_dualport_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_dualport_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_dualport_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME dualport COMMAND rdof_dualport_tests)
 endif()
 
 # The trunked site controller (rust's t3 feature, rdof/t3.h): its own tests (cargo test: the PDU codec and the

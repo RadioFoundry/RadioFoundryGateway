@@ -221,6 +221,7 @@ typedef struct {
     src_t src[2];      /* port 1's, port 2's */
     /* read_words */
     bool words, paused;
+    bool dual;         /* rx_dual: both ports' plain samples (read2) in place of the block's frames */
     rdof_cf_t *x;
     rdof_iq16_t *in, *out;
     uint64_t *w;
@@ -402,6 +403,8 @@ static int s_read2(rdofradio_dev_t *d, rdof_cf_t *x1, rdof_cf_t *x2, int n, long
 {
     (void)timeout_us;
     sim_t *s = (sim_t *)d;
+    if (s->words && (s->paused || !s->dual))
+        return RDOF_DEV_ERROR;
     pace(s, s->written + (uint64_t)n);
     source_on(s, &s->src[0], x1, n);
     source_on(s, &s->src[1], x2, n);
@@ -413,7 +416,7 @@ static int s_read_words(rdofradio_dev_t *d, const uint64_t **w, long timeout_us)
 {
     (void)timeout_us;
     sim_t *s = (sim_t *)d;
-    if (s->paused)
+    if (s->paused || s->dual)
         return RDOF_DEV_ERROR;
     /* late past SIM_LATE_S: the DMA had no buffer for those (the block ran on: its frames' numbers jump) */
     const uint64_t now_at = (uint64_t)(elapsed(s) * d->rate);
@@ -450,6 +453,13 @@ static int s_read_words(rdofradio_dev_t *d, const uint64_t **w, long timeout_us)
     pthread_mutex_unlock(&B.mu);
     *w = s->w;
     return (int)nw;
+}
+
+/* the next resume's stream: both ports' plain samples, or the block's frames */
+static int s_rx_dual(rdofradio_dev_t *d, bool on)
+{
+    ((sim_t *)d)->dual = on;
+    return 0;
 }
 
 /* a raw capture: the stream stops, the ADC's own samples, the stream again */
@@ -619,6 +629,12 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *su, char *err, 
         s->d.raw_fill = s_raw_fill;
         s->d.raw_tune = s_raw_tune;
         s->d.raw_untune = s_raw_untune;
+        if (src_path[1][0]) { /* --sim-iq2: both ports when the block stops for them (rx_dual) */
+            s->d.read2 = s_read2;
+            s->d.rx_dual = s_rx_dual;
+            s->d.rx_gain2 = s_gain2;
+            s->d.set_rx_gain2 = s_gain2_set;
+        }
     }
     return &s->d;
 }

@@ -141,6 +141,11 @@ typedef struct {
     bool taps_known;
     int taps_free, taps2_free;
     const char *mode;
+    /* ports_max: the ports a port-1 tune's "ports" can switch the front end to (0: ports, no switch). ports_tuned: it
+     * hears on both for a tune now, and that tune's end takes it back to one. no_wide: no wideband history now
+     * (iq_read answers nothing); the ops take a channel's own outputs (ch_open). */
+    int ports_max;
+    bool ports_tuned, no_wide;
 } rdof_bl_window_t;
 
 /* Where a carrier truly at f shows in the window's samples: Hz from the center as they count it. */
@@ -232,6 +237,9 @@ typedef struct {
      * that needs it moved is refused ("busy"). */
     int rx_port;
     bool keep_center;
+    /* Port 1's: the ports the receiver hears on after it (2: both, 1: its own alone; 0: as it is). The engine asks for
+     * a switch only with nothing else on the receiver. */
+    int ports;
 } rdof_bl_tune_t;
 
 /* A channel's output instant (rdof_bl_platform_t.ch_read): the wideband sample it stands for, its I/Q in the

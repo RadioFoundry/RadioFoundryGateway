@@ -337,6 +337,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME rx2_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(rx2_bench_e2e PROPERTIES TIMEOUT 120)
+    # receive port 2 with the FPGA channelizer (--fpga-chz): a tune's "ports" switches to both and back
+    add_test(NAME rx2_dual_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_dual_bench.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(rx2_dual_bench_e2e PROPERTIES TIMEOUT 120)
     # the Pluto's FPGA channelizer (--sim-sdr's block) with a USB radio transmitting: --split-tx, two split
     # repeaters from a --config, --mmdvm; e2e_288k.cu8 heard through the block
     add_test(NAME fpga_usb_tx_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fpga_usb_tx.py

@@ -43,6 +43,8 @@ typedef struct {
     /* --setting KEY=VALUE, the driver's own (an RTL-SDR's biastee=true; SoapySDR only) */
     const char *const *settings;
     int n_settings;
+    /* 2: both receive ports streaming from the start when the device has them (rx_streams 2; not with words_rate) */
+    int rx_ports;
 } rdofradio_dev_setup_t;
 
 typedef struct rdofradio_dev rdofradio_dev_t;
@@ -89,6 +91,10 @@ struct rdofradio_dev {
     int (*read2)(rdofradio_dev_t *d, rdof_cf_t *x1, rdof_cf_t *x2, int n, long timeout_us);
     double (*rx_gain2)(rdofradio_dev_t *d);
     int (*set_rx_gain2)(rdofradio_dev_t *d, double db);
+    /* With read_words and two ports: the next rx_resume's stream both ports' plain samples (on: read2 reads it, the
+     * FPGA block stopped by the caller between rx_pause and rx_resume), or the block's words again (off). 0, or -1
+     * with why in error. NULL: the words alone. */
+    int (*rx_dual)(rdofradio_dev_t *d, bool on);
     /* The transmit buffer anew, empty (after a rate change); 0 or -1 */
     int (*tx_restart)(rdofradio_dev_t *d);
     int (*rx_resume)(rdofradio_dev_t *d);
