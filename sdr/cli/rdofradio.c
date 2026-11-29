@@ -4846,27 +4846,35 @@ static void shutdown_tx(void)
 
 #ifdef RDOF_HOST_WEB
 /* The page's spectrum and waterfall: the receive stream, a row about every 200 ms, while the page looks. Not
- * during the calibration, when the receiver is on the TX LO. */
-static void web_spectrum(const rdof_cf_t *in, int n)
+ * during the calibration, when the receiver is on the TX LO. port: 1, or 2 (P2: the page's second SDR card). */
+static void web_spectrum_on(int port, const rdof_cf_t *in, int n)
 {
-    static rdof_spectrum_t sp;
-    static int made; /* 1 made, -1 no memory */
-    if (made < 0 || n <= 0 || R.cal || !rdof_hostweb_spectrum_wanted())
+    static rdof_spectrum_t sps[2];
+    static int made[2]; /* 1 made, -1 no memory */
+    rdof_spectrum_t *const sp = &sps[port - 1];
+    int *const m = &made[port - 1];
+    if (*m < 0 || n <= 0 || R.cal || !rdof_hostweb_spectrum_wanted_sdr(port - 1))
         return;
     /* the loop's read, 10 ms (a read can come back shorter) */
     const int chunk = (int)(R.rate / 100) < CHUNK ? (int)(R.rate / 100) : CHUNK;
-    if (!made) {
+    if (!*m) {
         const int per_row = (int)lrint(0.2 * R.rate / chunk);
-        made = rdof_spectrum_init(&sp, RDOF_HOSTWEB_SPECTRUM_BINS, per_row > 0 ? per_row : 1) ? -1 : 1;
-        if (made < 0) {
+        *m = rdof_spectrum_init(sp, RDOF_HOSTWEB_SPECTRUM_BINS, per_row > 0 ? per_row : 1) ? -1 : 1;
+        if (*m < 0) {
             say("web: no memory for the spectrum\n");
             return;
         }
     }
     uint8_t row[RDOF_HOSTWEB_SPECTRUM_BINS];
-    if (rdof_spectrum_feed(&sp, in, n, row))
-        rdof_hostweb_spectrum_row(row, RDOF_HOSTWEB_SPECTRUM_BINS, R.rx.center_hz, R.rate,
-                                  (int)lrint(1e3 * sp.per_row * chunk / R.rate));
+    if (rdof_spectrum_feed(sp, in, n, row))
+        rdof_hostweb_spectrum_row_sdr(port - 1, row, RDOF_HOSTWEB_SPECTRUM_BINS, R.rx.center_hz, R.rate,
+                                      (int)lrint(1e3 * sp->per_row * chunk / R.rate));
+}
+static void web_spectrum(const rdof_cf_t *in, int n)
+{
+    web_spectrum_on(1, in, n);
+    if (P2.on)
+        web_spectrum_on(2, P2.in, n);
 }
 
 /* --fpga-chz: no wideband I/Q, so the page's spectrum is the channels' own: each channel's 48 kS/s through an FFT of
@@ -4992,6 +5000,42 @@ static void web_sdr(rdof_hostweb_sdr_t *d)
         d->chan[d->nchan].rssi = r == INT32_MIN ? 0 : r;
         d->chan[d->nchan].afc_hz = (float)R.rx.chz.correction_hz[c];
         d->chan[d->nchan++].idle_pct = R.rx.chunks ? (float)(100.0 * (double)R.rx.gated[c] / (double)R.rx.chunks) : 0.0f;
+    }
+    if (P2.on) /* the page groups the receiver by port: this card is port 1's, web_sdr2's port 2's */
+        snprintf(d->name, sizeof d->name, "%.15s port 1", rcfg.sdr_name[0] ? rcfg.sdr_name : "sdr");
+}
+
+/* Receive port 2 (P2): a card of its own on the page, its taps its channels */
+static void web_sdr2(rdof_hostweb_sdr_t *d)
+{
+    static double gain = NAN, gain_at = -10;
+    const double now = now_s();
+    snprintf(d->name, sizeof d->name, "%.15s port 2", rcfg.sdr_name[0] ? rcfg.sdr_name : "sdr");
+    snprintf(d->device, sizeof d->device, "%s", dev->name);
+    d->open = true;
+    d->receiving = WS.last_samples > 0 && now - WS.last_samples < 1.0;
+    d->calibrating = R.cal != 0;
+    d->rate = R.rate;
+    d->center_hz = R.rx.center_hz; /* port 1's LO */
+    if (now - gain_at >= 2.0 && dev->rx_gain2)
+        gain = dev->rx_gain2(dev), gain_at = now;
+    d->gain_db = gain;
+    d->agc = !P2.gained && isnan(rx_gain_set);
+    d->samples_per_s = WS.sps;
+    d->overflows = (uint64_t)WS.overflows, d->read_errors = (uint64_t)WS.errors;
+    d->lost_ms = 1e3 * (double)WS.lost / R.rate;
+    d->load = -1;
+    for (int c = 0; P2.rx_on && c < P2.rx.C && d->nchan < 16; c++) {
+        const int r = P2.rx.rssi[c];
+        snprintf(d->chan[d->nchan].id, sizeof d->chan[0].id, "%s", P2_ID[c]);
+        snprintf(d->chan[d->nchan].name, sizeof d->chan[0].name, "bench tap");
+        d->chan[d->nchan].freq = (uint32_t)llround(P2.tap_hz[c]);
+        d->chan[d->nchan].in = true;
+        d->chan[d->nchan].bursts = (uint64_t)P2.rx.bursts[c];
+        d->chan[d->nchan].rssi = r == INT32_MIN ? 0 : r;
+        d->chan[d->nchan].afc_hz = (float)P2.rx.chz.correction_hz[c];
+        d->chan[d->nchan++].idle_pct =
+            P2.rx.chunks ? (float)(100.0 * (double)P2.rx.gated[c] / (double)P2.rx.chunks) : 0.0f;
     }
 }
 
@@ -5191,6 +5235,8 @@ static void web_publish(double rx, double tx, int cc)
     w.spectrum = dev != NULL; /* --fpga-chz: the channels' own (web_spectrum_chs) */
     if (dev)
         web_sdr(&w.sdrs[w.nsdr++]);
+    if (P2.on)
+        web_sdr2(&w.sdrs[w.nsdr++]);
     if (R.split)
         web_split_radio(&w.modems[w.nmodem++]);
     if (R.mmdvm)

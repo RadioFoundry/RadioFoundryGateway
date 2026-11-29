@@ -109,6 +109,7 @@ What runs:
 | `rdofradio_e2e_examples` | each file in `config/examples` as written, on simulated hardware, with its clock, bench and network (`host-tests/test_examples.py`) |
 | `rdofradio_e2e_mqttnet` | two gateways on `fakemodem`s joined by the MQTT network through a local broker (`host-tests/e2e_mqttnet.sh`) |
 | `mmdvm_bench_tests` | the whole bench line on `fakemodem` (`host-tests/test_mmdvm_bench.py`) |
+| `rx2_bench_e2e` | receive port 2 beside port 1, no RF (`host-tests/test_rx2_bench.py`): a recording on each port, two clients at once, each port's bursts and captures its own, a center move refused while port 2 runs, `rfgbench.py --rx-port` |
 | `fpga_usb_tx_e2e` | the Pluto's FPGA channelizer with a USB radio transmitting, no Pluto (`host-tests/test_fpga_usb_tx.py`): `--sim-sdr`'s simulated block hears `e2e_288k.cu8`; `--listen`, a `--split-tx` repeater, two split repeaters from a `--config` (each radio repeats its own input's call), `--mmdvm` with the bench's taps and a raw capture, all with `--fpga-chz --fpga-duc` |
 | `rdofradio_e2e_t3_composite_sim` | a composite TSCC on the simulated Pluto (`--sim-sdr --fpga-chz --fpga-duc`, `host-tests/e2e_t3_composite_sim.py`): the lend in the log, `trunk.composite.lends` in the MQTT status (a broker on this host when there is one), and in what it sent (`rdofsdr`) both slots on the grid, voice on both while lent, P_SYS_Parms with Payload Channel Type 1 for the lend and C_SYS_Parms around it |
 | `rdof_sdr_tests`, `rdof_sdr_tests_min`, `rdof_sdr_edge_tests` | the SDR receive path against golden vectors; the corners they don't reach ([SDR tests](#sdr-tests)) |
@@ -1104,6 +1105,9 @@ a private test network. Code: `bench_api.c`, `bench_radio.c`, `bench_tx.c`; the 
   raw capture on the board and sends only the results (spec §14.2). On a front end with two receive ports (a
   PlutoSDR in its two-receiver mode), `--rx-port 2 --gain G` on either takes the capture from the second port at that
   fixed gain; the receiver's own port is left as it was.
+- Receive ports: when the receiver hears on two ports, `--rx-port 2` on any receive command (`claim`, `tune`,
+  `dmr-bursts`, `capture`, `capture-trigger`, `track`, `rx`, `listen`, `run`) works on the second, beside a client on
+  the first (spec §14.11). Port 2 shares port 1's center; a port-1 tune that moves it is refused while port 2 is in use.
 
 **The line protocol** on TCP `CONFIG_RDOF_BENCH_LINE_PORT` (7373; spec §14, `bench_line.c`), for
 `tools/bench/rfgbench.py`:
@@ -1421,7 +1425,8 @@ is read by a thread.
   `--split-tx` and the SDR's transmitter flags are refused.
 - `--sim-sdr` in place of DEVICE: a receiver of noise, for tests with no RF (`host-tests/test_mmdvm_bench.py` runs the
   whole bench on `fakemodem`). `--sim-iq FILE:MHZ`: it hears a cu8 recording at `-r` instead, centered on MHZ,
-  looped. With `--fpga-chz` it's a simulated FPGA channelizer too (`rdofradio_sim.c`): the block's registers as the
+  looped. `--sim-iq2 FILE:MHZ`: a second receive port that hears another, both streaming on one LO (bench-api.md
+  §14.11). With `--fpga-chz` it's a simulated FPGA channelizer too (`rdofradio_sim.c`): the block's registers as the
   HLS block answers them, and the DMA's frames from the bit-exact model (`chzfx`), so the board's whole path (probe,
   start, the parser, the AFC's steps, a raw capture's restart) runs with no Pluto. A reader over 0.5 s late loses
   frames as the DMA does (STATUS's `DMA_OVF`). At the end, `--fpga-chz: N channel frames lost (M made up with

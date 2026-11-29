@@ -190,6 +190,16 @@ try:
     check(nbursts(got["b2"]) >= 50 and done(got["b2"]).get("complete"), "port 2 ran through it: %d"
           % nbursts(got["b2"]))
 
+    # rfgbench's --rx-port: port 2's bursts at port 2's carrier, port 1's none there
+    rfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "bench", "rfgbench.py")
+    for port, want in ((2, True), (1, False)):
+        r = subprocess.run([sys.executable, rfg, "--bench", f"127.0.0.1:{b.port}", "dmr-bursts", "--freq", str(F2),
+                            "--seconds", "1.5", "--rx-port", str(port)], capture_output=True, text=True, timeout=30)
+        m = re.search(r"(\d+) bursts on 438.52500 MHz", r.stderr)
+        n = int(m.group(1)) if m else -1
+        check((n >= 15 and r.returncode == 0) if want else n == 0, "rfgbench dmr-bursts --rx-port %d: %d bursts, "
+              "exit %d: %s" % (port, n, r.returncode, r.stderr[-300:]))
+
     # both untuned after their requests
     time.sleep(0.5)
     info = b.ask({"op": "info"})[0][0]
