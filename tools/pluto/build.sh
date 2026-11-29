@@ -16,8 +16,9 @@
 # that sets it up to start at boot and again when it exits (tools/pluto/bundle/README.md). VERSION is
 # $RDOF_VERSION, else git describe, else "dev". RDOF_PLUTO_WEB=OFF leaves the web page out (--web is then
 # accepted and ignored): it saves flash room for a bigger program, such as the trunked site's. RDOF_PLUTO_MEAS
-# (full, basic or off; basic by default) is the bench's measure op (docs/spec/bench-api.md 14.12): basic measures
-# power, fm and cal; full adds acp, spurs, harmonics, sweep and ramp, a build to run from RAM if it doesn't fit.
+# (off, basic or full; off by default) is the bench's measure op (docs/spec/bench-api.md 14.12): basic measures
+# power, fm and cal; full adds acp, spurs, harmonics, sweep and ramp. Neither fits the flash today (2026-11-29,
+# c0e52c04 xz: off 612,568 B, basic 624,920, full 632,008, against 614,400): build one to run from RAM.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$ROOT/build/pluto
@@ -56,7 +57,7 @@ VERSION=${RDOF_VERSION:-$(git -C "$ROOT" describe --always --tags --dirty 2>/dev
 # The Rust at opt-level "z" here (the profile's "s" elsewhere): 12 KB less xz (2026-11-21: 611 KB against 624 KB)
 # for the same CPU on the Pluto (rdofradio 752 against 737 ticks in 20 s, receiving)
 docker run --rm -v "$ROOT":/src:ro -v "$OUT":/out -e RDOF_PLUTO_LIBS=/out/libs -e RDOF_VERSION="$VERSION" -e RDOF_PLUTO_WEB="${RDOF_PLUTO_WEB:-ON}" \
-    -e RDOF_PLUTO_MEAS="${RDOF_PLUTO_MEAS:-basic}" \
+    -e RDOF_PLUTO_MEAS="${RDOF_PLUTO_MEAS:-off}" \
     -e CARGO_PROFILE_RELEASE_OPT_LEVEL=z -e CARGO_TARGET_THUMBV7NEON_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C relocation-model=static" \
     -e RUST_TARGET="$RUST_TARGET" -e RUSTUP_HOME=/out/rust/rustup -e CARGO_HOME=/out/rust/cargo debian:stretch bash -euo pipefail -c '
 echo "deb http://archive.debian.org/debian stretch main" > /etc/apt/sources.list
