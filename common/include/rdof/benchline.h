@@ -108,6 +108,7 @@ typedef struct {
     int ch;              /* the receiver channel, -1: none (a TX-only frequency) */
     char id[16];         /* the channel's name, "" none */
     unsigned caps;
+    int rx_port;         /* the receive port its channel hears on (0 or 1: the receiver's own; a TX frequency's is 0) */
 } rdof_bl_freq_t;
 
 typedef struct {
@@ -131,6 +132,15 @@ typedef struct {
     double tx_fs;        /* the transmit stream's rate (S/s; 0: not given): an iq job's rate divides it */
     double tx_reach_hz;  /* how far from its LO the transmitter sends (Hz; 0: not given): a span of carriers fits in twice it */
     double iq_scale_db;  /* the captures' cs8 full scale under the ADC's (the ring's scale, in dB; 0: the same) */
+    /* The receive ports the receiver hears on now, sharing the center and the rate (0 or 1: its own port alone). Port
+     * 2's gain and AGC are gain2_db and agc2; agc is port 1's. taps_free, taps2_free: channels a tune can still point
+     * on each port, where taps_known. mode: how the front end feeds them ("software", "fpga"; NULL: not said). */
+    int ports;
+    double gain2_db;
+    bool agc, agc2;
+    bool taps_known;
+    int taps_free, taps2_free;
+    const char *mode;
 } rdof_bl_window_t;
 
 /* Where a carrier truly at f shows in the window's samples: Hz from the center as they count it. */
@@ -217,6 +227,11 @@ typedef struct {
     double gain_db;                 /* RDOF_BL_TUNE_AUTO: the settings', NAN: as it is */
     double taps_hz[RDOF_BL_TAPS];   /* receiver channels at any frequency in the window */
     int ntaps;                      /* -1: as they are */
+    /* The receive port it's for (0 or 1: the receiver's own). Port 2 shares port 1's center: its tune sets its taps and
+     * its gain only (center_hz NAN). keep_center: the other port is in use, so the center stays where it is; a tune
+     * that needs it moved is refused ("busy"). */
+    int rx_port;
+    bool keep_center;
 } rdof_bl_tune_t;
 
 /* A channel's output instant (rdof_bl_platform_t.ch_read): the wideband sample it stands for, its I/Q in the
@@ -239,12 +254,13 @@ typedef struct {
     /* Where the bench may also transmit (optional): bands, each low, high in Hz; how many it wrote. A frequency in
      * one is a transmit frequency as a listed one with RDOF_BL_CAP_TX is. */
     int (*tx_bands)(void *ctx, double (*out)[2], int max);
-    /* The wideband history, cs8: samples [sc, sc + n) into out (2n bytes). Returns how many it copied from sc on (0:
-     * none yet). *oldest: the oldest sample kept; *next: the next one the receiver will write. NULL: no captures. */
-    long (*iq_read)(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next);
+    /* The wideband history of receive port rx_port (1, or 2 up to the window's ports), cs8: samples [sc, sc + n) into
+     * out (2n bytes). Returns how many it copied from sc on (0: none yet). *oldest: the oldest sample kept; *next: the
+     * next one the receiver will write. The ports count their samples together. NULL: no captures. */
+    long (*iq_read)(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next);
     /* How many of the history's samples [sc, sc + n) are filler (optional): zeros the receiver put where the front
      * end lost samples, so its count kept real time (rdof_bl_fills_t). A capture counts them in gap_samples. */
-    long (*iq_filled)(void *ctx, uint64_t sc, long n);
+    long (*iq_filled)(void *ctx, int rx_port, uint64_t sc, long n);
     /* A capture is open: keep the history warm (optional). */
     void (*iq_warm)(void *ctx);
     /* A channel's own outputs (optional): a channelizer's (an FPGA's, or the receiver's own), one output instant
@@ -361,10 +377,11 @@ typedef struct {
      * receiver: tune asks for t for session `who` and returns NULL, or an error code ("busy", "refused",
      * "unavailable", "bad_request") with why. tune_state: 1 the receiver runs at what was last asked (a tune or an
      * untune), 0 not yet, -1 the last tune was refused (why; the one before it stays). untune: back to the
-     * settings. */
+     * settings. Each receive port has its own (t->rx_port; rx_port 0 or 1: the receiver's own): a port 2 tune
+     * changes nothing on port 1. */
     const char *(*tune)(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap);
-    int (*tune_state)(void *ctx, char *why, size_t cap);
-    void (*untune)(void *ctx);
+    int (*tune_state)(void *ctx, int rx_port, char *why, size_t cap);
+    void (*untune)(void *ctx, int rx_port);
     /* The timed confirmed-data responder (the mssim op, rdof/mssim.h; NULL: none). action "arm": take the
      * transmitter on freq_hz at cc and power for up to seconds and answer as req (the request line, its profile)
      * says; "disarm": stop and give the transmitter back; "status": armed or not and the log after `since`. true with

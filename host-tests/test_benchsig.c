@@ -48,7 +48,7 @@ static int f_freqs(void *ctx, rdof_bl_freq_t *out, int max)
     out[1] = (rdof_bl_freq_t){.freq_hz = 438.15e6, .ch = 1, .caps = RDOF_BL_CAP_RX | RDOF_BL_CAP_IQ};
     return 2;
 }
-static long f_iq_read(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
+static long f_iq_read(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
     return rdof_bl_ring_read(&ring, sc, out, n, oldest, next);
 }

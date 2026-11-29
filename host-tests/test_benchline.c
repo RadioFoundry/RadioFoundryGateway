@@ -110,11 +110,15 @@ static int f_tx_bands(void *ctx, double (*out)[2], int max)
     out[0][0] = 144e6, out[0][1] = 148e6;
     return 1;
 }
-static long f_iq_read(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
+static rdof_bl_ring_t ring2; /* port 2's history (test_dual) */
+static long f_iq_read(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
-    return rdof_bl_ring_read(&ring, sc, out, n, oldest, next);
+    return rdof_bl_ring_read(rx_port == 2 ? &ring2 : &ring, sc, out, n, oldest, next);
 }
-static long f_iq_filled(void *ctx, uint64_t sc, long n) { return rdof_bl_ring_filled(&ring, sc, n); }
+static long f_iq_filled(void *ctx, int rx_port, uint64_t sc, long n)
+{
+    return rdof_bl_ring_filled(rx_port == 2 ? &ring2 : &ring, sc, n);
+}
 static double f_utc(void *ctx) { return 1.8e9; }
 static const char *f_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap)
 {
@@ -130,7 +134,7 @@ static const char *f_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, c
     snprintf(ft.who, sizeof ft.who, "%s", who);
     return NULL;
 }
-static int f_tune_state(void *ctx, char *why, size_t cap)
+static int f_tune_state(void *ctx, int rx_port, char *why, size_t cap)
 {
     if (ft.polls > 0) {
         ft.polls--;
@@ -157,7 +161,7 @@ static int f_tune_state(void *ctx, char *why, size_t cap)
     ft.kind = 0;
     return 1;
 }
-static void f_untune(void *ctx) { ft.kind = 2, ft.polls = 1, ft.untunes++; }
+static void f_untune(void *ctx, int rx_port) { ft.kind = 2, ft.polls = 1, ft.untunes++; }
 static double f_sc_utc(void *ctx, uint64_t sc) { return 1.8e9 + (double)sc / 768000; }
 static const char *f_can_tx(void *ctx) { return can_tx ? NULL : "no bench.tx"; }
 
@@ -515,7 +519,7 @@ static void test_ops(void)
               strstr(out, "\"tx\":null,\"tx_bands\":[[144.000000,148.000000]]"),
           "info: %s", out);
     CHECK(strstr(out, "{\"freq\":438.112500,\"ch\":1,\"id\":\"CH2\",\"in_window\":true,\"listed\":true,"
-                      "\"caps\":[\"rx\",\"dmr\",\"iq\",\"mmdvm_tx\",\"sdr_tx\"],\"claimed_by\":null}") &&
+                      "\"caps\":[\"rx\",\"dmr\",\"iq\",\"mmdvm_tx\",\"sdr_tx\"],\"claimed_by\":null,\"rx_port\":1}") &&
               strstr(out, "{\"freq\":438.600000,\"ch\":null,\"id\":\"\",\"in_window\":false"),
           "info's channels: %s", out);
     CHECK(strstr(out, "\"name\":\"bench \\\"one\\\"\"") && strstr(out, "\"kind\":\"sdrmodem\"") &&
@@ -540,7 +544,7 @@ static void test_ops(void)
     c = ask(bl, req, now);
     rdof_bl_tick(bl, now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "{\"claimed\":[438.112500],\"window\":{\"enabled\":true") && rdof_bl_finished(bl, c),
+    CHECK(strstr(out, "{\"claimed\":[438.112500],\"rx_port\":1,\"window\":{\"enabled\":true") && rdof_bl_finished(bl, c),
           "claim: %s", out);
     rdof_bl_closed(bl, c, now);
     snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125], \"wait_max\": 5}", id2);
@@ -688,7 +692,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
+    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.6}", now);
     drain(bl, c, out, sizeof out);
@@ -1694,7 +1698,7 @@ static void test_raw_rx_port(void)
     rdof_bl_t *bl = rdof_bl_new(&p);
     int c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, info, sizeof info);
-    CHECK(strstr(info, "\"capture_raw\":true,\"bursts_raw\":true,") && strstr(info, "\"rx_port\":false},\"rx_ports\":1,"),
+    CHECK(strstr(info, "\"capture_raw\":true,\"bursts_raw\":true,") && strstr(info, "\"rx_port\":false,\"rx_port_stream\":false},\"rx_ports\":1,"),
           "one port: %.300s",
           strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
     rdof_bl_closed(bl, c, now);
@@ -1714,7 +1718,7 @@ static void test_raw_rx_port(void)
     bl = rdof_bl_new(&p);
     c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, info, sizeof info);
-    CHECK(strstr(info, "\"bursts_raw\":true,") && strstr(info, "\"rx_port\":true},\"rx_ports\":2,"), "two ports: %.300s",
+    CHECK(strstr(info, "\"bursts_raw\":true,") && strstr(info, "\"rx_port\":true,\"rx_port_stream\":false},\"rx_ports\":2,"), "two ports: %.300s",
           strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
     rdof_bl_closed(bl, c, now);
     raw_f.starts = 0;
@@ -3921,6 +3925,249 @@ static const char *f_cannot_all(void *ctx, const char *what)
 
 /* A bench with a modem in place of the SDR's transmitter: the station and what it can't do, in info and each job's
  * refusal */
+/* ── two receive ports (test_dual): port 1 the fake's 4 channels, port 2 a tune's taps alone ── */
+
+static struct {
+    double center, gain2, taps2[RDOF_BL_TAPS];
+    int ntaps2, ntaps1;
+    rdof_bl_tune_t asked[3]; /* the last asked on each port */
+    int kind[3], polls[3];   /* 1 a tune, 2 an untune, on each port */
+    int tunes[3], untunes[3];
+} fd;
+static void d_window(void *ctx, rdof_bl_window_t *w)
+{
+    f_window(ctx, w);
+    w->center_hz = fd.center, w->lo_hz = fd.center - 0.3e6, w->hi_hz = fd.center + 0.3e6;
+    w->ports = 2, w->gain2_db = fd.gain2, w->agc2 = false, w->mode = "software";
+    w->taps_known = true, w->taps_free = 4 - fd.ntaps1, w->taps2_free = RDOF_BL_TAPS - fd.ntaps2;
+}
+static int d_freqs(void *ctx, rdof_bl_freq_t *out, int max)
+{
+    int n = f_freqs(ctx, out, max);
+    for (int i = 0; i < fd.ntaps2 && n < max; i++, n++) {
+        out[n] = (rdof_bl_freq_t){.freq_hz = fd.taps2[i], .ch = 100 + i, .rx_port = 2,
+                                  .caps = RDOF_BL_CAP_RX | RDOF_BL_CAP_DMR | RDOF_BL_CAP_IQ};
+        snprintf(out[n].id, sizeof out[n].id, "P2T%d", i + 1);
+    }
+    return n;
+}
+static const char *d_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap)
+{
+    const int p = t->rx_port == 2 ? 2 : 1;
+    fd.asked[p] = *t;
+    if (p == 1 && t->keep_center && isfinite(t->center_hz) && fabs(t->center_hz - fd.center) > 1) {
+        snprintf(why, cap, "port 2 is in use: the center stays at %.4f MHz", fd.center / 1e6);
+        return "busy";
+    }
+    fd.kind[p] = 1, fd.polls[p] = 1, fd.tunes[p]++;
+    return NULL;
+}
+static int d_tune_state(void *ctx, int rx_port, char *why, size_t cap)
+{
+    const int p = rx_port == 2 ? 2 : 1;
+    if (fd.polls[p] > 0) {
+        fd.polls[p]--;
+        return 0;
+    }
+    const rdof_bl_tune_t *t = &fd.asked[p];
+    if (fd.kind[p] == 1 && p == 2) {
+        fd.ntaps2 = t->ntaps < 0 ? fd.ntaps2 : t->ntaps;
+        memcpy(fd.taps2, t->taps_hz, sizeof fd.taps2);
+        if (isfinite(t->gain_db))
+            fd.gain2 = t->gain_db;
+    } else if (fd.kind[p] == 1) {
+        if (t->center_hz > 0)
+            fd.center = t->center_hz;
+        fd.ntaps1 = t->ntaps < 0 ? fd.ntaps1 : t->ntaps;
+    } else if (fd.kind[p] == 2 && p == 2) {
+        fd.ntaps2 = 0, fd.gain2 = 35;
+    } else if (fd.kind[p] == 2) {
+        fd.center = 438.225e6, fd.ntaps1 = 0;
+    }
+    fd.kind[p] = 0;
+    return 1;
+}
+static void d_untune(void *ctx, int rx_port)
+{
+    const int p = rx_port == 2 ? 2 : 1;
+    fd.kind[p] = 2, fd.polls[p] = 1, fd.untunes[p]++;
+}
+
+static void test_dual(void)
+{
+    /* one port: rx_port 2 is refused on a receive op */
+    rdof_bl_t *one = rdof_bl_new(&PLAT);
+    char out[65536], req[512], ida[16] = "", idb[16] = "";
+    double now = 100;
+    int c = ask(one, "{\"op\": \"bursts\", \"freq\": 438.1125, \"rx_port\": 2}", now);
+    drain(one, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "one receive port"), "one port: %s", out);
+    rdof_bl_closed(one, c, now);
+    rdof_bl_free(one);
+
+    memset(&fd, 0, sizeof fd);
+    fd.center = 438.225e6, fd.gain2 = 35;
+    rdof_bl_platform_t pd = PLAT;
+    pd.window = d_window, pd.freqs = d_freqs, pd.tune = d_tune, pd.tune_state = d_tune_state, pd.untune = d_untune;
+    rdof_bl_t *bl = rdof_bl_new(&pd);
+    rdof_bl_ring_init(&ring, 768000);
+    rdof_bl_ring_init(&ring2, 768000);
+    float iq[2000];
+    for (int i = 0; i < 2000; i++)
+        iq[i] = 0.25f * (float)((i % 7) - 3) / 3;
+    long clipped = 0;
+    for (int k = 0; k < 4; k++)
+        rdof_bl_ring_put(&ring, iq, 1000, &clipped), rdof_bl_ring_put(&ring2, iq, 1000, &clipped);
+
+    /* info: both ports, each its gain and spare channels */
+    c = ask(bl, "{\"op\": \"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"port_mode\":\"software\",\"ports\":[{\"rx_port\":1,\"gain\":20.0,\"agc\":false,\"tune\":null,"
+                      "\"taps_free\":4,\"requests\":0},{\"rx_port\":2,\"gain\":35.0,\"agc\":false,\"tune\":null,"
+                      "\"taps_free\":8,\"requests\":0}]") &&
+              strstr(out, "\"rx_port\":true,\"rx_port_stream\":true}"),
+          "info's ports: %s", out);
+    rdof_bl_closed(bl, c, now);
+    const int sa = ask(bl, "{\"op\": \"session\", \"label\": \"rx1\"}", now);
+    drain(bl, sa, out, sizeof out);
+    field(out, "session", ida, sizeof ida);
+    const int sb = ask(bl, "{\"op\": \"session\", \"label\": \"rx2\"}", now);
+    drain(bl, sb, out, sizeof out);
+    field(out, "session", idb, sizeof idb);
+
+    /* claims by (port, frequency): a on port 1 and b on port 2 at once, on the same frequency */
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125]}", ida);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"claimed\":[438.112500],\"rx_port\":1,"), "a's claim: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125], \"rx_port\": 2}", idb);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"claimed\":[438.112500],\"rx_port\":2,\"window\":{\"enabled\":true") &&
+              strstr(out, "\"gain\":35.0"),
+          "b's claim on port 2, at port 2's gain: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125], \"rx_port\": 2, "
+             "\"wait_max\": 0.05}", ida);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(!strstr(out, "\"claimed\""), "a's claim on port 2 waits for b's: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [439.5], \"rx_port\": 2}", idb);
+    c = ask(bl, req, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"refused\""), "port 2 outside its window: %s", out);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\": \"status\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"freq\":438.112500,\"rx_port\":1,") && strstr(out, "\"freq\":438.112500,\"rx_port\":2,"),
+          "status names each claim's port: %s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* port 2's tune: taps and gain, never the center */
+    snprintf(req, sizeof req, "{\"op\": \"tune\", \"session\": \"%s\", \"rx_port\": 2, \"center\": 438.0}", idb);
+    c = ask(bl, req, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"bad_request\"") && strstr(out, "shares port 1's center"), "port 2's center: %s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* a's bursts on port 1; b's on port 2 where it has no channel: a tap of its own there, port 1 untouched */
+    snprintf(req, sizeof req, "{\"op\": \"bursts\", \"session\": \"%s\", \"freq\": 438.1125, \"seconds\": 30}", ida);
+    const int ba = ask(bl, req, now);
+    drain(bl, ba, out, sizeof out);
+    CHECK(strstr(out, "{\"ready\":") && !strstr(out, "rx_port"), "a's bursts: %s", out);
+    snprintf(req, sizeof req,
+             "{\"op\": \"bursts\", \"session\": \"%s\", \"freq\": 438.3, \"seconds\": 30, \"rx_port\": 2}", idb);
+    const int bb = ask(bl, req, now);
+    drain(bl, bb, out, sizeof out);
+    CHECK(strstr(out, "tuning the receiver (rx_port 2) to 438.3000 MHz") && fd.tunes[2] == 1 &&
+              fd.asked[2].rx_port == 2 && isnan(fd.asked[2].center_hz) && fd.asked[2].ntaps == 1 &&
+              fabs(fd.asked[2].taps_hz[0] - 438.3e6) < 1 && fd.tunes[1] == 0,
+          "b's tap on port 2: %s", out);
+    tick_for(bl, bb, &now, 10, out, sizeof out);
+    CHECK(strstr(out, "{\"ready\":") && strstr(out, "\"rx_port\":2}"), "b's bursts start on its tap: %s", out);
+    drain(bl, ba, out, sizeof out);
+    CHECK(!rdof_bl_finished(bl, ba), "a's bursts on port 1 run on: %s", out);
+    for (int i = 0; i < 4; i++) {
+        rdof_bl_burst_t b = {.ch = i % 2 ? 100 : 1, .t = 1.8e9 + 0.06 * i, .pos48 = 2880 * i + 40, .lag48 = 40,
+                             .level_dbfs = -40, .dt = 1, .slot = 1, .family = 1, .cc = 2};
+        b.raw[0] = (uint8_t)i;
+        rdof_bl_burst(bl, &b);
+    }
+    rdof_bl_tick(bl, now);
+    char ob[65536];
+    drain(bl, ba, out, sizeof out);
+    drain(bl, bb, ob, sizeof ob);
+    CHECK(strstr(out, "\"t_rel_ms\":0.000") && strstr(out, "\"t_rel_ms\":120.000") && !strstr(out, "\"t_rel_ms\":60") &&
+              strstr(ob, "\"t_rel_ms\":0.000") && strstr(ob, "\"t_rel_ms\":120.000"),
+          "each its own port's bursts: a %s\nb %s", out, ob);
+
+    /* a capture on port 2: its history, at its gain */
+    snprintf(req, sizeof req,
+             "{\"op\": \"capture\", \"session\": \"%s\", \"freq\": 438.3, \"seconds\": 0.001, \"pre_s\": 0.001, "
+             "\"rx_port\": 2}", idb);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"ready\":") && strstr(out, "\"rx_port\":2}"), "port 2's capture: %.300s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* a listen job on port 2's tap; a repeater job on port 2 refused */
+    snprintf(req, sizeof req, "{\"op\":\"run\",\"session\":\"%s\",\"rx_port\":2,\"job\":{\"tool\":\"bench_tx\","
+             "\"cmd\":\"listen\",\"freq\":438.3,\"seconds\":5}}", idb);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"started\"") && strstr(out, "listening on 438.3000 MHz"), "a listen job on port 2: %.300s", out);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\":\"run\",\"rx_port\":2,\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.3,\"tx\":438.6,"
+                "\"cc\":1,\"seconds\":5}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "rx_port 2"), "a repeater on port 2: %.300s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* a moves port 1's center while b uses port 2: busy; a's taps alone keep it, and b's stream runs on */
+    snprintf(req, sizeof req, "{\"op\": \"tune\", \"session\": \"%s\", \"center\": 438.0}", ida);
+    c = ask(bl, req, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"busy\"") && strstr(out, "port 2 is in use") && fd.asked[1].keep_center,
+          "a's center: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"tune\", \"session\": \"%s\", \"taps\": [438.4]}", ida);
+    c = ask(bl, req, now);
+    tick_for(bl, c, &now, 10, out, sizeof out);
+    CHECK(strstr(out, "{\"tuned\":{\"session\":") && strstr(out, "\"rx_port\":1,") && !strstr(out, "P2T1"),
+          "a's taps: %s", out);
+    rdof_bl_closed(bl, c, now);
+    drain(bl, bb, ob, sizeof ob);
+    CHECK(!rdof_bl_finished(bl, bb), "b's bursts on port 2 run on through a's port 1 tune: %s", ob);
+    c = ask(bl, "{\"op\": \"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"freq\":438.300000,\"ch\":100,\"id\":\"P2T1\"") && strstr(out, "\"rx_port\":2}") &&
+              strstr(out, "{\"rx_port\":2,\"gain\":35.0,\"agc\":false,\"tune\":{\"session\":null") == NULL &&
+              strstr(out, "\"for\":\"request\""),
+          "info: port 2's tap, and its tune the request's: %s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* b's request ends: port 2's tune goes back; port 1's stays a's */
+    rdof_bl_closed(bl, bb, now);
+    for (int i = 0; i < 5; i++)
+        rdof_bl_tick(bl, now += 0.02);
+    CHECK(fd.untunes[2] == 1 && fd.ntaps2 == 0 && fd.untunes[1] == 0, "port 2 untuned: %d %d", fd.untunes[2],
+          fd.untunes[1]);
+    rdof_bl_closed(bl, ba, now);
+    rdof_bl_closed(bl, sa, now);
+    for (int i = 0; i < 5; i++)
+        rdof_bl_tick(bl, now += 0.02);
+    CHECK(fd.untunes[1] == 1, "a's session ends: port 1 untuned");
+    rdof_bl_closed(bl, sb, now);
+    rdof_bl_free(bl);
+}
+
 static void test_modem_station(void)
 {
     static char out[1 << 16];
@@ -4432,6 +4679,7 @@ int main(int argc, char **argv)
     test_outbound();
     test_outbound_voice();
     test_tune();
+    test_dual();
     test_ipgw_op();
     test_zero_floor();
     test_ring_scale();

@@ -2298,7 +2298,7 @@ static void bl_window(void *ctx, rdof_bl_window_t *w)
     w->tx_reach_hz = R.tx_rate > 0 ? tx_place_reach() : 0;
 }
 
-static long bl_iq_read(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
+static long bl_iq_read(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
     pthread_mutex_lock(&BL.mu);
     const uint64_t from = TU.hist_from; /* the history from before the LO moved isn't this window's */
@@ -2311,7 +2311,7 @@ static long bl_iq_read(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *ol
     return k;
 }
 
-static long bl_iq_filled(void *ctx, uint64_t sc, long n)
+static long bl_iq_filled(void *ctx, int rx_port, uint64_t sc, long n)
 {
     pthread_mutex_lock(&BL.mu);
     const long k = rdof_bl_ring_filled(&BL.ring, sc, n);
@@ -4051,8 +4051,8 @@ static void advertise_web(int port)
 #endif
 
 static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap);
-static int bl_tune_state(void *ctx, char *why, size_t cap);
-static void bl_untune(void *ctx);
+static int bl_tune_state(void *ctx, int rx_port, char *why, size_t cap);
+static void bl_untune(void *ctx, int rx_port);
 static int bl_raw_ports(void *ctx);
 static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, int rx_port, char *err,
                         size_t cap);
@@ -4492,7 +4492,7 @@ static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, 
     return NULL;
 }
 
-static int bl_tune_state(void *ctx, char *why, size_t cap)
+static int bl_tune_state(void *ctx, int rx_port, char *why, size_t cap)
 {
     (void)ctx;
     pthread_mutex_lock(&TU.mu);
@@ -4502,7 +4502,7 @@ static int bl_tune_state(void *ctx, char *why, size_t cap)
     return st;
 }
 
-static void bl_untune(void *ctx)
+static void bl_untune(void *ctx, int rx_port)
 {
     (void)ctx;
     pthread_mutex_lock(&TU.mu);
