@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
-//! A P25, NXDN or D-STAR repeater with no network, on an MMDVM modem in that mode (rdof/mrelay.h): each frame the
-//! modem hears goes back to it to send, as heard. The input's NAC or RAN, its status symbols and any bit errors pass
-//! through; nothing is decoded but the P25 NID's NAC and DUID and the D-STAR header. On one frequency, a D-STAR
-//! parrot: the call is held in the caller's store and played back after it ends. Rust only: no C twin.
+//! A P25, NXDN, D-STAR or YSF repeater with no network, on an MMDVM modem in that mode (rdof/mrelay.h): each frame
+//! the modem hears goes back to it to send, as heard. The modem's own firmware demodulates and modulates; the input's
+//! NAC or RAN, its status symbols and any bit errors pass through; nothing is decoded but the P25 NID's NAC and DUID
+//! and the D-STAR header. On one frequency, a parrot: the call is held in the caller's store and played back after it
+//! ends. Rust only: no C twin.
 //!
-//! The modem hands a P25 or NXDN frame up as {tag, frame (sync first) [, RSSI hi, lo]} and takes one to send as {tag,
-//! frame}, the tag skipped. A P25 transmission's first frame comes as a header (P25_HDR) at its own length; every frame
+//! The modem hands a P25, NXDN or YSF frame up as {tag, frame (sync first) [, RSSI hi, lo]} and takes one to send as
+//! {tag, frame}, the tag skipped. YSF has no end command: its terminator is a frame like the others. A P25 transmission's first frame comes as a header (P25_HDR) at its own length; every frame
 //! after it as an LDU (P25_LDU) of 216 bytes, a terminator too, which is cut here to its own length. D-STAR has no tag:
 //! a header's 41 bytes or a voice frame's 12 [, RSSI hi, lo], and an EOT with no payload.
 
@@ -23,12 +24,16 @@ const DSTAR_HEADER: u8 = 0x10;
 const DSTAR_DATA: u8 = 0x11;
 const DSTAR_LOST: u8 = 0x12;
 const DSTAR_EOT: u8 = 0x13;
+const YSF_DATA: u8 = 0x20;
+const YSF_LOST: u8 = 0x21;
 const MODE_DSTAR: c_int = 1;
+const MODE_YSF: c_int = 3;
 const MODE_P25: c_int = 4;
 const MODE_NXDN: c_int = 5;
 
 const P25_LDU_BYTES: usize = 216;
 const NXDN_BYTES: usize = 48;
+const YSF_BYTES: usize = 120;
 /// sync 6 bytes, then the NAC (12 bits) and DUID (4 bits)
 const P25_NID_END: usize = 8;
 pub const DSTAR_HEADER_BYTES: usize = 41;
@@ -36,8 +41,15 @@ pub const DSTAR_FRAME_BYTES: usize = 12;
 /// rdof/mrelay.h's RDOF_MRELAY_PARROT_DELAY_S and RDOF_MRELAY_LEAD_S
 pub const PARROT_DELAY_S: f64 = 1.0;
 pub const LEAD_S: f64 = 0.2;
-/// a D-STAR voice frame's air time
-const FRAME_S: f64 = 0.02;
+/// A frame's air time in the parrot's playback: D-STAR's voice frame, YSF's, NXDN's, a P25 LDU.
+fn frame_s(mode: c_int) -> f64 {
+    match mode {
+        MODE_DSTAR => 0.02,
+        MODE_YSF => 0.1,
+        MODE_NXDN => 0.08,
+        _ => 0.18,
+    }
+}
 
 pub const DUID_HDU: c_int = 0x0;
 pub const DUID_TDU: c_int = 0x3;
@@ -120,8 +132,8 @@ pub extern "C" fn rdof_mrelay_init(r: &mut RdofMrelay, mode: c_int) {
 }
 
 #[no_mangle]
-pub extern "C" fn rdof_mrelay_init_parrot(r: &mut RdofMrelay, store: *mut u8, cap: usize) {
-    rdof_mrelay_init(r, MODE_DSTAR);
+pub extern "C" fn rdof_mrelay_init_parrot(r: &mut RdofMrelay, mode: c_int, store: *mut u8, cap: usize) {
+    rdof_mrelay_init(r, mode);
     r.store = store;
     r.cap = if store.is_null() { 0 } else { cap };
 }
@@ -289,9 +301,15 @@ impl RdofMrelay {
             return self.dstar(cmd, p, out);
         }
         let mut h = none();
+        let parrot = self.parrot();
         let n = match (self.mode, cmd) {
-            (MODE_P25, P25_LOST) | (MODE_NXDN, NXDN_LOST) => {
+            (MODE_P25, P25_LOST) | (MODE_NXDN, NXDN_LOST) | (MODE_YSF, YSF_LOST) => {
+                if parrot && self.playing {
+                    return Some((cmd, 0, h));
+                }
+                let was = self.in_call;
                 self.lost(&mut h);
+                self.pending |= parrot && was && self.used > 0;
                 return Some((cmd, 0, h));
             }
             (MODE_P25, P25_HDR | P25_LDU) if p.len() > P25_NID_END => {
@@ -308,21 +326,34 @@ impl RdofMrelay {
                 h.rssi = rssi_at(p, 1 + NXDN_BYTES);
                 NXDN_BYTES
             }
+            (MODE_YSF, YSF_DATA) if p.len() > YSF_BYTES => {
+                h.rssi = rssi_at(p, 1 + YSF_BYTES);
+                YSF_BYTES
+            }
             _ => return None,
         };
         if 1 + n > out.len() {
             return None;
         }
+        self.frames += 1;
+        if parrot && self.playing {
+            // its own playback (a duplex modem hears it), or another station meanwhile: not held
+            return Some((cmd, 0, h));
+        }
         out[0] = 0; // the tag: the modem skips it
         out[1..=n].copy_from_slice(&p[1..=n]);
-        h.send = true;
-        self.frames += 1;
         self.begin(&mut h);
+        if parrot {
+            self.hold(cmd, &out[..=n]);
+        } else {
+            h.send = true;
+        }
         if h.duid == DUID_TDU || h.duid == DUID_TDULC {
             h.end = true;
             self.in_call = false;
+            self.pending |= parrot && self.used > 0;
         }
-        Some((cmd, 1 + n, h))
+        Some((cmd, if parrot { 0 } else { 1 + n }, h))
     }
 
     /// rdof_mrelay_next on slices: the parrot's next frame due at now, or None.
@@ -347,16 +378,21 @@ impl RdofMrelay {
         }
         let mut h = none();
         if self.play >= self.used {
-            // the call played back: the transmission ends
+            // the call played back: the transmission ends (D-STAR with its EOT; the others with their own last frame)
             self.playing = false;
             self.used = 0;
             self.play_t0 = 0.0;
             h.end = true;
-            h.send = true;
-            return Some((DSTAR_EOT, 0, h));
+            h.send = self.mode == MODE_DSTAR;
+            return Some((if h.send { DSTAR_EOT } else { 0 }, 0, h));
         }
-        // the header at the start, each voice frame FRAME_S after the one before, handed over LEAD_S ahead
-        let due = if self.play_k == 0 { self.play_t0 } else { self.play_t0 + (self.play_k - 1) as f64 * FRAME_S - LEAD_S };
+        // the first frame at the start, each one after a frame's air time after the one before, handed over LEAD_S
+        // ahead (a D-STAR header is short: its voice frames start at once)
+        let due = if self.play_k == 0 {
+            self.play_t0
+        } else {
+            self.play_t0 + (self.play_k - 1) as f64 * frame_s(self.mode) - LEAD_S
+        };
         if now < due {
             return None;
         }
@@ -544,7 +580,7 @@ mod tests {
     fn dstar_parrot_plays_the_call_back() {
         let mut store = [0u8; 400];
         let mut r = blank();
-        rdof_mrelay_init_parrot(&mut r, store.as_mut_ptr(), store.len());
+        rdof_mrelay_init_parrot(&mut r, MODE_DSTAR, store.as_mut_ptr(), store.len());
         let mut out = [0u8; 256];
         let hdr = dheader(b"N4NQV   ", b"CQCQCQ  ");
         let (_, n, h) = r.heard(DSTAR_HEADER, &hdr, &mut out).unwrap();
@@ -670,5 +706,74 @@ mod tests {
         assert!(r.heard(P25_LDU, &p25(1, 5, 216, None), &mut out).is_none());
         assert!(r.heard(NXDN_DATA, &f[..30], &mut out).is_none());
         assert!(relay(MODE_P25).heard(NXDN_DATA, &f, &mut out).is_none());
+    }
+
+    /// A YSF frame as the modem hands it up: tag, sync, then filler, then RSSI.
+    fn ysf(k: u8, rssi: Option<u16>) -> std::vec::Vec<u8> {
+        let mut v = std::vec![0x01u8, 0xD4, 0x71, 0xC9, 0x63, 0x4D];
+        while v.len() < 1 + YSF_BYTES {
+            v.push((v.len() as u8).wrapping_add(k));
+        }
+        if let Some(r) = rssi {
+            v.extend_from_slice(&r.to_be_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn ysf_relayed_as_heard() {
+        let mut r = relay(MODE_YSF);
+        let mut out = [0u8; 256];
+        let f = ysf(1, Some(0x99));
+        let (c, n, h) = r.heard(YSF_DATA, &f, &mut out).unwrap();
+        assert_eq!((c, n, h.rssi, h.start, h.send), (YSF_DATA, 121, 0x99, true, true));
+        assert_eq!(out[0], 0);
+        assert_eq!(&out[1..121], &f[1..121]);
+        let (_, _, h) = r.heard(YSF_DATA, &ysf(2, None), &mut out).unwrap();
+        assert!(!h.start && h.rssi == -1);
+        let (_, n, h) = r.heard(YSF_LOST, &[], &mut out).unwrap();
+        assert!(n == 0 && h.lost && h.end && !h.send);
+        assert!(r.heard(YSF_DATA, &f[..100], &mut out).is_none());
+        assert!(r.heard(NXDN_DATA, &f, &mut out).is_none());
+        assert_eq!((r.frames, r.calls, r.lost), (2, 1, 1));
+    }
+
+    #[test]
+    fn ysf_parrot_plays_the_call_back() {
+        let mut store = [0u8; 4096];
+        let mut r = blank();
+        rdof_mrelay_init_parrot(&mut r, MODE_YSF, store.as_mut_ptr(), store.len());
+        let mut out = [0u8; 256];
+        let frames: std::vec::Vec<_> = (0..10).map(|k| ysf(k, Some(3))).collect();
+        for f in &frames {
+            let (_, n, h) = r.heard(YSF_DATA, f, &mut out).unwrap();
+            assert!(n == 0 && !h.send);
+        }
+        assert!(r.next(5.0, &mut out).is_none(), "nothing before the call ends");
+        let (_, _, h) = r.heard(YSF_LOST, &[], &mut out).unwrap();
+        assert!(h.end && !h.send);
+        assert!(r.next(5.0, &mut out).is_none());
+        // at 6.0: the first frame, and the next LEAD_S ahead (due 5.8, 5.9, 6.0)
+        let mut k = 0;
+        while let Some((c, n, h)) = r.next(6.0, &mut out) {
+            assert_eq!((c, n, h.start, h.send), (YSF_DATA, 121, k == 0, true));
+            assert_eq!(out[0], 0);
+            assert_eq!(&out[1..121], &frames[k][1..121]);
+            k += 1;
+        }
+        assert_eq!(k, 4);
+        assert!(r.next(6.099, &mut out).is_none());
+        let mut t = 6.1;
+        let end = loop {
+            match r.next(t, &mut out) {
+                Some((_, _, h)) if h.end => break h,
+                Some(_) => k += 1,
+                None => t += 0.1,
+            }
+        };
+        assert_eq!(k, 10);
+        assert!(!end.send, "no end command: the call's own last frame ended it");
+        // its own playback heard meanwhile isn't held
+        assert_eq!((r.played, r.calls, r.dropped), (10, 1, 0));
     }
 }

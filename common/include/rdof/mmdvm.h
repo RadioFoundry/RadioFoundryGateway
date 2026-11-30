@@ -47,16 +47,22 @@ extern "C" {
 #define RDOF_MMDVM_P25_LOST 0x32
 #define RDOF_MMDVM_NXDN_DATA 0x40
 #define RDOF_MMDVM_NXDN_LOST 0x41
+/* YSF data as P25's and NXDN's: {tag, frame of 120 bytes (sync first) [, RSSI hi, lo]} heard, {tag, frame} to send.
+ * No end command: a call ends with its own terminator frame, or YSF_LOST. */
+#define RDOF_MMDVM_YSF_DATA 0x20
+#define RDOF_MMDVM_YSF_LOST 0x21
 #define RDOF_MMDVM_ACK 0x70
 #define RDOF_MMDVM_NAK 0x7F
 
 #define RDOF_MODE_IDLE 0
 #define RDOF_MODE_DSTAR 1
 #define RDOF_MODE_DMR 2
+#define RDOF_MODE_YSF 3
 #define RDOF_MODE_P25 4
 #define RDOF_MODE_NXDN 5
 #define RDOF_DSTAR_ENABLED 0x01
 #define RDOF_DMR_ENABLED 0x02
+#define RDOF_YSF_ENABLED 0x04
 #define RDOF_P25_ENABLED 0x08
 #define RDOF_NXDN_ENABLED 0x10
 #define RDOF_MMDVM_SIMPLEX 0x80
@@ -93,8 +99,8 @@ void rdof_modem_config_default(rdof_modem_config_t *c);
 int rdof_mmdvm_pct(double level);
 int rdof_modem_config_flags(const rdof_modem_config_t *c, bool duplex);
 /* SET_CONFIG payloads: 23 bytes (protocol 1), 37 bytes (protocol 2). Return the length. state is the mode the modem
- * starts in, and the one mode enabled: RDOF_MODE_P25 or RDOF_MODE_NXDN enable that mode at tx_level, anything else
- * DMR (with cc). */
+ * starts in, and the one mode enabled: RDOF_MODE_P25, _NXDN, _DSTAR or _YSF enable that mode at tx_level, anything
+ * else DMR (with cc). */
 size_t rdof_mmdvm_config_v1(const rdof_modem_config_t *c, int cc, int state, bool duplex, uint8_t out[23]);
 size_t rdof_mmdvm_config_v2(const rdof_modem_config_t *c, int cc, int state, bool duplex, uint8_t out[37]);
 /* SET_FREQ payload: flags, RX, TX (little endian), RF level, POCSAG = TX. 14 bytes. */

@@ -93,7 +93,7 @@ typedef struct {
     bool json;
     /* bench_repeater (cmd RDOF_BJ_REPEATER; freq_mhz is tx_mhz) */
     double rx_mhz, tx_mhz, hang, call_hang, beacon, beacon_len, beacon_phase;
-    int rpt_mode;               /* --mode: RDOF_MODE_DMR, RDOF_MODE_P25, RDOF_MODE_NXDN, RDOF_MODE_DSTAR (rdof/mmdvm.h) */
+    int rpt_mode;               /* --mode: RDOF_MODE_DMR, RDOF_MODE_P25, RDOF_MODE_NXDN, RDOF_MODE_DSTAR, RDOF_MODE_YSF (rdof/mmdvm.h) */
     unsigned slots;             /* bit 1: slot 1, bit 2: slot 2 (outbound: the slots it reports) */
     /* bench_tx outbound's voice calls */
     rdof_bj_ob_call_t ob_calls[RDOF_BJ_OB_CALLS];
@@ -193,8 +193,8 @@ typedef struct {
 
 typedef struct {
     rdof_bj_rpt_slot_t s[3];    /* 1 and 2 */
-    int mode;                   /* RDOF_MODE_P25, _NXDN or _DSTAR: frames counted below, not slots; else DMR */
-    long frames[16];            /* P25: by DUID; NXDN: [0]; D-STAR: headers, voice frames, EOTs, headers failing CRC */
+    int mode;                   /* RDOF_MODE_P25, _NXDN, _DSTAR or _YSF: frames counted below, not slots; else DMR */
+    long frames[16];            /* P25: by DUID; NXDN, YSF: [0]; D-STAR: headers, voice frames, EOTs, headers failing CRC */
     long lost;
 } rdof_bj_rpt_t;
 
@@ -207,6 +207,9 @@ void rdof_bj_rpt_frame(rdof_bj_rpt_t *r, double t, int duid, int nac, int rssi, 
  * rssi -1: none. */
 void rdof_bj_rpt_dstar(rdof_bj_rpt_t *r, double t, uint8_t cmd, const uint8_t *frame, size_t len, int rssi,
                        rdof_bj_emit_fn emit, void *ctx);
+/* A YSF frame heard on the input (tag, 120 bytes): an "rx" record with the frame as hex. rssi -1: none. */
+void rdof_bj_rpt_ysf(rdof_bj_rpt_t *r, double t, const uint8_t *frame, size_t len, int rssi, rdof_bj_emit_fn emit,
+                     void *ctx);
 /* Any other record: body is its fields after "t" (",\"key\":true"). */
 void rdof_bj_rpt_record(double t, const char *body, rdof_bj_emit_fn emit, void *ctx);
 void rdof_bj_rpt_summary(const rdof_bj_rpt_t *r, double t, rdof_bj_emit_fn emit, void *ctx);

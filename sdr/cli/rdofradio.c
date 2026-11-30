@@ -988,7 +988,7 @@ static struct {
     int rx_ch;             /* the input's receiver channel: it decodes the job's color code meanwhile (-1: none) */
     rdof_repeater_t r;
 #if RDOF_RUST
-    /* a P25, NXDN or D-STAR job (cfg.mode): the modem in that mode, each frame it hears sent back (mrelay); D-STAR on
+    /* a P25, NXDN, D-STAR or YSF job (cfg.mode): the modem in that mode, each frame it hears sent back (mrelay); on
        one frequency: a parrot, the call held in parrot_store and played back once it ends */
     struct {
         uint8_t cmd;
@@ -1000,7 +1000,7 @@ static struct {
 #endif
 } BR = {.mu = PTHREAD_MUTEX_INITIALIZER};
 #if RDOF_RUST
-static uint8_t parrot_store[64 * 1024]; /* about 90 s of D-STAR voice (14 bytes a 20 ms frame) */
+static uint8_t parrot_store[128 * 1024]; /* about 100 s of YSF (123 bytes a 100 ms frame), 3 min of D-STAR */
 #endif
 
 static double wall_s(void);
@@ -3921,10 +3921,11 @@ static void br_on_key(void *ctx, bool keyed)
 #if RDOF_RUST
 static const char *mode_name(int mode)
 {
-    return mode == RDOF_MODE_P25 ? "P25" : mode == RDOF_MODE_NXDN ? "NXDN" : mode == RDOF_MODE_DSTAR ? "D-STAR" : "DMR";
+    return mode == RDOF_MODE_P25 ? "P25" : mode == RDOF_MODE_NXDN ? "NXDN" : mode == RDOF_MODE_DSTAR ? "D-STAR"
+           : mode == RDOF_MODE_YSF ? "YSF" : "DMR";
 }
 
-/* A P25, NXDN or D-STAR job's frame to the modem: false (the job failed, why in BR.why) when it can't be written. */
+/* A P25, NXDN, D-STAR or YSF job's frame to the modem: false (the job failed, why in BR.why) when it can't be written. */
 static bool mr_send(uint8_t cmd, const uint8_t *p, size_t n)
 {
     if (rdof_modem_write_frame(&R.client, cmd, p, n))
@@ -3953,10 +3954,10 @@ static bool bench_rpt_poll(double now)
         bench_power_on(BR.cfg.power);
         const rdof_bl_rpt_cfg_t cfg = BR.cfg;
 #if RDOF_RUST
-        if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25, NXDN or D-STAR mode: no slots, no color code */
+        if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25, NXDN, D-STAR or YSF mode: no slots, no color code */
             BR.nfq = 0;
-            if (cfg.mode == RDOF_MODE_DSTAR && cfg.rx_hz == cfg.tx_hz)
-                rdof_mrelay_init_parrot(&BR.relay, parrot_store, sizeof parrot_store);
+            if (cfg.rx_hz == cfg.tx_hz) /* D-STAR, YSF (benchjob refuses the others on one frequency) */
+                rdof_mrelay_init_parrot(&BR.relay, cfg.mode, parrot_store, sizeof parrot_store);
             else
                 rdof_mrelay_init(&BR.relay, cfg.mode);
             pthread_mutex_unlock(&BR.mu);
@@ -4074,7 +4075,7 @@ static bool bench_rpt_poll(double now)
             } else {
                 rdof_bl_rpt_ev_t ev = {.kind = RDOF_BL_RPT_FRAME, .duid = h.duid, .nac = h.nac, .rssi = h.rssi,
                                        .cmd = fq[i].cmd};
-                if (BR.cfg.mode == RDOF_MODE_DSTAR) {
+                if (BR.cfg.mode == RDOF_MODE_DSTAR || BR.cfg.mode == RDOF_MODE_YSF) {
                     ev.frame_len = (uint8_t)(fq[i].len < sizeof ev.frame ? fq[i].len : sizeof ev.frame);
                     memcpy(ev.frame, fq[i].p, ev.frame_len);
                 }
@@ -4083,9 +4084,9 @@ static bool bench_rpt_poll(double now)
             if (h.end && !parrot)
                 br_on_key(&R, false);
         }
-        /* a D-STAR parrot's playback: the frames due now */
+        /* a parrot's playback: the frames due now */
         for (bool more = !failed; more;) {
-            uint8_t cmd, out[64];
+            uint8_t cmd, out[256];
             size_t n;
             rdof_mrelay_heard_t h;
             more = rdof_mrelay_next(&BR.relay, now, &cmd, out, sizeof out, &n, &h);
@@ -4093,7 +4094,7 @@ static bool bench_rpt_poll(double now)
                 break;
             if (h.start)
                 br_on_key(&R, true);
-            if (!mr_send(cmd, out, n))
+            if (h.send && !mr_send(cmd, out, n))
                 break;
             if (h.end)
                 br_on_key(&R, false);
@@ -4366,9 +4367,9 @@ static void bench_start(void)
         p.station = bl_station, p.cannot = bl_cannot;
         p.rpt_own_rx = true; /* the repeater job hears on the modem's own receiver */
 #if RDOF_RUST
-        /* and runs the modem's own P25, NXDN and D-STAR modes (mrelay); a simplex modem refuses any repeater
+        /* and runs the modem's own P25, NXDN, D-STAR and YSF modes (mrelay); a simplex modem runs only a parrot
            (bl_cannot) */
-        p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR);
+        p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
 #endif
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */

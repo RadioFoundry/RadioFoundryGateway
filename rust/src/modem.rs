@@ -46,6 +46,8 @@ const DSTAR_HEADER: u8 = 0x10;
 const DSTAR_DATA: u8 = 0x11;
 const DSTAR_LOST: u8 = 0x12;
 const DSTAR_EOT: u8 = 0x13;
+const YSF_DATA: u8 = 0x20;
+const YSF_LOST: u8 = 0x21;
 
 const RADIO_HOTSPOT: c_int = 1;
 const RADIO_MMDVM: c_int = 3;
@@ -209,6 +211,7 @@ unsafe extern "C" fn on_frame(ctx: *mut c_void, cmd: u8, p: *const u8, len: usiz
     if matches!(
         cmd,
         P25_HDR | P25_LDU | P25_LOST | NXDN_DATA | NXDN_LOST | DSTAR_HEADER | DSTAR_DATA | DSTAR_LOST | DSTAR_EOT
+            | YSF_DATA | YSF_LOST
     ) {
         (*m).last_rx = now_s(m);
         if let Some(on_frame) = (*m).on_frame {

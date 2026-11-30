@@ -22,9 +22,11 @@ const DMR_START: u8 = 0x1D;
 const DMR_ABORT: u8 = 0x1E;
 const DSTAR_ENABLED: u8 = 0x01;
 const DMR_ENABLED: u8 = 0x02;
+const YSF_ENABLED: u8 = 0x04;
 const P25_ENABLED: u8 = 0x08;
 const NXDN_ENABLED: u8 = 0x10;
 const MODE_DSTAR: c_int = 1;
+const MODE_YSF: c_int = 3;
 const MODE_P25: c_int = 4;
 const MODE_NXDN: c_int = 5;
 const DSTAR_HEADER: u8 = 0x10;
@@ -33,6 +35,7 @@ const DSTAR_EOT: u8 = 0x13;
 const P25_HDR: u8 = 0x30;
 const P25_LDU: u8 = 0x31;
 const NXDN_DATA: u8 = 0x40;
+const YSF_DATA: u8 = 0x20;
 const SIMPLEX: c_int = 0x80;
 const SYNC_AUDIO: u8 = 0x20;
 pub const RDOF_SYNC_DATA: u8 = 0x40;
@@ -79,7 +82,7 @@ pub extern "C" fn rdof_mmdvm_unanswered(c: u8) -> bool {
     matches!(
         c,
         DMR_DATA1 | DMR_DATA2 | DMR_SHORTLC | DMR_START | DMR_ABORT | P25_HDR | P25_LDU | NXDN_DATA | DSTAR_HEADER
-            | DSTAR_DATA | DSTAR_EOT
+            | DSTAR_DATA | DSTAR_EOT | YSF_DATA
     )
 }
 
@@ -149,6 +152,7 @@ fn enabled(state: c_int) -> u8 {
         MODE_P25 => P25_ENABLED,
         MODE_NXDN => NXDN_ENABLED,
         MODE_DSTAR => DSTAR_ENABLED,
+        MODE_YSF => YSF_ENABLED,
         _ => DMR_ENABLED,
     }
 }
@@ -178,6 +182,7 @@ pub extern "C" fn rdof_mmdvm_config_v1(
         MODE_P25 => p[12] = p[10],
         MODE_NXDN => p[15] = p[10],
         MODE_DSTAR => p[9] = p[10],
+        MODE_YSF => p[11] = p[10],
         _ => {}
     }
     23
@@ -208,6 +213,7 @@ pub extern "C" fn rdof_mmdvm_config_v2(
         MODE_P25 => p[12] = p[10],
         MODE_NXDN => p[13] = p[10],
         MODE_DSTAR => p[9] = p[10],
+        MODE_YSF => p[11] = p[10],
         _ => {}
     }
     37

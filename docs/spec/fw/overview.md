@@ -35,7 +35,7 @@ a board refuses.
 | Repeater | duplex, single frequency (SFR) and dual capacity direct mode (DCDM); on one duplex modem, on the SDR, or split over two radios | [../repeater.md](../repeater.md), [../slot-timing.md](../slot-timing.md) |
 | Apps | `parrot` (sends a call back), `ipgw` (IP over DMR packet data), `tier3` (a DMR Tier III trunked site, host only) | [config-v3.md](config-v3.md) §6, [ipgw.md](ipgw.md), [tier3.md](tier3.md), [tier3-hat.md](tier3-hat.md) |
 | Networks | HBlink4 (DMRC peers, roaming over DMRT / DMRK, UDP or SCTP); BrandMeister and other Homebrew masters (a login per path, a trunked site's too); MQTT reporting (call JSON, raw bursts, status); the MQTT network (calls between gateways with no master, Tier III sites included) | [hblink.md](hblink.md), [brandmeister.md](brandmeister.md), [mqtt.md](mqtt.md), [mqtt-net.md](mqtt-net.md) |
-| Bench | the bench API over HTTP and WebSocket, and the line protocol on TCP 7373: bursts, captures, transmit jobs (DMR, and other signal modes: FM, AM, raw 4FSK, I/Q), a bench repeater (DMR; P25, NXDN and D-STAR on an MMDVM modem) | [../bench-api.md](../bench-api.md) |
+| Bench | the bench API over HTTP and WebSocket, and the line protocol on TCP 7373: bursts, captures, transmit jobs (DMR, and other signal modes: FM, AM, raw 4FSK, I/Q), a bench repeater (DMR; P25, NXDN, D-STAR and YSF on an MMDVM modem) | [../bench-api.md](../bench-api.md) |
 | The device | Wi-Fi, the clock (NTP, GNSS PPS), the web page and JSON API, OTA, the memory plan, the OLED, the power key | [device.md](device.md), [interfaces-http.md](interfaces-http.md), [memory.md](memory.md) |
 
 Other specs: [dmr-core.md](dmr-core.md) (burst layouts, FEC, PDUs), [rxtx-combinations.md](rxtx-combinations.md)

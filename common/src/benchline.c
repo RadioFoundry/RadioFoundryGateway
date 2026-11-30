@@ -1327,6 +1327,8 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
         strcat(modes, ",\"nxdn\"");
     if (bl->p.rpt_open && (bl->p.rpt_modes & (1u << RDOF_MODE_DSTAR)))
         strcat(modes, ",\"dstar\"");
+    if (bl->p.rpt_open && (bl->p.rpt_modes & (1u << RDOF_MODE_YSF)))
+        strcat(modes, ",\"ysf\"");
     strcat(modes, "]");
     if (k < line_cap)
         k += (size_t)snprintf(line + k, line_cap - k,
@@ -2630,8 +2632,8 @@ static bool reach_tune(rdof_bl_t *bl, conn_t *c, int root, double mhz, bool hear
 static void rpt_run(rdof_bl_t *bl, conn_t *c, job_t *J, int root, double now)
 {
     const rdof_bj_job_t *j = &J->job;
-    /* a D-STAR parrot keys on one frequency, never while it hears: a simplex modem runs it */
-    const char *kind = j->rpt_mode == RDOF_MODE_DSTAR && j->rx_mhz == j->tx_mhz ? "parrot" : "repeater";
+    /* a D-STAR or YSF parrot keys on one frequency, never while it hears: a simplex modem runs it */
+    const char *kind = j->rx_mhz == j->tx_mhz ? "parrot" : "repeater";
     const char *no = !bl->p.rpt_open ? "this bench runs no duplex repeater jobs"
                    : cannot(bl, kind) ? cannot(bl, kind)
                    : bl->p.can_tx ? bl->p.can_tx(bl->p.ctx) : NULL;
@@ -2641,10 +2643,11 @@ static void rpt_run(rdof_bl_t *bl, conn_t *c, job_t *J, int root, double now)
         return;
     }
     if (j->rpt_mode != RDOF_MODE_DMR && !(bl->p.rpt_modes & (1u << j->rpt_mode))) {
-        const char *mode = j->rpt_mode == RDOF_MODE_P25 ? "p25" : j->rpt_mode == RDOF_MODE_DSTAR ? "dstar" : "nxdn";
+        const char *mode = j->rpt_mode == RDOF_MODE_P25 ? "p25" : j->rpt_mode == RDOF_MODE_DSTAR ? "dstar"
+                         : j->rpt_mode == RDOF_MODE_YSF ? "ysf" : "nxdn";
         free(J);
-        fail(bl, c, "unsupported", "bench_repeater --mode %s isn't done here: an MMDVM modem's own P25, NXDN and "
-             "D-STAR modes run it (rdofradio --mmdvm on a duplex board)", mode);
+        fail(bl, c, "unsupported", "bench_repeater --mode %s isn't done here: an MMDVM modem's own P25, NXDN, "
+             "D-STAR and YSF modes run it (rdofradio --mmdvm)", mode);
         return;
     }
     const double rx = j->rx_mhz, tx = j->tx_mhz;
@@ -3120,11 +3123,12 @@ static void tick_rpt(rdof_bl_t *bl, conn_t *c, double now)
         }
         if (st == 0)
             break;
-        if (j->rpt_mode == RDOF_MODE_DSTAR && j->rx_mhz == j->tx_mhz)
-            run_log(bl, c, now, "rfg D-STAR parrot %.4f MHz: each call played back 1 s after it ends", j->rx_mhz);
+        const char *mname = j->rpt_mode == RDOF_MODE_P25 ? "P25" : j->rpt_mode == RDOF_MODE_DSTAR ? "D-STAR"
+                          : j->rpt_mode == RDOF_MODE_YSF ? "YSF" : "NXDN";
+        if (j->rpt_mode != RDOF_MODE_DMR && j->rx_mhz == j->tx_mhz)
+            run_log(bl, c, now, "rfg %s parrot %.4f MHz: each call played back 1 s after it ends", mname, j->rx_mhz);
         else if (j->rpt_mode != RDOF_MODE_DMR)
-            run_log(bl, c, now, "rfg repeater RX %.4f TX %.4f MHz %s", j->rx_mhz, j->tx_mhz,
-                    j->rpt_mode == RDOF_MODE_P25 ? "P25" : j->rpt_mode == RDOF_MODE_DSTAR ? "D-STAR" : "NXDN");
+            run_log(bl, c, now, "rfg repeater RX %.4f TX %.4f MHz %s", j->rx_mhz, j->tx_mhz, mname);
         else
             run_log(bl, c, now, "rfg repeater RX %.4f TX %.4f MHz cc %d", j->rx_mhz, j->tx_mhz, j->cc);
         if (j->beacon)
@@ -3142,6 +3146,8 @@ static void tick_rpt(rdof_bl_t *bl, conn_t *c, double now)
                 rdof_bj_rpt_heard(&J->rpt, t, ev.slot, ev.control, ev.burst, ev.rssi, rpt_out, &rc);
             } else if (ev.kind == RDOF_BL_RPT_FRAME && J->rpt.mode == RDOF_MODE_DSTAR) {
                 rdof_bj_rpt_dstar(&J->rpt, t, ev.cmd, ev.frame, ev.frame_len, ev.rssi, rpt_out, &rc);
+            } else if (ev.kind == RDOF_BL_RPT_FRAME && J->rpt.mode == RDOF_MODE_YSF) {
+                rdof_bj_rpt_ysf(&J->rpt, t, ev.frame, ev.frame_len, ev.rssi, rpt_out, &rc);
             } else if (ev.kind == RDOF_BL_RPT_FRAME) {
                 rdof_bj_rpt_frame(&J->rpt, t, ev.duid, ev.nac, ev.rssi, rpt_out, &rc);
             } else if (ev.kind == RDOF_BL_RPT_LOST) {

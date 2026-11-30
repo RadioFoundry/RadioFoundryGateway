@@ -3335,9 +3335,9 @@ static void test_repeater(void)
     CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "--mode p25"), "no P25 here: %s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
-                "\"mode\":\"ysf\"}}", now);
+                "\"mode\":\"m17\"}}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "dmr, p25, nxdn or dstar"), "an unknown mode: %s", out);
+    CHECK(strstr(out, "dmr, p25, nxdn, dstar or ysf"), "an unknown mode: %s", out);
     rdof_bl_closed(bl, c, now);
     /* one frequency: D-STAR's parrot only */
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.5,\"tx\":438.5,"
@@ -3359,12 +3359,12 @@ static void test_repeater(void)
 
     /* a platform whose modem runs them (rdofradio --mmdvm): info lists them, and a P25 job reports its frames */
     rdof_bl_platform_t pm = PLAT;
-    pm.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR);
+    pm.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
     bl = rdof_bl_new(&pm);
     memset(&rp, 0, sizeof rp);
     c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"repeater_modes\":[\"dmr\",\"p25\",\"nxdn\",\"dstar\"]"), "info: %.400s",
+    CHECK(strstr(out, "\"repeater_modes\":[\"dmr\",\"p25\",\"nxdn\",\"dstar\",\"ysf\"]"), "info: %.400s",
           strstr(out, "repeater_modes"));
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
@@ -3450,6 +3450,38 @@ static void test_repeater(void)
 #if defined(RDOF_RUST) && RDOF_RUST
     CHECK(sum && strstr(sum, "\\\"crc_bad\\\": 1"), "a bad CRC counted: %s", sum ? sum : "(none)");
 #endif
+    rdof_bl_closed(bl, c, now);
+    /* a YSF parrot: each frame as hex, the summary's frame count */
+    memset(&rp, 0, sizeof rp);
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.1125,\"tx\":438.1125,"
+                "\"mode\":\"ysf\",\"seconds\":1,\"json\":true}}", now);
+    n = 0;
+    sent = false;
+    for (int i = 0; i < 300 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        if (rp.open && rp.polls > 2 && !sent) {
+            sent = true;
+            for (int k = 0; k < 3; k++) {
+                rdof_bl_rpt_ev_t f = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 50 + k,
+                                      .cmd = RDOF_MMDVM_YSF_DATA, .frame_len = 121};
+                f.frame[0] = 1;
+                for (int b = 1; b < 121; b++)
+                    f.frame[b] = (uint8_t)(k + b);
+                rp.ev[rp.nev++] = f;
+            }
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_LOST};
+        }
+        n = drain_all(bl, c, out, sizeof out, n);
+    }
+    CHECK(rp.cfg.mode == RDOF_MODE_YSF && rp.cfg.rx_hz == 438112500 && strstr(out, "\"exit\":0"),
+          "the YSF job: mode %d %.300s", rp.cfg.mode, out);
+    CHECK(strstr(out, "rfg YSF parrot 438.1125 MHz"), "its log: %.600s", out);
+    CHECK(strstr(out, "\\\"mode\\\": \\\"ysf\\\", \\\"hex\\\": \\\"030405") &&
+              strstr(out, "797a\\\", \\\"rssi\\\": 52"), "the YSF frames: %.3000s", out);
+    sum = strstr(out, "\\\"summary\\\"");
+    CHECK(sum && strstr(sum, "\\\"mode\\\": \\\"ysf\\\", \\\"frames\\\": 3, \\\"lost\\\": 1"),
+          "the YSF summary: %s", sum ? sum : "(none)");
     rdof_bl_closed(bl, c, now);
     rdof_bl_free(bl);
 }

@@ -54,7 +54,8 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
     }
     if (cmd == RDOF_MMDVM_P25_HDR || cmd == RDOF_MMDVM_P25_LDU || cmd == RDOF_MMDVM_P25_LOST ||
         cmd == RDOF_MMDVM_NXDN_DATA || cmd == RDOF_MMDVM_NXDN_LOST || cmd == RDOF_MMDVM_DSTAR_HEADER ||
-        cmd == RDOF_MMDVM_DSTAR_DATA || cmd == RDOF_MMDVM_DSTAR_LOST || cmd == RDOF_MMDVM_DSTAR_EOT) {
+        cmd == RDOF_MMDVM_DSTAR_DATA || cmd == RDOF_MMDVM_DSTAR_LOST || cmd == RDOF_MMDVM_DSTAR_EOT ||
+        cmd == RDOF_MMDVM_YSF_DATA || cmd == RDOF_MMDVM_YSF_LOST) {
         m->last_rx = now_s(m);
         if (m->on_frame)
             m->on_frame(m->cb_ctx, cmd, p, len);

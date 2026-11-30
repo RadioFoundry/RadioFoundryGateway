@@ -277,7 +277,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `config`, `jsonp` | a unit's settings from the plan (`rdof_plan_radio`), what a board runs, the port checks; the JSON reader |
 | `router`, `siteroute` | the call router: which network an RF call goes to, which paths a network call goes out on (C only) |
 | `mqttnet`, `mnctl` | the MQTT network's messages; call setup, registration records, provisioning and node commands ([mqtt-net.md](spec/fw/mqtt-net.md)) (C only) |
-| `mrelay` | Rust only (`rdof/mrelay.h`): a P25, NXDN or D-STAR repeater with no network on a duplex MMDVM modem, or a D-STAR parrot on a simplex one, the bench's `bench_repeater` in those modes |
+| `mrelay` | Rust only (`rdof/mrelay.h`): a P25, NXDN, D-STAR or YSF repeater with no network on a duplex MMDVM modem, or a D-STAR or YSF parrot on one frequency, the bench's `bench_repeater` in those modes |
 | `txpool` | the transmitter pool ([transmitters.md](spec/fw/transmitters.md)) (C only) |
 | `slotgrid` | the UTC slot grid, `slot_timing`, the gate, the sample clock |
 | `rawburst` | the binary raw burst: version 1 (49 bytes), version 2 (62, with the UTC start and grid slot) |
@@ -1430,7 +1430,7 @@ is read by a thread.
   - the settings' channels, with the spectrum. It carries the bench's line protocol.
 
   Bench DMR jobs transmit on the modem in simplex; a duplex modem runs `outbound` and `bench_repeater` too, the
-  repeater in DMR, P25, NXDN or D-STAR (`mode`; bench-api.md §14.3).
+  repeater in DMR, P25, NXDN, D-STAR or YSF (`mode`; bench-api.md §14.3).
   `--split-tx` and the SDR's transmitter flags are refused.
 - `--sim-sdr` in place of DEVICE: a receiver of noise, for tests with no RF (`host-tests/test_mmdvm_bench.py` runs the
   whole bench on `fakemodem`). `--sim-iq FILE:MHZ`: it hears a cu8 recording at `-r` instead, centered on MHZ,
@@ -1470,7 +1470,7 @@ LO powered down throughout.
 
 `--bench [ADDR:]PORT` serves [bench-api.md](spec/bench-api.md) §14 for `tools/bench/rfgbench.py`: the channels'
 bursts, wideband cs8 captures from a 2.5 s history, level-triggered channel captures, `bench_tx` jobs (`voice`,
-`csbk`, `data`, `raw`, `listen`, `outbound`), `bench_repeater` jobs (DMR; P25, NXDN and D-STAR on an MMDVM modem),
+`csbk`, `data`, `raw`, `listen`, `outbound`), `bench_repeater` jobs (DMR; P25, NXDN, D-STAR and YSF on an MMDVM modem),
 `mssim`, and `tx` and `rx` in the signal modes (`fm`, `am`, `fsk4`, `iq`, `noise`; spec §14.6), noise on any
 transmit job on an SDR that sends I/Q. What each front end can do: spec §14.9.
 
@@ -1839,7 +1839,7 @@ What the firmware and rdofradio do and don't do:
 | The Homebrew login (RPTL, RPTK, RPTC) to BrandMeister or another Homebrew master | in, one login per path ([brandmeister.md](spec/fw/brandmeister.md)) |
 | A DMR Tier III trunked site (`tier3`) | in rdofradio ([tier3.md](spec/fw/tier3.md)); not on a board (the LR2021 can't stay keyed) |
 | P25, NXDN | a bench repeater with no network on a duplex MMDVM modem (`bench_repeater`, rdofradio); raw 4FSK symbols in the bench's `fsk4` mode |
-| D-STAR (MMDVM) | a bench repeater on a duplex MMDVM modem, or a parrot on one frequency (`bench_repeater` `mode` `dstar`, rdofradio) |
+| D-STAR, YSF (MMDVM) | a bench repeater on a duplex MMDVM modem, or a parrot on one frequency, in the modem's own mode (`bench_repeater` `mode` `dstar`, `ysf`; rdofradio) |
 | HBlink4 over SCTP | SCTP over UDP (RFC 6951, tinysctp), not kernel SCTP: lwIP has none. One stream, PPID 0, ordered, as MMDVMHost. HBlink4 takes it with its usrsctp backend (`sctp_encap: udp`) |
 | MQTT | esp-mqtt; TLS behind `CONFIG_RDOF_MQTT_TLS`. The fallback to 3.1.1 hasn't met a broker without MQTT 5 |
 | Radios a board | two units that transmit and one SDR |
