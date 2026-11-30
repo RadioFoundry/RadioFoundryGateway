@@ -17,8 +17,8 @@
 # $RDOF_VERSION, else git describe, else "dev". RDOF_PLUTO_WEB=OFF leaves the web page out (--web is then
 # accepted and ignored): it saves flash room for a bigger program, such as the trunked site's. RDOF_PLUTO_MEAS
 # (off, basic or full; off by default) is the bench's measure op (docs/spec/bench-api.md 14.12): basic measures
-# power, fm and cal; full adds acp, spurs, harmonics, sweep and ramp. Neither fits the flash today (2026-11-29,
-# c0e52c04 xz: off 612,568 B, basic 624,920, full 632,008, against 619,520): build one to run from RAM.
+# power, fm and cal; full adds acp, spurs, harmonics, sweep and ramp. Basic fits the flash, full doesn't (2026-11-30,
+# 756a8511 xz, the simulators out: off 605,704 B, basic 617,308, full 624,916, against 619,520): run full from RAM.
 # RDOF_PLUTO_SIM=ON keeps the no-RF test simulators (--sim-sdr, --sim-ext; off by default for flash room: 2026-11-30,
 # a001748f xz: on 615,856 B, off 605,704);
 # RDOF_PLUTO_TIER3=OFF leaves the trunked site out (on by default).

@@ -1715,6 +1715,7 @@ Closing the connection stops the plan after the capture in progress; the receive
 The build: `RDOF_MEAS` (CMake; `full` by default) picks the analyses. `full` has them all (Rust feature `meas_full`).
 `basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). The
 analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pluto's image takes `RDOF_PLUTO_MEAS`
-(`tools/pluto/build.sh`, `off` by default): `basic` adds 12 KB of xz and `full` 19 KB, past the 605 KiB the Pluto's
-flash holds (a full image there left 68 KB free, and the next write failed), so a build with it runs from RAM. The host test is
+(`tools/pluto/build.sh`, `off` by default): `basic` adds 12 KB of xz and `full` 19 KB. With the simulators out
+(2026-11-30), a `basic` image fits the 605 KiB the Pluto's flash holds, with 2 KB to spare; a `full` one is 5 KB past
+it (a full image there left 68 KB free, and the next write failed), so it runs from RAM. The host test is
 `measure_e2e` (`host-tests/test_measure.py`).
