@@ -1432,9 +1432,9 @@ is read by a thread.
   Bench DMR jobs transmit on the modem in simplex; a duplex modem runs `outbound` and `bench_repeater` too, the
   repeater in DMR, P25, NXDN, D-STAR or YSF (`mode`; bench-api.md §14.3).
   `--split-tx` and the SDR's transmitter flags are refused.
-- `--sim-sdr` in place of DEVICE: a receiver of noise, for tests with no RF (`host-tests/test_mmdvm_bench.py` runs the
-  whole bench on `fakemodem`). `--sim-iq FILE:MHZ`: it hears a cu8 recording at `-r` instead, centered on MHZ,
-  looped. `--sim-iq2 FILE:MHZ`: a second receive port that hears another, both streaming on one LO (bench-api.md
+- `--sim-sdr` in place of DEVICE (built with `RDOF_SIM`, on by default; not in the Pluto's image): a receiver of
+  noise, for tests with no RF (`host-tests/test_mmdvm_bench.py` runs the whole bench on `fakemodem`). `--sim-iq
+  FILE:MHZ`: it hears a cu8 recording at `-r` instead, centered on MHZ, looped. `--sim-iq2 FILE:MHZ`: a second receive port that hears another, both streaming on one LO (bench-api.md
   §14.11). With `--fpga-chz` it's a simulated FPGA channelizer too (`rdofradio_sim.c`): the block's registers as the
   HLS block answers them, and the DMA's frames from the bit-exact model (`chzfx`), so the board's whole path (probe,
   start, the parser, the AFC's steps, a raw capture's restart) runs with no Pluto. A reader over 0.5 s late loses
@@ -1573,7 +1573,10 @@ firmware's, against ADI's v0.38 sysroot. It writes `build/pluto/rdof-pluto.tar.g
 installer, below; each GitHub release has it too). It fails when `rdofradio.xz` is over 605 KiB, the most the
 installer puts in the Pluto's settings flash: `run.sh` wants 80 KB left after the program, since jffs2 refuses writes
 once less than an erase block (64 KB) is free past them (2026-11-29: an image that left 68 KB failed half-installed).
-A bigger one goes on the SD card's RDOF partition, or runs from RAM.
+A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make room, the Pluto build leaves out the
+no-RF test simulators (`--sim-sdr`, `--sim-ext`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them) and the bench's
+measure op (`RDOF_PLUTO_MEAS`). It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
+(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
 
 **Run** from `/tmp` (RAM):
 

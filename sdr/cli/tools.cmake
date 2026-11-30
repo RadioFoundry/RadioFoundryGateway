@@ -46,9 +46,15 @@ find_path(AD9361_INCLUDE_DIR ad9361.h)
 find_library(AD9361_LIBRARY ad9361)
 set(RDOF_RADIO_SRCS ${RDOF_CLI}/rdofradio.c ${RDOF_CLI}/rdofradio_cfg.c ${RDOF_CLI}/rdofradio_serial.c
     ${RDOF_CLI}/rdofradio_net.c ${RDOF_CLI}/rdofradio_fpga.c ${RDOF_CLI}/rdofradio_dnssd.c
-    ${RDOF_CLI}/rdofradio_file.c ${RDOF_CLI}/rdofradio_sim.c ${RDOF_CLI}/rdofradio_ipgw.c ${RDOF_CLI}/rdofradio_tun.c
-    ${RDOF_CLI}/rdofradio_utc.c)
+    ${RDOF_CLI}/rdofradio_file.c ${RDOF_CLI}/rdofradio_ipgw.c ${RDOF_CLI}/rdofradio_tun.c ${RDOF_CLI}/rdofradio_utc.c)
 set(RDOF_RADIO_DEFS)
+# RDOF_SIM: the simulators for tests with no RF, --sim-sdr (rdofradio_sim.c) and the trunked site's --sim-ext
+# (rdofradio_simext.c). Off (a Pluto's flash build): their options are refused. --sim-air and --air-ms stay.
+option(RDOF_SIM "rdofradio's simulators for no-RF tests (--sim-sdr, --sim-ext)" ON)
+if(RDOF_SIM)
+    list(APPEND RDOF_RADIO_SRCS ${RDOF_CLI}/rdofradio_sim.c)
+    list(APPEND RDOF_RADIO_DEFS RDOF_SIM)
+endif()
 set(RDOF_RADIO_INCS)
 set(RDOF_RADIO_LIBS)
 # RDOF_SOAPY_DLOPEN (the packages): SoapySDR 0.8's headers only, the library loaded at run time, any of 0.6-0.8 or none
@@ -154,7 +160,10 @@ if(RDOF_RADIO_DEFS AND NOT WIN32)
     endif()
     if(RDOF_TIER3 AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
         message(STATUS "rdofradio runs a trunked site")
-        target_sources(rdofradio PRIVATE ${RDOF_CLI}/rdofradio_t3.c ${RDOF_CLI}/rdofradio_simext.c)
+        target_sources(rdofradio PRIVATE ${RDOF_CLI}/rdofradio_t3.c)
+        if(RDOF_SIM)
+            target_sources(rdofradio PRIVATE ${RDOF_CLI}/rdofradio_simext.c)
+        endif()
         target_compile_definitions(rdofradio PRIVATE RDOF_TIER3)
         if(RDOF_T3_LIB)
             target_link_libraries(rdofradio PRIVATE ${RDOF_T3_LIB})

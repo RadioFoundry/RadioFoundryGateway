@@ -165,6 +165,20 @@
 #include "rdofradio_t3.h"
 #endif
 #include "rdofradio_dev.h"
+#ifndef RDOF_SIM
+/* Built without the simulators (RDOF_SIM off, a Pluto's flash build): --sim-sdr and its options are refused. */
+static int no_sim(char *err, size_t cap)
+{
+    snprintf(err, cap, "--sim-sdr: this rdofradio is built without the simulators (RDOF_SIM)");
+    return -1;
+}
+#define rdofradio_sim_source(spec, err, cap) no_sim(err, cap)
+#define rdofradio_sim_source2(spec, err, cap) no_sim(err, cap)
+#define rdofradio_sim_tx(path, err, cap) no_sim(err, cap)
+#define rdofradio_sim_open(setup, err, cap) (no_sim(err, cap), (rdofradio_dev_t *)NULL)
+#define rdofradio_sim_chz(io) ((void)(io)) /* never: FX.sim needs --sim-sdr */
+#define rdofradio_sim_duc(io) ((void)(io))
+#endif
 #include "rdofradio_fpga.h"
 #include "rdofradio_ipgw.h"
 #include "rdofradio_tun.h"
