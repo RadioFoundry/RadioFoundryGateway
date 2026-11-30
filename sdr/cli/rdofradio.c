@@ -3559,7 +3559,12 @@ static bool bench_tx_poll(double now)
         say("bench: a job has the transmitter: %.4f MHz cc %d\n", BT.freq / 1e6, BT.cc);
     }
     if (!BT.active) {
+        const bool unstarted = BT.want == 2; /* closed before it had the transmitter: never started */
+        if (unstarted)
+            BT.want = 0;
         pthread_mutex_unlock(&BT.mu);
+        if (unstarted && RP.on)
+            owner_resume(true);
         return false;
     }
     if (BT.want == 2) { /* the job is over: the modem back to the transceiver (want stays 2 until it is: job_closing) */
@@ -4000,7 +4005,12 @@ static bool bench_rpt_poll(double now)
         return true;
     }
     if (!BR.active) {
+        const bool unstarted = BR.want == 2; /* closed before it had the transmitter: never started */
+        if (unstarted)
+            BR.want = 0;
         pthread_mutex_unlock(&BR.mu);
+        if (unstarted && RP.on)
+            owner_resume(true);
         return false;
     }
     if (BR.want == 2) { /* the job is over: the modem back to the transceiver */
