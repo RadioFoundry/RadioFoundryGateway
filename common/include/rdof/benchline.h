@@ -181,11 +181,12 @@ typedef struct {
     rdof_bench_power_t power;
     double hang_s, call_hang_s; /* T_MSInactiv, T_CallHt */
     unsigned slots;             /* bit 1: slot 1, bit 2: slot 2 */
-    int mode;                   /* RDOF_MODE_DMR, or RDOF_MODE_P25 / RDOF_MODE_NXDN where rpt_modes has it (rdof/mmdvm.h) */
+    int mode;                   /* RDOF_MODE_DMR, or RDOF_MODE_P25 / _NXDN / _DSTAR where rpt_modes has it (rdof/mmdvm.h);
+                                   D-STAR with rx == tx: a parrot */
 } rdof_bl_rpt_cfg_t;
 
-/* A P25 or NXDN repeater's events: RDOF_BL_RPT_FRAME for a frame heard (duid, nac, rssi), RDOF_BL_RPT_LOST (slot 0),
- * RDOF_BL_RPT_KEY. */
+/* A P25, NXDN or D-STAR repeater's events: RDOF_BL_RPT_FRAME for a frame heard (duid, nac, rssi; D-STAR's command
+ * and bytes in cmd, frame), RDOF_BL_RPT_LOST (slot 0), RDOF_BL_RPT_KEY. */
 enum { RDOF_BL_RPT_HEARD = 1, RDOF_BL_RPT_LOST, RDOF_BL_RPT_KEY, RDOF_BL_RPT_FRAME };
 
 /* An outbound job's setup (bench_tx outbound): a BS downlink keyed for seconds. */
@@ -222,6 +223,9 @@ typedef struct {
     uint8_t burst[33];
     bool keyed;                 /* key */
     int duid, nac;              /* frame (P25; -1: none) */
+    uint8_t cmd;                /* frame (D-STAR): RDOF_MMDVM_DSTAR_HEADER, _DATA or _EOT, and its bytes */
+    uint8_t frame_len;
+    uint8_t frame[41];
 } rdof_bl_rpt_ev_t;
 
 /* A retune of the receiver (the tune op; a trigger or rx outside the window): what changes, the rest as it is. */
@@ -400,15 +404,15 @@ typedef struct {
     /* What transmits, for info (optional; NULL: the gateway's own SDR modem, kind "sdrmodem"): its kind ("mmdvm": an
      * MMDVM modem on a serial port, which the channels' caps then name alone), and into model what it is. */
     const char *(*station)(void *ctx, char *model, size_t cap);
-    /* Why this hardware can't do a kind of job at all ("signal_tx": the tx op's signal modes; "repeater"; "outbound";
-     * "mssim"): the physical reason, refused with the job's name and given in info's jobs. NULL: it can (the other
+    /* Why this hardware can't do a kind of job at all ("signal_tx": the tx op's signal modes; "repeater"; "parrot",
+     * a D-STAR repeater job on one frequency; "outbound"; "mssim"): the physical reason, refused with the job's name and given in info's jobs. NULL: it can (the other
      * hooks still decide). Optional. */
     const char *(*cannot)(void *ctx, const char *what);
     /* A repeater job hears on its own receive path, the platform's (an MMDVM modem), not on a receiver channel: its
      * input needs none, and no tune for one. */
     bool rpt_own_rx;
-    /* The repeater jobs' modes besides DMR, each as bit (1u << mode): RDOF_MODE_P25, RDOF_MODE_NXDN (an MMDVM modem's
-     * own modes). 0: DMR only. */
+    /* The repeater jobs' modes besides DMR, each as bit (1u << mode): RDOF_MODE_P25, RDOF_MODE_NXDN, RDOF_MODE_DSTAR
+     * (an MMDVM modem's own modes). 0: DMR only. */
     unsigned rpt_modes;
     /* Its transmitter adds noise to a job (rdof/signoise.h: noise_bw with cn_db or noise_dbm on tx, bench_tx and
      * outbound jobs, and the noise mode if it lists it): an SDR that sends complex baseband. false: such a job is

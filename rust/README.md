@@ -48,7 +48,7 @@ Modules with no C twin (new code is written in Rust only; its C callers build wi
 
 | Module | What |
 |---|---|
-| `mrelay.rs` | `rdof/mrelay.h`: a P25 or NXDN repeater on a duplex MMDVM modem (`bench_repeater` `mode`) |
+| `mrelay.rs` | `rdof/mrelay.h`: a P25, NXDN or D-STAR repeater on an MMDVM modem, or a D-STAR parrot (`bench_repeater` `mode`) |
 | `sigmulti.rs` | `rdof/sigmulti.h`: several carriers in one bench transmit job, any signal mode's transmitter once a carrier |
 | `sigiq.rs` | `rdof/sigiq.h`: the bench's `iq` transmit mode, the client's cs16 baseband (`sdr/src/modes.c`) |
 | `signoise.rs` | `rdof/signoise.h`: noise on a bench transmit job (its fields, levels and generator) and the `noise` mode |

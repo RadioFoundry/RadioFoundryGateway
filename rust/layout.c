@@ -91,6 +91,7 @@ static const rdof_rust_layout_t c_layouts[] = {
     L(rdof_modem_t),
     L(rdof_mrelay_t),
     L(rdof_mrelay_heard_t),
+    L(rdof_dstar_header_t),
     L(rdof_rssi_map_t),
     L(rdof_radio_t),
     L(rdof_burst_t),

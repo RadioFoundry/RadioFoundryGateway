@@ -18,6 +18,9 @@
 #include "rdof/mmdvm.h"
 #include "rdof/pdu.h"
 #include "rdof/ambe.h"
+#if defined(RDOF_RUST) && RDOF_RUST
+#include "rdof/mrelay.h"
+#endif
 
 #define HEADERS 8               /* an MMDVM hotspot's voice LC headers a call */
 #define TERMINATORS 3
@@ -340,9 +343,9 @@ static bool parse_repeater(const rdof_jdoc_t *d, int obj, rdof_bj_job_t *j, char
     if (!text(d, obj, "mode", mode, sizeof mode))
         snprintf(mode, sizeof mode, "dmr");
     j->rpt_mode = !strcmp(mode, "dmr") ? RDOF_MODE_DMR : !strcmp(mode, "p25") ? RDOF_MODE_P25
-                : !strcmp(mode, "nxdn") ? RDOF_MODE_NXDN : -1;
+                : !strcmp(mode, "nxdn") ? RDOF_MODE_NXDN : !strcmp(mode, "dstar") ? RDOF_MODE_DSTAR : -1;
     if (j->rpt_mode < 0) {
-        snprintf(error, ecap, "bench_repeater --mode %s: dmr, p25 or nxdn", mode);
+        snprintf(error, ecap, "bench_repeater --mode %s: dmr, p25, nxdn or dstar", mode);
         return false;
     }
     if (j->rpt_mode != RDOF_MODE_DMR && j->beacon) {
@@ -353,8 +356,12 @@ static bool parse_repeater(const rdof_jdoc_t *d, int obj, rdof_bj_job_t *j, char
         snprintf(error, ecap, "bench_repeater needs --rx and --tx");
         return false;
     }
-    if (fabs(j->rx_mhz - j->tx_mhz) < 0.0125) {
-        snprintf(error, ecap, "a duplex repeater needs separate RX and TX frequencies");
+    /* D-STAR on one frequency: a parrot (the call played back once it ends) */
+    if (j->rpt_mode == RDOF_MODE_DSTAR && fabs(j->rx_mhz - j->tx_mhz) < 1e-6) {
+        j->tx_mhz = j->rx_mhz;
+    } else if (fabs(j->rx_mhz - j->tx_mhz) < 0.0125) {
+        snprintf(error, ecap, "a duplex repeater needs separate RX and TX frequencies (D-STAR: or the same one, a "
+                 "parrot)");
         return false;
     }
     if (j->cc < 0 || j->cc > 15 || !j->slots || j->seconds <= 0 || j->seconds > 3600 || j->hang < 0 || j->hang > 60 ||
@@ -1818,14 +1825,63 @@ void rdof_bj_rpt_frame(rdof_bj_rpt_t *r, double t, int duid, int nac, int rssi, 
     rdof_bj_rpt_record(t, body, emit, ctx);
 }
 
+/* A field's bytes as hex, NUL terminated (2 n + 1 bytes). */
+static void hex_of(const uint8_t *p, size_t n, char *out)
+{
+    for (size_t i = 0; i < n; i++)
+        snprintf(out + 2 * i, 3, "%02x", p[i]);
+    out[2 * n] = 0;
+}
+
+void rdof_bj_rpt_dstar(rdof_bj_rpt_t *r, double t, uint8_t cmd, const uint8_t *frame, size_t len, int rssi,
+                       rdof_bj_emit_fn emit, void *ctx)
+{
+    char body[360], hex[2 * 41 + 1];
+    if (cmd == RDOF_MMDVM_DSTAR_HEADER && len >= 41) {
+        r->frames[0]++;
+        hex_of(frame, 41, hex);
+#if defined(RDOF_RUST) && RDOF_RUST
+        rdof_dstar_header_t h;
+        rdof_dstar_header(frame, len, &h);
+        if (!h.crc_ok)
+            r->frames[3]++;
+        snprintf(body, sizeof body,
+                 ", \"rx\": {\"mode\": \"dstar\", \"header\": {\"my\": \"%s\", \"sfx\": \"%s\", \"ur\": \"%s\", "
+                 "\"rpt1\": \"%s\", \"rpt2\": \"%s\", \"flags\": \"%02x%02x%02x\", \"crc_ok\": %s}, \"hex\": \"%s\", "
+                 "\"rssi\": %d}",
+                 h.my, h.sfx, h.ur, h.rpt1, h.rpt2, h.flags[0], h.flags[1], h.flags[2], h.crc_ok ? "true" : "false", hex,
+                 rssi);
+#else
+        snprintf(body, sizeof body, ", \"rx\": {\"mode\": \"dstar\", \"hex\": \"%s\", \"rssi\": %d}", hex, rssi);
+#endif
+    } else if (cmd == RDOF_MMDVM_DSTAR_DATA && len >= 12) {
+        char sd[7];
+        r->frames[1]++;
+        hex_of(frame, 9, hex);
+        hex_of(frame + 9, 3, sd);
+        snprintf(body, sizeof body, ", \"rx\": {\"mode\": \"dstar\", \"ambe\": \"%s\", \"sd\": \"%s\", \"rssi\": %d}",
+                 hex, sd, rssi);
+    } else if (cmd == RDOF_MMDVM_DSTAR_EOT) {
+        r->frames[2]++;
+        snprintf(body, sizeof body, ", \"rx\": {\"mode\": \"dstar\", \"eot\": true}");
+    } else {
+        return;
+    }
+    rdof_bj_rpt_record(t, body, emit, ctx);
+}
+
 /* A P25 or NXDN job's summary: frames by kind and losses. Written as the record line itself (no copy into a
    second buffer: these run on the bench task's small stack). */
 static void frame_summary(const rdof_bj_rpt_t *r, double t, rdof_bj_emit_fn emit, void *ctx)
 {
     char line[640], name[16];
     const bool p25 = r->mode == RDOF_MODE_P25;
-    size_t k = cat(line, 0, sizeof line, "{\"t\": %.3f, \"summary\": {\"mode\": \"%s\"", t, p25 ? "p25" : "nxdn");
-    if (p25) {
+    size_t k = cat(line, 0, sizeof line, "{\"t\": %.3f, \"summary\": {\"mode\": \"%s\"", t,
+                   p25 ? "p25" : r->mode == RDOF_MODE_DSTAR ? "dstar" : "nxdn");
+    if (r->mode == RDOF_MODE_DSTAR) {
+        k = cat(line, k, sizeof line, ", \"headers\": %ld, \"frames\": %ld, \"eot\": %ld, \"crc_bad\": %ld",
+                r->frames[0], r->frames[1], r->frames[2], r->frames[3]);
+    } else if (p25) {
         for (int d = 0; d < 16; d++)
             if (r->frames[d])
                 k = cat(line, k, sizeof line, ", \"%s\": %ld", duid_name(d, name, sizeof name), r->frames[d]);
@@ -1838,7 +1894,7 @@ static void frame_summary(const rdof_bj_rpt_t *r, double t, rdof_bj_emit_fn emit
 
 void rdof_bj_rpt_summary(const rdof_bj_rpt_t *r, double t, rdof_bj_emit_fn emit, void *ctx)
 {
-    if (r->mode == RDOF_MODE_P25 || r->mode == RDOF_MODE_NXDN) {
+    if (r->mode == RDOF_MODE_P25 || r->mode == RDOF_MODE_NXDN || r->mode == RDOF_MODE_DSTAR) {
         frame_summary(r, t, emit, ctx);
         return;
     }

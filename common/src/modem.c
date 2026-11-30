@@ -53,7 +53,8 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
         return;
     }
     if (cmd == RDOF_MMDVM_P25_HDR || cmd == RDOF_MMDVM_P25_LDU || cmd == RDOF_MMDVM_P25_LOST ||
-        cmd == RDOF_MMDVM_NXDN_DATA || cmd == RDOF_MMDVM_NXDN_LOST) {
+        cmd == RDOF_MMDVM_NXDN_DATA || cmd == RDOF_MMDVM_NXDN_LOST || cmd == RDOF_MMDVM_DSTAR_HEADER ||
+        cmd == RDOF_MMDVM_DSTAR_DATA || cmd == RDOF_MMDVM_DSTAR_LOST || cmd == RDOF_MMDVM_DSTAR_EOT) {
         m->last_rx = now_s(m);
         if (m->on_frame)
             m->on_frame(m->cb_ctx, cmd, p, len);
@@ -343,7 +344,7 @@ bool rdof_radio_tune_mode(rdof_radio_t *r, uint32_t rx, uint32_t tx, int mode, i
         return false;
     if (r->settle_ms && r->modem->port.sleep_ms)
         r->modem->port.sleep_ms(r->modem->port.ctx, r->settle_ms);
-    return configure(r->modem, &r->config, cc, mode, true, 0) && rdof_modem_set_mode(r->modem, mode);
+    return configure(r->modem, &r->config, cc, mode, rx != tx, 0) && rdof_modem_set_mode(r->modem, mode);
 }
 
 bool rdof_radio_tune_dcdm(rdof_radio_t *r, uint32_t freq, int cc, int power)

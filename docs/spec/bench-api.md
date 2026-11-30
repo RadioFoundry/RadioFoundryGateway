@@ -829,7 +829,7 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   burst heard: `slot`, `control`, `rssi`, `dt`, and the CSBK opcode, LC or voice frame), `lost`, `key`, `beacon`,
   then `summary` per slot (wakeups, voice frames, data types). `rx_offset`, `tx_offset` and `port` are
   `unsupported`: the gateway's own receiver and transmitter.
-- `bench_repeater`'s `mode` (`dmr`, the default; `p25`; `nxdn`) picks the protocol. A P25 or NXDN repeater runs on
+- `bench_repeater`'s `mode` (`dmr`, the default; `p25`; `nxdn`; `dstar`) picks the protocol. A P25 or NXDN repeater runs on
   a duplex MMDVM modem in that mode (rdofradio `--mmdvm`; elsewhere `unsupported`, and `info.repeater_modes` lists
   the modes a bench runs): each frame the modem hears goes back to it to send, as heard, NAC or RAN, status symbols
   and bit errors included. `cc`, `slots`, `hang` and `call_hang` are DMR's and ignored; `beacon` is refused. Its
@@ -837,6 +837,13 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   "rssi": N}`, the NAC as heard with no error correction; NXDN `{"mode": "nxdn", "rssi": N}`; `rssi` the modem's raw
   value, -1 none), `key` (true at a transmission's first frame, false at a P25 terminator or a loss), `lost`
   (always 0: no slots), then one `summary` (`{"mode": "p25", "ldu1": n, ..., "lost": n}`, or NXDN's `"frames": n`).
+- `mode` `dstar`: D-STAR on the modem's own D-STAR mode. With `rx` and `tx` apart it relays as P25 does; with `rx`
+  equal to `tx` (a simplex modem) it's a parrot: it holds each call and plays it back 1 s after the call ends (the
+  header, a voice frame every 20 ms, the EOT), about 90 s of voice at most. The same frequency is refused for the
+  other modes. Its `rx` records: the header (`{"mode": "dstar", "header": {"my", "sfx", "ur", "rpt1", "rpt2", "flags"
+  (hex), "crc_ok"}, "hex", "rssi"}`, callsigns as sent, space padded), each voice frame (`"ambe"`, 9 bytes hex; `"sd"`,
+  the 3 bytes of slow data), and `"eot": true`; `key` follows the transmitter (the parrot's playback). The `summary`:
+  `"headers"`, `"frames"`, `"eot"`, `"crc_bad"` (headers whose CRC failed), `"lost"`.
 - An option the gateway can't honor is `unsupported` with the option named, before anything keys. `power_dbm`
   (dBm at the antenna; `power`, 0-255, the older form) is clamped to `bench.tx.max_dbm` or `rf_level`, and the
   refusal or note says the dBm (rdofradio: see 14.4).

@@ -20,11 +20,16 @@ const DMR_DATA2: u8 = 0x1A;
 const DMR_SHORTLC: u8 = 0x1C;
 const DMR_START: u8 = 0x1D;
 const DMR_ABORT: u8 = 0x1E;
+const DSTAR_ENABLED: u8 = 0x01;
 const DMR_ENABLED: u8 = 0x02;
 const P25_ENABLED: u8 = 0x08;
 const NXDN_ENABLED: u8 = 0x10;
+const MODE_DSTAR: c_int = 1;
 const MODE_P25: c_int = 4;
 const MODE_NXDN: c_int = 5;
+const DSTAR_HEADER: u8 = 0x10;
+const DSTAR_DATA: u8 = 0x11;
+const DSTAR_EOT: u8 = 0x13;
 const P25_HDR: u8 = 0x30;
 const P25_LDU: u8 = 0x31;
 const NXDN_DATA: u8 = 0x40;
@@ -71,7 +76,11 @@ pub type FrameCb = Option<unsafe extern "C" fn(ctx: *mut c_void, command: u8, pa
 
 #[no_mangle]
 pub extern "C" fn rdof_mmdvm_unanswered(c: u8) -> bool {
-    matches!(c, DMR_DATA1 | DMR_DATA2 | DMR_SHORTLC | DMR_START | DMR_ABORT | P25_HDR | P25_LDU | NXDN_DATA)
+    matches!(
+        c,
+        DMR_DATA1 | DMR_DATA2 | DMR_SHORTLC | DMR_START | DMR_ABORT | P25_HDR | P25_LDU | NXDN_DATA | DSTAR_HEADER
+            | DSTAR_DATA | DSTAR_EOT
+    )
 }
 
 #[no_mangle]
@@ -139,6 +148,7 @@ fn enabled(state: c_int) -> u8 {
     match state {
         MODE_P25 => P25_ENABLED,
         MODE_NXDN => NXDN_ENABLED,
+        MODE_DSTAR => DSTAR_ENABLED,
         _ => DMR_ENABLED,
     }
 }
@@ -167,6 +177,7 @@ pub extern "C" fn rdof_mmdvm_config_v1(
     match state {
         MODE_P25 => p[12] = p[10],
         MODE_NXDN => p[15] = p[10],
+        MODE_DSTAR => p[9] = p[10],
         _ => {}
     }
     23
@@ -196,6 +207,7 @@ pub extern "C" fn rdof_mmdvm_config_v2(
     match state {
         MODE_P25 => p[12] = p[10],
         MODE_NXDN => p[13] = p[10],
+        MODE_DSTAR => p[9] = p[10],
         _ => {}
     }
     37

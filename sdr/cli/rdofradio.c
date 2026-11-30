@@ -988,7 +988,8 @@ static struct {
     int rx_ch;             /* the input's receiver channel: it decodes the job's color code meanwhile (-1: none) */
     rdof_repeater_t r;
 #if RDOF_RUST
-    /* a P25 or NXDN job (cfg.mode): the modem in that mode, each frame it hears sent back (mrelay) */
+    /* a P25, NXDN or D-STAR job (cfg.mode): the modem in that mode, each frame it hears sent back (mrelay); D-STAR on
+       one frequency: a parrot, the call held in parrot_store and played back once it ends */
     struct {
         uint8_t cmd;
         uint16_t len;
@@ -998,6 +999,9 @@ static struct {
     rdof_mrelay_t relay; /* the main loop's */
 #endif
 } BR = {.mu = PTHREAD_MUTEX_INITIALIZER};
+#if RDOF_RUST
+static uint8_t parrot_store[64 * 1024]; /* about 90 s of D-STAR voice (14 bytes a 20 ms frame) */
+#endif
 
 static double wall_s(void);
 static void br_event(const rdof_bl_rpt_ev_t *e)
@@ -3909,6 +3913,25 @@ static void br_on_key(void *ctx, bool keyed)
     br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_KEY, .keyed = keyed});
 }
 
+#if RDOF_RUST
+static const char *mode_name(int mode)
+{
+    return mode == RDOF_MODE_P25 ? "P25" : mode == RDOF_MODE_NXDN ? "NXDN" : mode == RDOF_MODE_DSTAR ? "D-STAR" : "DMR";
+}
+
+/* A P25, NXDN or D-STAR job's frame to the modem: false (the job failed, why in BR.why) when it can't be written. */
+static bool mr_send(uint8_t cmd, const uint8_t *p, size_t n)
+{
+    if (rdof_modem_write_frame(&R.client, cmd, p, n))
+        return true;
+    pthread_mutex_lock(&BR.mu);
+    BR.failed = true;
+    snprintf(BR.why, sizeof BR.why, "%s", R.client.error[0] ? R.client.error : "the modem stopped");
+    pthread_mutex_unlock(&BR.mu);
+    return false;
+}
+#endif
+
 /* The main loop's turn (POLL_S): true while a repeater job has the modem (the transceiver isn't polled). */
 static bool bench_rpt_poll(double now)
 {
@@ -3925,9 +3948,12 @@ static bool bench_rpt_poll(double now)
         bench_power_on(BR.cfg.power);
         const rdof_bl_rpt_cfg_t cfg = BR.cfg;
 #if RDOF_RUST
-        if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25 or NXDN mode, duplex: no slots, no color code */
+        if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25, NXDN or D-STAR mode: no slots, no color code */
             BR.nfq = 0;
-            rdof_mrelay_init(&BR.relay, cfg.mode);
+            if (cfg.mode == RDOF_MODE_DSTAR && cfg.rx_hz == cfg.tx_hz)
+                rdof_mrelay_init_parrot(&BR.relay, parrot_store, sizeof parrot_store);
+            else
+                rdof_mrelay_init(&BR.relay, cfg.mode);
             pthread_mutex_unlock(&BR.mu);
             const bool ok = rdof_modem_start(&R.client, 1) &&
                             rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
@@ -3936,8 +3962,8 @@ static bool bench_rpt_poll(double now)
             if (!ok)
                 snprintf(BR.why, sizeof BR.why, "%s", R.client.error);
             pthread_mutex_unlock(&BR.mu);
-            say("bench: a job's %s repeater has the transmitter: RX %.4f TX %.4f MHz%s%s\n",
-                cfg.mode == RDOF_MODE_P25 ? "P25" : "NXDN", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
+            say("bench: a job's %s %s has the transmitter: RX %.4f TX %.4f MHz%s%s\n", mode_name(cfg.mode),
+                BR.relay.store ? "parrot" : "repeater", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
                 ok ? "" : R.client.error);
             return true;
         }
@@ -3984,9 +4010,10 @@ static bool bench_rpt_poll(double now)
             BR.nfq = 0;
             pthread_mutex_unlock(&BR.mu);
             rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE);
-            say("bench: the %s repeater relayed %lld frames in %lld calls, %lld losses\n",
-                BR.cfg.mode == RDOF_MODE_P25 ? "P25" : "NXDN", (long long)BR.relay.frames,
-                (long long)BR.relay.calls, (long long)BR.relay.lost);
+            say("bench: the %s %s heard %lld frames in %lld calls, %lld losses; played back %lld, %lld didn't fit\n",
+                mode_name(BR.cfg.mode), BR.relay.store ? "parrot" : "repeater", (long long)BR.relay.frames,
+                (long long)BR.relay.calls, (long long)BR.relay.lost, (long long)BR.relay.played,
+                (long long)BR.relay.dropped);
             pthread_mutex_lock(&BR.mu);
             BR.active = false, BR.nev = 0, BR.want = 0;
             bench_power_off();
@@ -4027,19 +4054,37 @@ static bool bench_rpt_poll(double now)
             rdof_mrelay_heard_t h;
             if (!rdof_mrelay_heard(&BR.relay, fq[i].cmd, fq[i].p, fq[i].len, &cmd, out, sizeof out, &n, &h))
                 continue;
+            const bool parrot = BR.relay.store != NULL; /* keys on its playback, not on what it hears */
+            if (h.start && !parrot)
+                br_on_key(&R, true);
+            if (h.send && !mr_send(cmd, out, n))
+                break;
+            if (h.lost) {
+                br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_LOST, .slot = 0});
+            } else {
+                rdof_bl_rpt_ev_t ev = {.kind = RDOF_BL_RPT_FRAME, .duid = h.duid, .nac = h.nac, .rssi = h.rssi,
+                                       .cmd = fq[i].cmd};
+                if (BR.cfg.mode == RDOF_MODE_DSTAR) {
+                    ev.frame_len = (uint8_t)(fq[i].len < sizeof ev.frame ? fq[i].len : sizeof ev.frame);
+                    memcpy(ev.frame, fq[i].p, ev.frame_len);
+                }
+                br_event(&ev);
+            }
+            if (h.end && !parrot)
+                br_on_key(&R, false);
+        }
+        /* a D-STAR parrot's playback: the frames due now */
+        for (bool more = !failed; more;) {
+            uint8_t cmd, out[64];
+            size_t n;
+            rdof_mrelay_heard_t h;
+            more = rdof_mrelay_next(&BR.relay, now, &cmd, out, sizeof out, &n, &h);
+            if (!more)
+                break;
             if (h.start)
                 br_on_key(&R, true);
-            if (n && !rdof_modem_write_frame(&R.client, cmd, out, n)) {
-                pthread_mutex_lock(&BR.mu);
-                BR.failed = true;
-                snprintf(BR.why, sizeof BR.why, "%s", R.client.error[0] ? R.client.error : "the modem stopped");
-                pthread_mutex_unlock(&BR.mu);
+            if (!mr_send(cmd, out, n))
                 break;
-            }
-            if (h.lost)
-                br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_LOST, .slot = 0});
-            else
-                br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_FRAME, .duid = h.duid, .nac = h.nac, .rssi = h.rssi});
             if (h.end)
                 br_on_key(&R, false);
         }
@@ -4311,8 +4356,9 @@ static void bench_start(void)
         p.station = bl_station, p.cannot = bl_cannot;
         p.rpt_own_rx = true; /* the repeater job hears on the modem's own receiver */
 #if RDOF_RUST
-        /* and runs the modem's own P25 and NXDN modes (mrelay); a simplex modem refuses any repeater (bl_cannot) */
-        p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN);
+        /* and runs the modem's own P25, NXDN and D-STAR modes (mrelay); a simplex modem refuses any repeater
+           (bl_cannot) */
+        p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR);
 #endif
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */

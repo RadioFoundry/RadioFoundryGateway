@@ -2582,8 +2582,8 @@ static void t_mmdvm_edges(void)
     int answered = 0;
     for (int c = 0; c < 256; c++)
         answered += !rdof_mmdvm_unanswered((uint8_t)c);
-    /* the frames sent with no reply: DMR's, and P25's and NXDN's (a repeater job's relay) */
-    CHECK(answered == 248 && rdof_mmdvm_unanswered(0x18) && rdof_mmdvm_unanswered(0x1A) && rdof_mmdvm_unanswered(0x1C) &&
+    /* the frames sent with no reply: DMR's, and P25's, NXDN's and D-STAR's (a repeater job's relay) */
+    CHECK(answered == 245 && rdof_mmdvm_unanswered(0x18) && rdof_mmdvm_unanswered(0x1A) && rdof_mmdvm_unanswered(0x1C) &&
               rdof_mmdvm_unanswered(0x1D) && rdof_mmdvm_unanswered(0x1E) && !rdof_mmdvm_unanswered(0x19) &&
               rdof_mmdvm_unanswered(0x30) && rdof_mmdvm_unanswered(0x31) && rdof_mmdvm_unanswered(0x40) &&
               !rdof_mmdvm_unanswered(0x32),
@@ -2636,6 +2636,16 @@ static void t_mmdvm_edges(void)
     CHECK(rdof_mmdvm_config_v2(&c, 1, RDOF_MODE_NXDN, true, v2) == 37 && v2[1] == RDOF_NXDN_ENABLED && v2[4] == 5 &&
               v2[13] == 255 && v2[12] == 0,
           "v2 NXDN %02x %02x %02x", v2[1], v2[4], v2[13]);
+    /* D-STAR: mode 1, its enable bit, its TX level (byte 9 in both) as DMR's */
+    CHECK(rdof_mmdvm_config_v1(&c, 1, RDOF_MODE_DSTAR, false, v1) == 23 && v1[1] == RDOF_DSTAR_ENABLED &&
+              v1[3] == 1 && v1[9] == 255 && v1[12] == 0 && (v1[0] & RDOF_MMDVM_SIMPLEX),
+          "v1 D-STAR %02x %02x %02x %02x", v1[0], v1[1], v1[3], v1[9]);
+    CHECK(rdof_mmdvm_config_v2(&c, 1, RDOF_MODE_DSTAR, true, v2) == 37 && v2[1] == RDOF_DSTAR_ENABLED &&
+              v2[4] == 1 && v2[9] == 255 && v2[13] == 0,
+          "v2 D-STAR %02x %02x %02x", v2[1], v2[4], v2[9]);
+    CHECK(rdof_mmdvm_unanswered(RDOF_MMDVM_DSTAR_HEADER) && rdof_mmdvm_unanswered(RDOF_MMDVM_DSTAR_DATA) &&
+              rdof_mmdvm_unanswered(RDOF_MMDVM_DSTAR_EOT) && !rdof_mmdvm_unanswered(RDOF_MMDVM_DSTAR_LOST),
+          "D-STAR frames go unanswered");
 
     uint8_t fq[14];
     CHECK(rdof_mmdvm_set_freq_payload(0x1B7D1A6C, 0xFFFFFFFF, 0x1FF, fq) == 14, "freq len");

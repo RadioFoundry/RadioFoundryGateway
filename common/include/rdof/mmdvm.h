@@ -26,6 +26,13 @@ extern "C" {
 #define RDOF_MMDVM_SET_MODE 0x03
 #define RDOF_MMDVM_SET_FREQ 0x04
 #define RDOF_MMDVM_SEND_CWID 0x0A
+/* D-STAR: the modem hears a header as its 41 bytes (flags, RPT2, RPT1, UR, MY, suffix, CRC; FEC already undone)
+ * and each voice frame as 12 bytes (9 of AMBE, 3 of slow data), either followed by RSSI hi, lo when the modem
+ * measures it; it takes them to send the same way, without the RSSI. EOT ends a transmission (no payload). */
+#define RDOF_MMDVM_DSTAR_HEADER 0x10
+#define RDOF_MMDVM_DSTAR_DATA 0x11
+#define RDOF_MMDVM_DSTAR_LOST 0x12
+#define RDOF_MMDVM_DSTAR_EOT 0x13
 #define RDOF_MMDVM_DMR_DATA1 0x18
 #define RDOF_MMDVM_DMR_LOST1 0x19
 #define RDOF_MMDVM_DMR_DATA2 0x1A
@@ -44,9 +51,11 @@ extern "C" {
 #define RDOF_MMDVM_NAK 0x7F
 
 #define RDOF_MODE_IDLE 0
+#define RDOF_MODE_DSTAR 1
 #define RDOF_MODE_DMR 2
 #define RDOF_MODE_P25 4
 #define RDOF_MODE_NXDN 5
+#define RDOF_DSTAR_ENABLED 0x01
 #define RDOF_DMR_ENABLED 0x02
 #define RDOF_P25_ENABLED 0x08
 #define RDOF_NXDN_ENABLED 0x10

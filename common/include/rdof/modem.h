@@ -56,8 +56,9 @@ typedef struct rdof_modem {
     /* An unanswered command (DMR data ...) NAKed. */
     void (*on_nak)(void *ctx, uint8_t command, int err);
     void *cb_ctx;
-    /* P25 and NXDN frames the modem hears (reader context): RDOF_MMDVM_P25_HDR / _LDU / _LOST, RDOF_MMDVM_NXDN_DATA /
-     * _LOST and the payload as it came (rdof/mmdvm.h). May be NULL. */
+    /* P25, NXDN and D-STAR frames the modem hears (reader context): RDOF_MMDVM_P25_HDR / _LDU / _LOST,
+     * RDOF_MMDVM_NXDN_DATA / _LOST, RDOF_MMDVM_DSTAR_HEADER / _DATA / _LOST / _EOT and the payload as it came
+     * (rdof/mmdvm.h). May be NULL. */
     void (*on_frame)(void *ctx, uint8_t command, const uint8_t *payload, size_t len);
 } rdof_modem_t;
 
@@ -117,7 +118,8 @@ bool rdof_radio_tune(rdof_radio_t *r, uint32_t freq, int cc, int power);
 bool rdof_radio_tune_duplex(rdof_radio_t *r, uint32_t rx, uint32_t tx, int cc, int power);
 /* Simplex on freq with RDOF_MMDVM_DCDM: both slots, direct mode (a modem that rdof_dcdm_capable says takes it). */
 bool rdof_radio_tune_dcdm(rdof_radio_t *r, uint32_t freq, int cc, int power);
-/* Duplex on rx / tx in mode (RDOF_MODE_DMR at cc, RDOF_MODE_P25, RDOF_MODE_NXDN): that mode alone enabled. */
+/* rx / tx in mode (RDOF_MODE_DMR at cc, RDOF_MODE_P25, RDOF_MODE_NXDN, RDOF_MODE_DSTAR): that mode alone enabled.
+ * Duplex, or simplex when rx == tx. */
 bool rdof_radio_tune_mode(rdof_radio_t *r, uint32_t rx, uint32_t tx, int mode, int cc, int power);
 /* dBm for a raw RSSI (-1 = none); false when there's no conversion. */
 bool rdof_radio_rssi(const rdof_radio_t *r, int raw, uint32_t freq, int *dbm);

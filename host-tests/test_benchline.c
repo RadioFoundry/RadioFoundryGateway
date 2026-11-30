@@ -28,6 +28,18 @@
 #include "rdof/mmdvm.h"
 #include "rdof/pdu.h"
 
+/* D-STAR's header CRC (CRC-16/X-25), for a test header */
+static uint16_t dstar_crc(const uint8_t *p, size_t n)
+{
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= p[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0x8408) : (uint16_t)(crc >> 1);
+    }
+    return (uint16_t)~crc;
+}
+
 static int checks, failures;
 
 #define CHECK(cond, ...)                                                                                     \
@@ -3323,9 +3335,20 @@ static void test_repeater(void)
     CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "--mode p25"), "no P25 here: %s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
+                "\"mode\":\"ysf\"}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "dmr, p25, nxdn or dstar"), "an unknown mode: %s", out);
+    rdof_bl_closed(bl, c, now);
+    /* one frequency: D-STAR's parrot only */
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.5,\"tx\":438.5,"
+                "\"mode\":\"p25\"}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "separate RX and TX frequencies"), "P25 on one frequency: %s", out);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.5,\"tx\":438.5,"
                 "\"mode\":\"dstar\"}}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "dmr, p25 or nxdn"), "an unknown mode: %s", out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "--mode dstar"), "no D-STAR here: %s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
                 "\"mode\":\"nxdn\",\"beacon\":2}}", now);
@@ -3336,12 +3359,13 @@ static void test_repeater(void)
 
     /* a platform whose modem runs them (rdofradio --mmdvm): info lists them, and a P25 job reports its frames */
     rdof_bl_platform_t pm = PLAT;
-    pm.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN);
+    pm.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR);
     bl = rdof_bl_new(&pm);
     memset(&rp, 0, sizeof rp);
     c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"repeater_modes\":[\"dmr\",\"p25\",\"nxdn\"]"), "info: %.400s", strstr(out, "repeater_modes"));
+    CHECK(strstr(out, "\"repeater_modes\":[\"dmr\",\"p25\",\"nxdn\",\"dstar\"]"), "info: %.400s",
+          strstr(out, "repeater_modes"));
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
                 "\"mode\":\"p25\",\"seconds\":1,\"json\":true}}", now);
@@ -3371,6 +3395,61 @@ static void test_repeater(void)
     CHECK(sum && strstr(sum, "\\\"ldu1\\\": 2") && strstr(sum, "\\\"ldu2\\\": 2") &&
               strstr(sum, "\\\"hdu\\\": 1") && strstr(sum, "\\\"tdu\\\": 1") && strstr(sum, "\\\"lost\\\": 1"),
           "the P25 summary: %s", sum ? sum : "(none)");
+    rdof_bl_closed(bl, c, now);
+
+    /* a D-STAR parrot on one frequency: the header's fields, each voice frame's AMBE and slow data, the EOT. The
+       modem hears the input itself (rdofradio --mmdvm): no receiver channel there. */
+    rdof_bl_free(bl);
+    pm.rpt_own_rx = true;
+    bl = rdof_bl_new(&pm);
+    memset(&rp, 0, sizeof rp);
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.1125,\"tx\":438.1125,"
+                "\"mode\":\"dstar\",\"seconds\":1,\"json\":true}}", now);
+    rdof_bl_rpt_ev_t hd = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 77,
+                           .cmd = RDOF_MMDVM_DSTAR_HEADER, .frame_len = 41};
+    memcpy(hd.frame, "\0\0\0DIRECT  DIRECT  CQCQCQ  N4NQV   DM32", 39);
+    const uint16_t crc = dstar_crc(hd.frame, 39);
+    hd.frame[39] = (uint8_t)crc, hd.frame[40] = (uint8_t)(crc >> 8);
+    n = 0;
+    sent = false;
+    for (int i = 0; i < 300 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        if (rp.open && rp.polls > 2 && !sent) {
+            sent = true;
+            rp.ev[rp.nev++] = hd;
+            hd.frame[30] ^= 1; /* a second header, its CRC failing */
+            rp.ev[rp.nev++] = hd;
+            for (int k = 0; k < 3; k++) {
+                rdof_bl_rpt_ev_t f = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 70 + k,
+                                      .cmd = RDOF_MMDVM_DSTAR_DATA, .frame_len = 12};
+                for (int b = 0; b < 12; b++)
+                    f.frame[b] = (uint8_t)(0x10 * k + b);
+                rp.ev[rp.nev++] = f;
+            }
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = -1,
+                                                 .cmd = RDOF_MMDVM_DSTAR_EOT};
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_KEY, .keyed = true};
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_KEY, .keyed = false};
+        }
+        n = drain_all(bl, c, out, sizeof out, n);
+    }
+    CHECK(rp.cfg.mode == RDOF_MODE_DSTAR && rp.cfg.rx_hz == 438112500 && rp.cfg.tx_hz == 438112500 &&
+              strstr(out, "\"exit\":0"), "the D-STAR job: mode %d %.300s", rp.cfg.mode, out);
+    CHECK(strstr(out, "rfg D-STAR parrot 438.1125 MHz"), "its log: %.600s", out);
+#if defined(RDOF_RUST) && RDOF_RUST
+    CHECK(strstr(out, "\\\"my\\\": \\\"N4NQV   \\\", \\\"sfx\\\": \\\"DM32\\\", \\\"ur\\\": \\\"CQCQCQ  \\\"") &&
+              strstr(out, "\\\"crc_ok\\\": true") && strstr(out, "\\\"crc_ok\\\": false"),
+          "the headers: %.2000s", out);
+#endif
+    CHECK(strstr(out, "\\\"ambe\\\": \\\"101112131415161718\\\", \\\"sd\\\": \\\"191a1b\\\", \\\"rssi\\\": 71") &&
+              strstr(out, "\\\"eot\\\": true"), "the voice frames: %.2000s", out);
+    sum = strstr(out, "\\\"summary\\\"");
+    CHECK(sum && strstr(sum, "\\\"mode\\\": \\\"dstar\\\", \\\"headers\\\": 2, \\\"frames\\\": 3, \\\"eot\\\": 1"),
+          "the D-STAR summary: %s", sum ? sum : "(none)");
+#if defined(RDOF_RUST) && RDOF_RUST
+    CHECK(sum && strstr(sum, "\\\"crc_bad\\\": 1"), "a bad CRC counted: %s", sum ? sum : "(none)");
+#endif
     rdof_bl_closed(bl, c, now);
     rdof_bl_free(bl);
 }
