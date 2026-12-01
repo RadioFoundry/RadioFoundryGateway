@@ -301,7 +301,10 @@ struct rdof_bl {
     int holder;               /* the modem: a session's hold (its index), -1 none */
     rdof_bl_freq_t f[RDOF_BL_FREQS];
     int nf;
-    /* the burst queue */
+    /* the burst queue, under its own lock: the DSP's rdof_bl_burst never waits for mu, which a tick holds while a
+     * trigger cuts its channel from the history (an envelope's 0.5 s of input on a W12 stalled the DSP a burst, and
+     * its input ring overflowed) */
+    pthread_mutex_t qmu;
     rdof_bl_burst_t q[RDOF_BL_BURSTQ];
     int qh, qn;
     long qdrops;
@@ -547,6 +550,7 @@ rdof_bl_t *rdof_bl_new(const rdof_bl_platform_t *p)
         return NULL;
     bl->p = *p;
     pthread_mutex_init(&bl->mu, NULL);
+    pthread_mutex_init(&bl->qmu, NULL);
     bl->holder = -1;
     bl->tx_conn = -1;
     for (int p = 0; p < 2; p++)
@@ -555,6 +559,7 @@ rdof_bl_t *rdof_bl_new(const rdof_bl_platform_t *p)
     bl->strbuf = RDOF_BL_MALLOC(RDOF_BL_LINE_MAX + 64);
     if (!bl->strbuf) {
         pthread_mutex_destroy(&bl->mu);
+        pthread_mutex_destroy(&bl->qmu);
         free(bl);
         return NULL;
     }
@@ -711,6 +716,7 @@ void rdof_bl_free(rdof_bl_t *bl)
     free(bl->strbuf);
     free(bl->ig);
     pthread_mutex_destroy(&bl->mu);
+    pthread_mutex_destroy(&bl->qmu);
     free(bl);
 }
 
@@ -902,14 +908,14 @@ void rdof_bl_burst(rdof_bl_t *bl, const rdof_bl_burst_t *b)
 {
     if (!bl || bl->n_bursts <= 0)
         return;
-    lock(bl);
+    pthread_mutex_lock(&bl->qmu);
     if (bl->qn == RDOF_BL_BURSTQ) {
         bl->qdrops++;
     } else {
         bl->q[(bl->qh + bl->qn) % RDOF_BL_BURSTQ] = *b;
         bl->qn++;
     }
-    unlock(bl);
+    pthread_mutex_unlock(&bl->qmu);
 }
 
 /* ── requests ─────────────────────────────────────────────────────────────── */
@@ -5900,13 +5906,26 @@ static void bursts_done(rdof_bl_t *bl, conn_t *c, const char *reason, double now
 
 static void tick_bursts(rdof_bl_t *bl, double now)
 {
-    if (bl->qn) {
-        rdof_bl_window_t w;
-        get_window(bl, &w);
-        bl->burst_tol_ppm = w.ppm_tol;
-    }
-    while (bl->qn) {
-        const rdof_bl_burst_t *b = &bl->q[bl->qh];
+    bool first = true;
+    for (;;) {
+        rdof_bl_burst_t q;
+        pthread_mutex_lock(&bl->qmu);
+        const bool any = bl->qn > 0;
+        if (any) {
+            q = bl->q[bl->qh];
+            bl->qh = (bl->qh + 1) % RDOF_BL_BURSTQ;
+            bl->qn--;
+        }
+        pthread_mutex_unlock(&bl->qmu);
+        if (!any)
+            break;
+        if (first) {
+            rdof_bl_window_t w;
+            get_window(bl, &w);
+            bl->burst_tol_ppm = w.ppm_tol;
+            first = false;
+        }
+        const rdof_bl_burst_t *b = &q;
         for (int i = 0; i < RDOF_BL_CONNS; i++) {
             conn_t *c = &bl->c[i];
             if (c->state == C_ACTIVE && c->ch == b->ch &&
@@ -5917,8 +5936,6 @@ static void tick_bursts(rdof_bl_t *bl, double now)
                 run_heard(bl, c, b);
         }
         ig_heard(bl, b, now);
-        bl->qh = (bl->qh + 1) % RDOF_BL_BURSTQ;
-        bl->qn--;
     }
     for (int i = 0; i < RDOF_BL_CONNS; i++) {
         conn_t *c = &bl->c[i];

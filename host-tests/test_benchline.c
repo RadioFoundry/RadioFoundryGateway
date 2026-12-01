@@ -80,9 +80,28 @@ static struct {
     bool trusted;          /* the window says so, with a die temperature (test_track) */
     bool unsettled;        /* the die temperature hasn't settled yet (test_track) */
     int holds;             /* ticks that asked for the correction to be held */
+    rdof_bl_t *probe;      /* test_burst_lock: a burst handed in from another thread during a window read */
+    volatile int probe_done;
 } ft = {.center = NAN, .gain = NAN};
+static void *probe_burst(void *arg)
+{
+    const rdof_bl_burst_t b = {.ch = 1, .t = 1.8e9, .dt = RDOF_BL_VOICE_SYNC, .slot = 1, .family = 1, .cc = 1};
+    rdof_bl_burst(arg, &b);
+    ft.probe_done = 1;
+    return NULL;
+}
 static void f_window(void *ctx, rdof_bl_window_t *w)
 {
+    if (ft.probe) { /* the engine's lock is held here: the DSP's burst mustn't wait for it */
+        rdof_bl_t *pb = ft.probe;
+        ft.probe = NULL;
+        pthread_t th;
+        pthread_create(&th, NULL, probe_burst, pb);
+        for (int i = 0; i < 1000 && !ft.probe_done; i++)
+            usleep(1000);
+        CHECK(ft.probe_done, "a burst handed in while the engine's lock is held went in at once");
+        pthread_detach(th); /* stuck until the lock goes, when it does wait: test_burst_lock waits for it after */
+    }
     const double c = isnan(ft.center) ? 438.225e6 : ft.center;
     const bool running = ft.down <= 0;
     if (!running)
@@ -1199,6 +1218,34 @@ static void env_burst_at(rdof_bl_t *bl, uint64_t start_sc, double t)
     rdof_bl_burst_t b = {.ch = 1, .t = t, .pos48 = (int64_t)(start_sc / 16), .level_dbfs = -10, .dt = 1, .family = 1,
                          .cc = 2};
     rdof_bl_burst(bl, &b);
+}
+
+/* A burst from the DSP doesn't wait for a tick: a tick holds the engine's lock through a trigger's work (an
+ * envelope's 0.5 s of input on a W12, its DSP stalled and its input ring overflowed) */
+static void test_burst_lock(void)
+{
+    rdof_bl_t *bl = rdof_bl_new(&PLAT);
+    const double now = 1000;
+    int c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.1125, \"seconds\": 10}", now);
+    /* a burst queued: the tick reads the window for it under the lock, and another comes in from the probe then */
+    const rdof_bl_burst_t b = {.ch = 1, .t = 1.8e9 - 0.06, .dt = RDOF_BL_VOICE_SYNC, .slot = 1, .family = 1, .cc = 1};
+    rdof_bl_burst(bl, &b);
+    ft.probe_done = 0;
+    ft.probe = bl;
+    rdof_bl_tick(bl, now);
+    for (int i = 0; i < 1000 && !ft.probe_done; i++)
+        usleep(1000);
+    CHECK(!ft.probe && ft.probe_done, "the probe ran");
+    ft.probe = NULL;
+    rdof_bl_tick(bl, now + 0.1);
+    static char out[1 << 14];
+    drain(bl, c, out, sizeof out);
+    int n = 0;
+    for (const char *q = out; (q = strstr(q, "\"sync\":\"MS_VOICE\"")); q++)
+        n++;
+    CHECK(n == 2, "both bursts came out: %s", out);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_free(bl);
 }
 
 static void test_envelope(void)
@@ -4806,6 +4853,7 @@ int main(int argc, char **argv)
         return serve(atoi(argv[2]), atof(argv[3]));
     test_ops();
     test_trigger();
+    test_burst_lock();
     test_envelope();
     test_ramp(false);
     test_ramp(true);
