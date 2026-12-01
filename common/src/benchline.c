@@ -6796,13 +6796,14 @@ static void tick_trigger(rdof_bl_t *bl, conn_t *c, double now)
     if (t->track)
         track_snap(bl, t, &w);
     const uint64_t g = (uint64_t)(t->ntaps - 1) / 2, d = (uint64_t)t->d;
-    /* twice the input since the last tick, so it catches up, at most 0.5 s of it: the lock is held. 0.25 s fell
-     * behind on a W12 at 384 kS/s, whose ticks come 0.3 to 0.7 s apart there */
+    /* twice the input since the last tick, so it catches up, at most 2 s of it: the lock is held (the DSP never
+     * takes it; a second of a W12's input is some 40 ms of its core 0). Its ticks come up to 0.6 s apart: at most
+     * 0.5 s a tick, an envelope 1 s back in a 2 s history fell off its end 0.8 s into a key-up (2026-11-30) */
     double dt = t->last_tick > 0 ? now - t->last_tick : 0.02;
     if (t->last_tick > 0 && dt > t->tick_max_s)
         t->tick_max_s = dt;
     t->last_tick = now;
-    dt = dt < 0.02 ? 0.02 : dt > 0.25 ? 0.25 : dt;
+    dt = dt < 0.02 ? 0.02 : dt > 1.0 ? 1.0 : dt;
     long budget = (long)(2 * dt * w.fs) + RDOF_BL_IQ_CHUNK;
     while (budget > 0) {
         if (t->fired && t->next_out - g >= t->end_sc) {

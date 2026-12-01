@@ -1199,12 +1199,14 @@ static void test_chan(bool run)
 
 /* ── a bursts stream's envelope: segments with their edges, tied to their bursts ── */
 
+static int env_tick_ms = 10; /* a tick every this many ms of signal */
 static size_t env_run(rdof_bl_t *bl, int c, double *now, double ms, float amp, char *all, size_t total, size_t cap)
 {
+    static long put_ms; /* across calls: a tick interval longer than a call's signal spans calls */
     for (double t = 0; t < ms - 0.5; t += 1) {
         put_tone(1, -112500, amp);
-        if (((long)t + 1) % 10 == 0) {
-            *now += 0.01;
+        if (++put_ms % env_tick_ms == 0) {
+            *now += env_tick_ms / 1000.0;
             rdof_bl_tick(bl, *now);
             total += drain(bl, c, all + total, cap - total);
         }
@@ -1220,10 +1222,13 @@ static void env_burst_at(rdof_bl_t *bl, uint64_t start_sc, double t)
     rdof_bl_burst(bl, &b);
 }
 
-/* A W12's envelope: a 2 s history, the floor from 1 s back, a 1.5 s key-up of bursts with --ramp, a tick every 10
- * ms. It keeps up: no gap in its outputs (one fell behind the history 0.8 s into a key-up, 2026-11-30) */
-static void test_envelope_keyup(void)
+/* A W12's envelope: a 2 s history, the floor from 1 s back, a 1.5 s key-up of bursts with --ramp, a tick every
+ * tick_ms. It keeps up: no gap in its outputs. A W12's line ticks came up to 0.6 s apart, and at 0.5 s of input a
+ * tick its envelope fell behind the history 0.8 s into a key-up (2026-11-30) */
+static void test_envelope_keyup(int tick_ms)
 {
+    const uint32_t rng0 = rng; /* the noise after it as without it: a later test's thresholds were set on that */
+    env_tick_ms = tick_ms;
     rdof_bl_t *bl = rdof_bl_new(&PLAT);
     double now = 2600;
     static char all[1 << 20];
@@ -1249,14 +1254,16 @@ static void test_envelope_keyup(void)
     char v[64];
     CHECK(done && field(done, "gap_samples", v, sizeof v) && atol(v) == 0, "no gap: %.1500s", done ? done : all);
     CHECK(done && strstr(done, "\"reader\":{\"out_waits\":0,") && field(done, "slack_min_ms", v, sizeof v) &&
-              atof(v) > 500, "the reader kept ahead: %.1500s", done ? done : all);
+              atof(v) > 100, "ticks %d ms apart: the reader kept ahead: %.1500s", tick_ms, done ? done : all);
     int n = 0;
     for (const char *p = all; (p = strstr(p, "{\"segment\"")); p++)
         n += !!strstr(p, "\"open_start\":false") && strstr(p, "\"open_start\":false") < strchr(p, '\n');
-    CHECK(n == 25, "25 whole segments, got %d", n);
+    CHECK(n == 25, "ticks %d ms apart: 25 whole segments, got %d", tick_ms, n);
     rdof_bl_closed(bl, c, now);
     rdof_bl_ring_free(&ring);
     rdof_bl_free(bl);
+    env_tick_ms = 10;
+    rng = rng0;
 }
 
 /* A burst from the DSP doesn't wait for a tick: a tick holds the engine's lock through a trigger's work (an
@@ -4894,7 +4901,8 @@ int main(int argc, char **argv)
     test_trigger();
     test_burst_lock();
     test_envelope();
-    test_envelope_keyup();
+    test_envelope_keyup(10);
+    test_envelope_keyup(600);
     test_ramp(false);
     test_ramp(true);
     test_raw_capture();
