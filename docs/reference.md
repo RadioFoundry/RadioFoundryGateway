@@ -1010,8 +1010,9 @@ channelizer's own FFT). Noise alone reads 1 to 2.
   at gives the error. The USB driver stamps each transfer (the LR2021 each read) with esp_timer and the samples sent;
   the least late arrival in each 10 s bin tracks the stream, and those minima are fitted with a line over up to 30
   minutes. A bin more than 200 us off the line means samples were dropped: the fit starts over. The board's own
-  crystal is taken out with netclock's rate (`netclock_rate`). The fit is the learned value once the board has
-  settled, its error is 0.3 ppm or better and it spans 5 minutes.
+  crystal is taken out with netclock's rate (`netclock_rate`), averaged over 5 minutes; the average starts again
+  at netclock's first fit of the boot, and what it hasn't caught up on yet counts in the error. The fit is the
+  learned value once the board has settled, its error is 0.3 ppm or better and it spans 5 minutes.
 - **The AFC**, only with no time reference at all. Every 5 s the board takes the channels with a burst in the last
   30 s; when two or more agree within 1 ppm of their median, the median is the estimate. A heard carrier's AFC is
   that transmission's error plus the board's, and on a bench it is the radio under test, so with a reference it's
