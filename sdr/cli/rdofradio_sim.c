@@ -186,6 +186,20 @@ int rdofradio_sim_tx(const char *path, char *err, size_t cap)
     return 0;
 }
 
+/* --sim-tx-stall AT_S:MS: the device's write blocks MS once, AT_S into the stream (a Pluto's DMA stall) */
+static double stall_at = -1, stall_s;
+
+int rdofradio_sim_tx_stall(const char *spec, char *err, size_t cap)
+{
+    double at, ms;
+    if (sscanf(spec, "%lf:%lf", &at, &ms) != 2 || at < 0 || ms <= 0 || ms > 10000) {
+        snprintf(err, cap, "--sim-tx-stall AT_S:MS (the transmit stream's write blocks MS once, AT_S in)");
+        return -1;
+    }
+    stall_at = at, stall_s = ms / 1000;
+    return 0;
+}
+
 static int sim_source(int port, const char *spec, char *err, size_t cap)
 {
     const char *colon = strrchr(spec, ':');
@@ -338,6 +352,11 @@ static int s_write(rdofradio_dev_t *d, const rdof_cf_t *x, int n, long timeout_u
     if (first)
         s->tx_on = true, s->tx_t0 = elapsed(s);
     const uint64_t ahead = (uint64_t)(SIM_TX_AHEAD_S * d->tx_rate);
+    if (stall_at >= 0 && (double)s->tx_pos >= stall_at * d->tx_rate) {
+        fprintf(stderr, "sim: the transmit write blocks %.0f ms\n", 1e3 * stall_s);
+        nap(stall_s);
+        stall_at = -1;
+    }
     uint64_t due;
     while (s->tx_pos > (due = tx_due(s)) + ahead)
         nap((double)(s->tx_pos - due - ahead) / d->tx_rate);

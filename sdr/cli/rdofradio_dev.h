@@ -133,5 +133,6 @@ int rdofradio_sim_source2(const char *spec, char *err, size_t cap);
 void rdofradio_sim_chz(rdof_chzhw_io_t *io);
 void rdofradio_sim_duc(rdof_chzhw_io_t *io);
 int rdofradio_sim_tx(const char *path, char *err, size_t cap);
+int rdofradio_sim_tx_stall(const char *spec, char *err, size_t cap);
 
 #endif

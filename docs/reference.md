@@ -1248,6 +1248,11 @@ transmitting, the outbound on the 30 ms grid; half duplex sent back a whole call
   that waited counts: working through a backlog the device still holds loses nothing.
 - **SoapySDR** has no guard: a writer stall lets the device run dry and the stream moves one buffer later; idle,
   rdofradio takes it out ("transmit: ... ms of delay taken out").
+- **The transmit ring** between the loop and the writer holds its 50 ms lead. A writer stall adds to it; unkeyed,
+  the excess is taken out, in half duplex too (above, "delay taken out"; full duplex also moves the modem's place
+  while keyed). A Pluto in half duplex kept every stall before (2026-12-01): up 8 hours, its ring held 2.7 s, and a
+  bench job's gain went up and down that long before its samples went out. The TX gain stays keyed until the
+  ring's last keyed sample is out (`-v`'s status line shows the ring).
 - **Slots** are numbered by aligned timing ([slot-timing.md](spec/slot-timing.md)): a handheld's TSx burst falls
   under outbound TSx and is repeated on TSx.
 - **Bandwidth.** A Pluto over USB 2 streams about 3.5 to 4 MS/s each way in full duplex. The modulator's phase table

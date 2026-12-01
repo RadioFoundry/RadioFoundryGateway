@@ -345,6 +345,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME measure_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(measure_e2e PROPERTIES TIMEOUT 120)
+    # the transmit ring after a writer stall, half duplex (--sim-tx-stall): the excess taken out once unkeyed
+    add_test(NAME tx_ring_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx_ring.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tx_ring_e2e PROPERTIES TIMEOUT 60)
     # the Pluto's FPGA channelizer (--sim-sdr's block) with a USB radio transmitting: --split-tx, two split
     # repeaters from a --config, --mmdvm; e2e_288k.cu8 heard through the block
     add_test(NAME fpga_usb_tx_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fpga_usb_tx.py

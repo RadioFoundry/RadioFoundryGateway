@@ -175,6 +175,7 @@ static int no_sim(char *err, size_t cap)
 #define rdofradio_sim_source(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_source2(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_tx(path, err, cap) no_sim(err, cap)
+#define rdofradio_sim_tx_stall(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_open(setup, err, cap) (no_sim(err, cap), (rdofradio_dev_t *)NULL)
 #define rdofradio_sim_chz(io) ((void)(io)) /* never: FX.sim needs --sim-sdr */
 #define rdofradio_sim_duc(io) ((void)(io))
@@ -596,7 +597,7 @@ static void usage(void)
             "                 [--sim-ext PATH [--sim-fast] [--sim-ext-loss P] [--sim-ext-err P]]\n"
             "                 [--state-dir DIR] [--seconds S] [-v] (a trunked site's air simulated, rdofradio_t3.h)\n"
             "--soapy takes --setting KEY=VALUE, repeated: the driver's own (an RTL-SDR's biastee=true)\n"
-            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-iq2 FILE:MHZ] [--sim-tx FILE]: for tests with no RF)\n",
+            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-iq2 FILE:MHZ] [--sim-tx FILE] [--sim-tx-stall AT_S:MS]: for tests with no RF)\n",
 #if defined(RDOF_SOAPY) && defined(RDOF_IIO)
             "--soapy ARGS | --iio URI | --file RX[,TX]"
 #elif defined(RDOF_SOAPY)
@@ -8057,6 +8058,13 @@ int main(int argc, char **argv)
                 return 2;
             }
             sim_iq = true;
+        } else if (!strcmp(a, "--sim-tx-stall")) {
+            NEXT();
+            char e[160];
+            if (rdofradio_sim_tx_stall(v, e, sizeof e)) {
+                fprintf(stderr, "%s\n", e);
+                return 2;
+            }
         } else if (!strcmp(a, "--sim-tx")) {
             NEXT();
             char e[160];
@@ -9352,7 +9360,11 @@ int main(int argc, char **argv)
             R.cal = 2;
         }
         if (keyed) {
-            keyed_until = (double)(txn + ntx) / txrate + 0.3; /* past the device's buffers */
+            /* past the ring and the device's buffers: the gain follows the samples out, not their writing */
+            pthread_mutex_lock(&W.mu);
+            const int64_t ring = W.head - W.tail;
+            pthread_mutex_unlock(&W.mu);
+            keyed_until = (double)(txn + ntx + ring) / txrate + 0.3;
             const int cdb = atomic_load(&bench_atten_cdb);
             if (hot && cdb != keyed_cdb) { /* a bench job took or left it while keyed */
                 keyed_cdb = cdb;
@@ -9389,8 +9401,10 @@ int main(int argc, char **argv)
         /* The transmit path's delay drifts: a stall in the writer lets the device run dry, and all that follows goes out
          * that much later. With the device's buffers full, the ring holds that much more: its floor over half a second,
          * against the floor just after the calibration, is the drift. Unkeyed, the ring holds zeros only, and the
-         * excess is taken out (the newest samples, past what the writer may be reading); keyed, the modem follows it. */
-        if (R.full) {
+         * excess is taken out (the newest samples, past what the writer may be reading); keyed, a full-duplex modem
+         * follows it. Half duplex too: the excess grows with each stall and is never read back, so a Pluto up for hours
+         * had its ring full (2.7 s), and a bench job's gain went up and down that long before its samples went out. */
+        {
             pthread_mutex_lock(&W.mu);
             int64_t fill = W.head - W.tail;
             if (fill < R.ring_min)
@@ -9414,7 +9428,8 @@ int main(int argc, char **argv)
                             say("transmit: %.1f ms of delay taken out (the writer had fallen behind)\n", 1e3 * (double)cut / txrate);
                         }
                     }
-                    R.m.tx_late48 = R.cal48 + drift * 48000 / (int64_t)txrate;
+                    if (R.full) /* half duplex: the modem's place is the air MS calibration's (ms_late) */
+                        R.m.tx_late48 = R.cal48 + drift * 48000 / (int64_t)txrate;
                 }
                 R.ring_min = INT64_MAX;
                 R.ring_win = (double)total / rate;
