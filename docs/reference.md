@@ -1028,14 +1028,15 @@ How it's applied:
 - **The temperature table** (netclock's `nc_tcal_t`, NVS namespace `rdof_ppm`, key `cal` plus a hash of the tuner's
   serial): once settled, the sample clock's value goes into the 2 C bin for the die's temperature, averaged with
   what the bin had, at most every 2 hours a bin in a run. At boot the table at the die's temperature (interpolated)
-  sets the chip and the channels; until the run learns its own, a settled board follows the table as the room
-  changes (when it differs by 0.25 ppm). The board's die stands in for the room: neither the RTL2832U nor the
-  R820T has a documented temperature sensor.
+  sets the chip and the channels; until the run learns its own, the board follows the table as the room
+  changes (when it differs by 0.25 ppm): an RTL once settled, the LR2021 (its crystal on the board) from boot, as the
+  die warms. The board's die stands in for the room: neither the RTL2832U nor the R820T has a documented temperature
+  sensor.
 - **Settled** means the die temperature stayed within 3 C and the sample rate over the last 5 minutes within
   0.2 ppm, for 10 minutes (netclock's `nc_settle_t`). The die went from 41 to 51 C over the first 10 minutes on the
   bench while the rate moved 1.2 ppm. Nothing is saved before.
 - **Tolerance:** each report gives `ppm_tol` (from the source: the clock fit's error and recent drift, 1 ppm for the
-  AFC, 0.5 for the table) and `freq_tol_hz` at its frequency.
+  AFC, 0.5 for the table, 1 while not settled) and `freq_tol_hz` at its frequency.
 - The RTL's sample frequency register stays 0 (`fixed_sample_rate`): on an R820T dongle it didn't follow its formula
   (+10 moved the rate by -3.4 ppm, [rtlsdr.md](spec/rtlsdr.md) D1.8).
 - Sign: in the RTL convention (librtlsdr, SoapySDR) a positive ppm fixes a fast crystal.

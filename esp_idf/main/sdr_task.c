@@ -1045,14 +1045,15 @@ static void ppm_start(const char *serial)
 }
 
 /* With nothing learned of its own yet (no AFC estimate held, the sample clock not trusted), the chip and channels
- * follow what the table expects as the room warms or cools. Only once settled: the table is the board's die
+ * follow what the table expects as the room warms or cools. An RTL only once settled: the table is the board's die
  * against the dongle's settled error, and the dongle has no thermometer of its own, so while either warms (a
- * dongle just plugged in starts cold, whatever the die reads) the table can't say where its crystal is. Under
- * rx_lock. */
+ * dongle just plugged in starts cold, whatever the die reads) the table can't say where its crystal is. The
+ * LR2021's crystal is on the board, warming with the die: it follows from boot (a W12 that held the value it booted
+ * cold with was 3 ppm off 12 C later, 2026-11-30). Under rx_lock. */
 static void cal_follow(void)
 {
     double want;
-    if (!settled || xtal_trusted || ppm.steady_s >= RDOF_PPM_APPLY_S || !nc_tcal_get(&cal, die_c, &want))
+    if ((!settled && g_scfg.frontend != RDOF_FE_LR2021) || xtal_trusted || ppm.steady_s >= RDOF_PPM_APPLY_S || !nc_tcal_get(&cal, die_c, &want))
         return;
     const double now = isnan(rdof_ppm_learned(&ppm)) ? ppm_assumed : rdof_ppm_learned(&ppm);
     if (isnan(now) || fabs(want - now) < CAL_FOLLOW_PPM)
@@ -1125,7 +1126,8 @@ static void tol_tick(double t)
     } else if (!isnan(learned)) {
         tol = RDOF_PPM_AGREE, ref = "radios";
     } else if (!strcmp(assumed_src, "table")) {
-        tol = RATE_STORED_ERR_PPM; /* learned from the clock at this temperature, before */
+        /* learned from the clock at this temperature, before; while warming the crystal lags the die */
+        tol = settled ? RATE_STORED_ERR_PPM : 2 * RATE_STORED_ERR_PPM;
     } else if (!strcmp(assumed_src, "kept")) {
         tol = 2 * RATE_STORED_ERR_PPM;
     }
