@@ -625,7 +625,9 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   (dBFS to dBm, rough: the floor taken as thermal noise in `bw` with a 3 dB noise figure; `dbm_source` "noise"),
   `clip_pct`, `segments`, `segments_dropped`, `power_steps`, `overlaps` (bursts starting under 27.5 ms after the one
   before) and `overlap_ms` (at most 16), `unexplained_carrier` (`[up_ms, unexplained_ms]` of each segment with over
-  5 ms, at most 16) and `unexplained_ms`, `gap_samples`. `info`'s `features` says `bursts_envelope`. The cut costs
+  5 ms, at most 16) and `unexplained_ms`, `gap_samples`, and `reader`: how its reader kept up with the history
+  (`out_waits`, ticks it stopped for the client's output room; `tick_max_ms`, the longest between two ticks;
+  `slack_min_ms`, the least it was ahead of the history's oldest sample, -1 from a channel tap). `info`'s `features` says `bursts_envelope`. The cut costs
   what a `trigger`'s does (about 20 multiplies a wideband sample); `listen` takes no envelope.
 - `capture` with `"raw": true` sends the ADC's own samples, cs16 (int16 I, Q; 12 bits, LSB aligned, full scale 2048), at the front
   end's rate, nothing filtered: `rfgbench.py capture --raw`. `seconds` long, from when it starts: no pre-roll, and no history

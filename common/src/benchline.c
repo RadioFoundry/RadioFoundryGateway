@@ -191,6 +191,11 @@ typedef struct {
     rdof_benv_t *env;
     rdof_bramp_t *ramp;       /* and with "ramp": each output kept for the bursts' PA ramps */
     long clip_now, clip_prev; /* the chunk's inputs at the rails so far; at the last output */
+    /* how its reader kept up (an envelope's summary): ticks it stopped for the client's output room, the longest
+     * between two ticks, the least it was ahead of the history's oldest sample (in its inputs; -1 none yet) */
+    long out_waits;
+    double tick_max_s;
+    int64_t slack_min;
 } trig_t;
 
 #define TRACK_SNAPS 32
@@ -5401,6 +5406,7 @@ static bool env_open(rdof_bl_t *bl, conn_t *c, int root, const rdof_bl_window_t 
         t->d = d;
         t->cs.h = -1;
         t->port = cport(c);
+        t->slack_min = -1;
         t->ntaps = chan ? 1 : 8 * d + 1;
         t->taps = RDOF_BL_MALLOC_FAST(sizeof(float) * (size_t)t->ntaps); /* read every output */
         t->dl = RDOF_BL_MALLOC_FAST(sizeof(float) * 4 * (size_t)t->ntaps);
@@ -5765,10 +5771,12 @@ static void env_done(rdof_bl_t *bl, conn_t *c, double now, char *out, size_t cap
              ",\"envelope\":{\"t0\":%.6f,\"bw\":%.0f,\"rate\":%.1f,\"gain\":%.1f,\"floor_db\":%s,\"floor_used_db\":%s,\"noise_dbfs\":%s,"
              "\"dbm_offset\":%s,\"dbm_source\":\"noise\",\"clip_pct\":%.3f,\"segments\":%ld,\"segments_dropped\":%ld,"
              "\"power_steps\":%ld,\"overlaps\":%ld,\"overlap_ms\":[%s],\"unexplained_carrier\":[%s],"
-             "\"unexplained_ms\":%.1f,\"gap_samples\":%ld%s}",
+             "\"unexplained_ms\":%.1f,\"gap_samples\":%ld%s,\"reader\":{\"out_waits\":%ld,\"tick_max_ms\":%.0f,"
+             "\"slack_min_ms\":%.0f}}",
              x->t0, x->bw, t->rate, c->gain, fl, used, nz, dbm,
              t->inputs ? 100.0 * (double)t->clipped / (double)(2 * t->inputs) : 0.0, x->segs, x->dropped, x->steps,
-             x->overlaps, ov, un, x->unexpl_total_ms, t->gaps, rp);
+             x->overlaps, ov, un, x->unexpl_total_ms, t->gaps, rp, t->out_waits, 1e3 * t->tick_max_s,
+             t->slack_min >= 0 && x->fs > 0 ? 1e3 * (double)t->slack_min / x->fs : -1.0);
 }
 
 static void burst_out(rdof_bl_t *bl, conn_t *c, const rdof_bl_burst_t *b, double now)
@@ -6791,6 +6799,8 @@ static void tick_trigger(rdof_bl_t *bl, conn_t *c, double now)
     /* twice the input since the last tick, so it catches up, at most 0.5 s of it: the lock is held. 0.25 s fell
      * behind on a W12 at 384 kS/s, whose ticks come 0.3 to 0.7 s apart there */
     double dt = t->last_tick > 0 ? now - t->last_tick : 0.02;
+    if (t->last_tick > 0 && dt > t->tick_max_s)
+        t->tick_max_s = dt;
     t->last_tick = now;
     dt = dt < 0.02 ? 0.02 : dt > 0.25 ? 0.25 : dt;
     long budget = (long)(2 * dt * w.fs) + RDOF_BL_IQ_CHUNK;
@@ -6846,8 +6856,10 @@ static void tick_trigger(rdof_bl_t *bl, conn_t *c, double now)
         }
         /* a chunk ends at most an interval (a line), and the done line after */
         const size_t frame = t->track || t->env ? 1024 : (size_t)(RDOF_BL_IQ_CHUNK / t->d + 2) * 8 + 160;
-        if (t->fired && room(c) < frame)
+        if (t->fired && room(c) < frame) {
+            t->out_waits++;
             return; /* the client is behind: later */
+        }
         if (t->cs.h >= 0) {
             const long took = trig_chan_chunk(bl, c, t, &w);
             if (!took)
@@ -6858,6 +6870,11 @@ static void tick_trigger(rdof_bl_t *bl, conn_t *c, double now)
         }
         uint64_t oldest = 0, next = 0;
         const long got = bl->p.iq_read(bl->p.ctx, t->port, t->sc, bl->iq, RDOF_BL_IQ_CHUNK, &oldest, &next);
+        if (got > 0) {
+            const int64_t ahead = (int64_t)(t->sc - oldest);
+            if (t->slack_min < 0 || ahead < t->slack_min)
+                t->slack_min = ahead;
+        }
         if (got <= 0 && t->sc < oldest) { /* overwritten before it went: on from the oldest, the outputs between lost */
             if (!t->fired) {
                 t->behind++;

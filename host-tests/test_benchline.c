@@ -1220,6 +1220,45 @@ static void env_burst_at(rdof_bl_t *bl, uint64_t start_sc, double t)
     rdof_bl_burst(bl, &b);
 }
 
+/* A W12's envelope: a 2 s history, the floor from 1 s back, a 1.5 s key-up of bursts with --ramp, a tick every 10
+ * ms. It keeps up: no gap in its outputs (one fell behind the history 0.8 s into a key-up, 2026-11-30) */
+static void test_envelope_keyup(void)
+{
+    rdof_bl_t *bl = rdof_bl_new(&PLAT);
+    double now = 2600;
+    static char all[1 << 20];
+    rdof_bl_ring_init(&ring, 2 * 768000);
+    put_tone(2000, 0, 0);
+    int c = ask(bl, "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":5,\"envelope\":true,\"ramp\":true}", now);
+    size_t total = drain(bl, c, all, sizeof all);
+    total = env_run(bl, c, &now, 1700, 0, all, total, sizeof all);
+    for (int k = 0; k < 25; k++) {
+        const uint64_t s = ring.w;
+        total = env_run(bl, c, &now, 28, 0.3f, all, total, sizeof all);
+        env_burst_at(bl, s, 1.8e9 + 0.06 * k);
+        total = env_run(bl, c, &now, 32, 0, all, total, sizeof all);
+    }
+    total = env_run(bl, c, &now, 1000, 0, all, total, sizeof all);
+    for (int i = 0; i < 400 && !strstr(all, "{\"done\""); i++) {
+        now += 0.01;
+        put_tone(10, 0, 0);
+        rdof_bl_tick(bl, now);
+        total += drain(bl, c, all + total, sizeof all - total);
+    }
+    const char *done = strstr(all, "{\"done\"");
+    char v[64];
+    CHECK(done && field(done, "gap_samples", v, sizeof v) && atol(v) == 0, "no gap: %.1500s", done ? done : all);
+    CHECK(done && strstr(done, "\"reader\":{\"out_waits\":0,") && field(done, "slack_min_ms", v, sizeof v) &&
+              atof(v) > 500, "the reader kept ahead: %.1500s", done ? done : all);
+    int n = 0;
+    for (const char *p = all; (p = strstr(p, "{\"segment\"")); p++)
+        n += !!strstr(p, "\"open_start\":false") && strstr(p, "\"open_start\":false") < strchr(p, '\n');
+    CHECK(n == 25, "25 whole segments, got %d", n);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_ring_free(&ring);
+    rdof_bl_free(bl);
+}
+
 /* A burst from the DSP doesn't wait for a tick: a tick holds the engine's lock through a trigger's work (an
  * envelope's 0.5 s of input on a W12, its DSP stalled and its input ring overflowed) */
 static void test_burst_lock(void)
@@ -4855,6 +4894,7 @@ int main(int argc, char **argv)
     test_trigger();
     test_burst_lock();
     test_envelope();
+    test_envelope_keyup();
     test_ramp(false);
     test_ramp(true);
     test_raw_capture();
