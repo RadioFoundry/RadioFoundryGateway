@@ -12,6 +12,21 @@ set(EXTRA_COMPONENT_DIRS
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(radiofoundry_gateway)
 
+# The build dir's sdkconfig against the profile's defaults (tools/sdkconfig_check.py): ESP-IDF never applies a changed
+# default to an sdkconfig that already has the option, so an older build dir silently built something else.
+idf_build_get_property(rdof_sdkconfig SDKCONFIG)
+idf_build_get_property(rdof_defaults SDKCONFIG_DEFAULTS)
+if(rdof_defaults)
+    idf_build_get_property(rdof_py PYTHON)
+    execute_process(
+        COMMAND ${rdof_py} "${CMAKE_CURRENT_LIST_DIR}/../tools/sdkconfig_check.py" "${rdof_sdkconfig}" ${rdof_defaults}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
+        RESULT_VARIABLE rdof_sdkconfig_rc)
+    if(NOT rdof_sdkconfig_rc EQUAL 0)
+        message(FATAL_ERROR "sdkconfig differs from the defaults (above)")
+    endif()
+endif()
+
 # The image is built for size (-Os); the SDR's per-sample code for speed (CONFIG_RDOF_SDR_FAST: -O2 for sdr and
 # esp-dsp, and for the DSP files in main, set in main/CMakeLists.txt).
 if(CONFIG_RDOF_SDR AND CONFIG_RDOF_SDR_FAST)
