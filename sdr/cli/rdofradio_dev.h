@@ -43,6 +43,8 @@ typedef struct {
     /* --setting KEY=VALUE, the driver's own (an RTL-SDR's biastee=true; SoapySDR only) */
     const char *const *settings;
     int n_settings;
+    /* 2: both receive ports streaming from the start when the device has them (rx_streams 2; not with words_rate) */
+    int rx_ports;
 } rdofradio_dev_setup_t;
 
 typedef struct rdofradio_dev rdofradio_dev_t;
@@ -51,6 +53,7 @@ struct rdofradio_dev {
     double rate;    /* what it runs at */
     double tx_rate; /* the transmit stream's: rate, or rate / tx_interp */
     double tx_gain_min, tx_gain_max;
+    double lo_min_hz, lo_max_hz; /* the RX LO's range (0: not known); a measure's sweep stays in it */
     float iq_scale;  /* the bench history's cs8 gain (rdof_bl_ring_scale): 1 for an 8-bit ADC (an RTL-SDR), 16 for an
                         AD9361's 12 */
     char error[200]; /* the last failure */
@@ -71,10 +74,31 @@ struct rdofradio_dev {
      * the stream again. */
     void (*rx_pause)(rdofradio_dev_t *d);
     int (*raw_fill)(rdofradio_dev_t *d, long n, double rate, int16_t *out, long *after, char *err, size_t cap);
+    /* Set by the app (NULL: none): raw_fill calls it once its samples are being taken, first_in_s from then to the
+     * first it keeps */
+    void (*raw_flowing)(double first_in_s);
     /* For a raw capture: the chip at rate (0: as it is) with the RX LO at lo_hz (0: as it is), what it took in *got;
      * raw_untune puts back what raw_tune found. The TX shares the rate. 0, or -1 with why in err. */
     int (*raw_tune)(rdofradio_dev_t *d, double rate, double lo_hz, double *got, char *err, size_t cap);
     int (*raw_untune)(rdofradio_dev_t *d);
+    /* A raw capture's receive port. rx_ports: how many the device has to take one from (0 or 1: the receiver's own
+     * alone; 2: an AD936x in its two-receiver mode). raw_port, port 2: the second port at gain_db, fixed (its gain
+     * control off), for the raw_fill that follows, with the gain the chip then reports in *got_db; the receiver's own
+     * port, its gain and its gain control aren't touched. Port 1: raw_fill from the receiver's port again, the second
+     * port's gain and gain control as they were found. 0, or -1 with why in err. NULL: one port. */
+    int rx_ports;
+    int (*raw_port)(rdofradio_dev_t *d, int port, double gain_db, double *got_db, char *err, size_t cap);
+    /* Both receive ports streaming at once (rx_streams 2), on the one LO at the one rate: read2 in place of read, up
+     * to n samples of each port, x1 and x2 in step (the same instants). rx_gain2 / set_rx_gain2: port 2's gain, as
+     * rx_gain / set_rx_gain are port 1's. 0 and NULL: port 1 alone streams. */
+    int rx_streams;
+    int (*read2)(rdofradio_dev_t *d, rdof_cf_t *x1, rdof_cf_t *x2, int n, long timeout_us);
+    double (*rx_gain2)(rdofradio_dev_t *d);
+    int (*set_rx_gain2)(rdofradio_dev_t *d, double db);
+    /* With read_words and two ports: the next rx_resume's stream both ports' plain samples (on: read2 reads it, the
+     * FPGA block stopped by the caller between rx_pause and rx_resume), or the block's words again (off). 0, or -1
+     * with why in error. NULL: the words alone. */
+    int (*rx_dual)(rdofradio_dev_t *d, bool on);
     /* The transmit buffer anew, empty (after a rate change); 0 or -1 */
     int (*tx_restart)(rdofradio_dev_t *d);
     int (*rx_resume)(rdofradio_dev_t *d);
@@ -102,10 +126,13 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *s, char *err, s
 /* --sim-iq FILE:MHZ: what it hears, a cu8 recording at the device's rate centered on MHZ (before the open). 0, or -1
  * with why in err. */
 int rdofradio_sim_source(const char *spec, char *err, size_t cap);
+/* --sim-iq2 FILE:MHZ: the same for a second receive port; the simulated SDR then streams both (read2). */
+int rdofradio_sim_source2(const char *spec, char *err, size_t cap);
 /* --sim-sdr --fpga-chz: the simulated FPGA channelizer's registers (rdof/sdr/chzhw.h); a device opened after with
  * words_rate hands over its DMA frames. */
 void rdofradio_sim_chz(rdof_chzhw_io_t *io);
 void rdofradio_sim_duc(rdof_chzhw_io_t *io);
 int rdofradio_sim_tx(const char *path, char *err, size_t cap);
+int rdofradio_sim_tx_stall(const char *spec, char *err, size_t cap);
 
 #endif

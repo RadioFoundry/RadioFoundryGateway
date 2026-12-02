@@ -42,6 +42,12 @@ const P25_LDU: u8 = 0x31;
 const P25_LOST: u8 = 0x32;
 const NXDN_DATA: u8 = 0x40;
 const NXDN_LOST: u8 = 0x41;
+const DSTAR_HEADER: u8 = 0x10;
+const DSTAR_DATA: u8 = 0x11;
+const DSTAR_LOST: u8 = 0x12;
+const DSTAR_EOT: u8 = 0x13;
+const YSF_DATA: u8 = 0x20;
+const YSF_LOST: u8 = 0x21;
 
 const RADIO_HOTSPOT: c_int = 1;
 const RADIO_MMDVM: c_int = 3;
@@ -202,7 +208,11 @@ unsafe extern "C" fn on_frame(ctx: *mut c_void, cmd: u8, p: *const u8, len: usiz
         }
         return;
     }
-    if matches!(cmd, P25_HDR | P25_LDU | P25_LOST | NXDN_DATA | NXDN_LOST) {
+    if matches!(
+        cmd,
+        P25_HDR | P25_LDU | P25_LOST | NXDN_DATA | NXDN_LOST | DSTAR_HEADER | DSTAR_DATA | DSTAR_LOST | DSTAR_EOT
+            | YSF_DATA | YSF_LOST
+    ) {
         (*m).last_rx = now_s(m);
         if let Some(on_frame) = (*m).on_frame {
             on_frame((*m).cb_ctx, cmd, p.as_ptr(), p.len());
@@ -566,5 +576,5 @@ pub unsafe extern "C" fn rdof_radio_tune_dcdm(r: &RdofRadio, freq: u32, cc: c_in
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_radio_tune_mode(r: &RdofRadio, rx: u32, tx: u32, mode: c_int, cc: c_int, power: c_int) -> bool {
-    tune_flags(r, rx, tx, mode, cc, power, true, 0)
+    tune_flags(r, rx, tx, mode, cc, power, rx != tx, 0)
 }

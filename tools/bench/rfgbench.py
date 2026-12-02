@@ -10,14 +10,17 @@ the daemon's client only changes the command it runs.
     rfgbench.py [--bench HOST[:PORT]|NAME] info [--json]
     rfgbench.py ... status [--json]
     rfgbench.py ... session --label L [--expect S] [--max S]     prints {"session": ID}; held until stdin closes
-    rfgbench.py ... claim --session ID MHz... [--caps rx,dmr] [--wait-max S]
-    rfgbench.py ... release --session ID [MHz...] [--hold ID] [--tune]
-    rfgbench.py ... tune --session ID [--center MHz|auto] [--gain dB|auto] [--taps MHz...]   the session's own window
+    rfgbench.py ... claim --session ID MHz... [--caps rx,dmr] [--wait-max S] [--rx-port N]
+    rfgbench.py ... release --session ID [MHz...] [--hold ID] [--tune] [--rx-port N]
+    rfgbench.py ... tune --session ID [--center MHz|auto] [--gain dB|auto] [--taps MHz...] [--ports 1|2] [--rx-port N]   the session's own window
     rfgbench.py ... hold --session ID [--expect S] [--max S] [--wait-max S]
     rfgbench.py ... run [--session ID] [--modem] [--expect S] [--kind K] -- [python] bench_tx.py ARGS...
     rfgbench.py ... capture [--session ID] --freq MHz --seconds S --out FILE [--pre S] [--gain dB] [--offset-khz K]
+                                [--rx-port N] [--raw [--rate R]]
     rfgbench.py ... dmr-bursts --freq MHz [--seconds S] [--bursts N] [--until-end] [--cc CC] [--envelope] [--out FILE]
+                                [--rx-port N] [--raw [--rate R] [--gain dB]]
     rfgbench.py ... listen --freq MHz [--seconds S]
+    rfgbench.py ... measure --plan FILE.json [--out FILE] [--repeat N] [--iq-dir DIR] [--on-capture CMD] [--hops]
     rfgbench.py ... capture-trigger --freq MHz --out FILE [--bw Hz] [--pre S] [--post S] [--timeout S] ...
     rfgbench.py ... track --freq MHz [--mode fm|4fsk] [--interval-ms MS] [--timeout S] [--max-s S] [--out FILE]
     rfgbench.py ... tx fm --freq MHz [SEGMENT...] [--pcm FILE] [--ctcss HZ | --dcs 023N] [--dev HZ] [--sub-dev HZ] ...
@@ -26,6 +29,7 @@ the daemon's client only changes the command it runs.
     rfgbench.py ... tx fsk4 --freq MHz --dibits FILE|--hex HEX [--shape c4fm|rrc|rc|nrz|gauss] [--rolloff A] ...
     rfgbench.py ... tx fsk4 --freq MHz --carrier MHz:FILE[:start_s=S:level=L...] --carrier ...   several at once
     rfgbench.py ... tx iq --freq MHz --rate S/s --iq FILE.cs16|- [--carriers MHz...] [--ahead S] [--seconds S]
+    rfgbench.py ... tx noise --freq MHz --noise-bw HZ --seconds S --power-dbm DBM [--noise-offset HZ]
     rfgbench.py ... rx am --freq MHz --seconds S [--audio FILE.wav] [--env FILE.wav] [--records FILE] [--bw HZ] ...
 
 A tx fm or tx am SEGMENT is KIND:ARG:ARG..., with key=value arguments and @LEVEL anywhere (level 0-1 of the
@@ -37,6 +41,16 @@ AM's depth is the modulation at level 1 (0.3 by default: the receiver sensitivit
 the transmitter's full power, the carrier 20 log10(1 + depth) dB under it. ACARS-like MSK is
 afsk:hex=...:baud=2400:hz=1200+2400.
 
+Any tx (and run's bench_tx.py jobs) takes noise on an SDR that sends complex baseband (info's features.noise):
+--noise-bw HZ with --cn-db DB (the carrier over the noise in that band) or --noise-dbm DBM (the noise's level there),
+--noise-offset HZ (its center from --freq), --noise-seed N. --power-dbm stays the carrier's level. tx noise sends the
+noise alone, --power-dbm its level in --noise-bw (bench-api.md 14.6).
+
+run's bench_tx.py voice takes a lead before each call's first header on an SDR modem (info's features.lead): --lead-ms
+MS (0-2000) of --lead carrier (unmodulated, the default) or --lead idle (idle bursts in the call's --family framing: bs
+on both slots every 30 ms with the CACH, ms/ts1/ts2 one every 60 ms). Its lead record gives the lead as sent and the
+key-up's time to the first header's sync (bench-api.md 14.3). An MMDVM modem refuses it: it keys up on its own.
+
 The gateway: --bench, else $RDOF_BENCH_LINE (HOST or HOST:PORT; port 7373 by default; or a gateway's name, which
 DNS-SD finds wherever DHCP put it). find lists them: the ones DNS-SD lists (_rfgbench._tcp) and, for a board too old
 to list itself, any address on this host's networks (a /22 at most) that takes a connection on 7373. Any number of clients may use
@@ -45,6 +59,12 @@ one gateway at once: sessions, claims and the modem queue keep them apart, and t
 A frequency past where the gateway can receive now (its window) or transmit (a W12's transmitter is tied to the
 receiver's center; a Pluto's isn't) gets a warning on stderr first, with the session and tune commands that move the
 receiver there. So does a transmit frequency the gateway's settings don't allow (bench.tx's freqs_hz or bands_hz).
+
+--rx-port N on any receive command (claim, release, tune, capture, capture-trigger, dmr-bursts, listen, track, rx,
+run): the receive port it hears on (info's ports; 1, the receiver's own, by default). Port 2 shares port 1's center
+and rate: its tune sets its taps and gain only. Two clients can work port 1 and port 2 at once; while port 2 is in use,
+a port-1 tune that moves the center is refused busy. A raw capture (--raw) takes port 2 on a front end that has one
+(info's rx_ports) at a fixed --gain.
 
 Exit codes: 0; 1 an error; 3 nothing heard; 69 the gateway can't be reached or can't do it; 75 busy or timed out;
 77 refused.
@@ -81,8 +101,8 @@ def address(given: Optional[str]) -> Tuple[str, int]:
         raise Gone("no gateway: give --bench HOST[:PORT] or set RDOF_BENCH_LINE")
     host, _, port = spec.rpartition(":") if spec.count(":") == 1 else (spec, "", "")
     host = host or spec
-    try:
-        socket.getaddrinfo(host, None, socket.AF_INET)
+    try:                                     # the address, once: a .local name costs seconds a lookup on macOS
+        host = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
     except OSError:                          # not a host name: a gateway's own name, from DNS-SD (rfgbench find)
         hit = resolve_name(host)
         if not hit:
@@ -625,16 +645,24 @@ def cmd_session(a) -> int:
     return 0
 
 
+def on_port(a, req: dict) -> dict:
+    """req with --rx-port's receive port, when given"""
+    if getattr(a, "rx_port", None) is not None:
+        req["rx_port"] = a.rx_port
+    return req
+
+
 def cmd_claim(a) -> int:
-    return stream(a.where, {"op": "claim", "session": a.session, "freqs": a.freqs,
-                            "caps": [x for x in (a.caps or "").split(",") if x], "wait_max": a.wait_max}, printer)
+    return stream(a.where, on_port(a, {"op": "claim", "session": a.session, "freqs": a.freqs,
+                                       "caps": [x for x in (a.caps or "").split(",") if x],
+                                       "wait_max": a.wait_max}), printer)
 
 
 def cmd_release(a) -> int:
     req = {"op": "release", "session": a.session, "freqs": a.freqs, "hold": a.hold}
     if a.tune:
         req["tune"] = True
-    return stream(a.where, req, printer)
+    return stream(a.where, on_port(a, req), printer)
 
 
 def _mhz_or_auto(x: str):
@@ -646,7 +674,9 @@ def cmd_tune(a) -> int:
     for k in ("center", "gain", "taps"):
         if getattr(a, k) is not None:
             req[k] = getattr(a, k)
-    return stream(a.where, req, printer)
+    if a.ports is not None:
+        req["ports"] = list(range(1, a.ports + 1))
+    return stream(a.where, on_port(a, req), printer)
 
 
 def cmd_hold(a) -> int:
@@ -658,8 +688,8 @@ def cmd_listen(a) -> int:
     def on(d, data):
         if "burst" in d:
             print(json.dumps(d["burst"]), flush=True)
-    return stream(a.where, {"op": "listen", "freq": a.freq, "seconds": a.seconds, "session": a.session}, on,
-                  soft_end=True)
+    return stream(a.where, on_port(a, {"op": "listen", "freq": a.freq, "seconds": a.seconds, "session": a.session}),
+                  on, soft_end=True)
 
 
 def ramp_table(ramps: list, totals: dict) -> str:
@@ -694,6 +724,8 @@ def cmd_dmr_bursts(a) -> int:
         print(f"{NOTE} --soft: the gateway's burst records carry no soft dibits; for those analyze a capture",
               file=sys.stderr)
         return EX_UNAVAILABLE
+    if not raw_only(a):
+        return EX_UNAVAILABLE
     if not a.raw:                                 # a raw stream tunes the front end itself
         check_reach(a, a.freq, tx=False)
     out = open(a.out, "w") if a.out else sys.stdout
@@ -709,16 +741,19 @@ def cmd_dmr_bursts(a) -> int:
             print(f"READY {time.strftime('%H:%M:%S', time.localtime(t0))}.{int(t0 * 1000) % 1000:03d} t0={t0:.3f}",
                   file=sys.stderr, flush=True)
             if a.raw:
-                print(f"raw: {a.seconds:g} s at {d.get('fs', 0) / 1e6:g} MS/s, front end at {d.get('center', 0):.6f} MHz "
-                      "(the receiver deaf meanwhile); then decoded on the gateway", file=sys.stderr, flush=True)
+                print(f"raw: {a.seconds:g} s at {d.get('fs', 0) / 1e6:g} MS/s, front end at {d.get('center', 0):.6f} MHz"
+                      f"{port_gain(d)} (the receiver deaf meanwhile); then decoded on the gateway", file=sys.stderr,
+                      flush=True)
             elif a.seconds and not a.until_end:   # the gateway ends it at --seconds; this is in case it doesn't
                 timer.append(threading.Timer(a.seconds + 5.0, lambda: hold["conn"].end()))
                 timer[0].daemon = True
                 timer[0].start()
         elif "captured" in d:                     # --raw: the samples are in; the bursts follow
             cap = d["captured"]
+            peak = cap.get("peak_dbfs")
             print(f"captured {cap['samples']} samples at {cap['fs'] / 1e6:g} MS/s ({cap['bits']} bits, "
-                  f"{cap['clip_pct']:.3f} % at the ADC's rails)", file=sys.stderr, flush=True)
+                  f"{cap['clip_pct']:.3f} % at the ADC's rails{'' if peak is None else f', peak {peak:.1f} dBFS'})"
+                  f"{port_gain(cap)}", file=sys.stderr, flush=True)
             out.write(json.dumps({"captured": cap}) + "\n")
             out.flush()
         elif "burst" in d:
@@ -760,12 +795,14 @@ def cmd_dmr_bursts(a) -> int:
             return 0 if s["bursts"] else EX_NO_SIGNAL
         return None
     try:
-        rc = stream(a.where, {"op": "bursts", "session": a.session, "freq": a.freq, "seconds": a.seconds,
+        rc = stream(a.where, on_port(a, {"op": "bursts", "session": a.session, "freq": a.freq, "seconds": a.seconds,
                               "max_bursts": a.bursts, "until_end": a.until_end, "cc": a.cc, "soft": a.soft,
                               "wait_max": a.wait_max, **({"envelope": True} if a.envelope else {}),
-                              **({"ramp": True} if a.ramp else {}),
-                              **({"raw": True, **({"rate": a.rate} if a.rate else {})} if a.raw else {})}, on, hold,
-                    soft_end=True)
+                              **({"ramp": True} if a.ramp or a.trace else {}),
+                              **({"trace": True} if a.trace else {}),
+                              **({"raw": True, **({"rate": a.rate} if a.rate else {}),
+                                  **({"gain": a.gain} if a.gain is not None else {})} if a.raw else {})}),
+                    on, hold, soft_end=True)
         if not hold["done"] and rc == 0:          # the stream ended with no summary: one from here
             s = {"bursts": n[0], "freq": a.freq * 1e6, "reason": "the gateway stopped answering"
                  if timer else "the connection ended"}
@@ -821,8 +858,11 @@ def write_iq(a, req: dict, fmt_bytes: int) -> int:
             f.close()
             with open(out + ".json", "w") as j:
                 json.dump(m, j, indent=1)
+            peak = m.get("peak_dbfs")
             print(f"wrote {m['seconds']:.2f} s of {m['freq'] / 1e6:.5f} MHz (tuned {m['center'] / 1e6:.5f}) to {out}"
-                  f" ({m.get('overflows', 0)} overflows, ADC clipping {m.get('clip_pct', 0):.2f} %)", flush=True)
+                  f" ({m.get('overflows', 0)} overflows, ADC clipping {m.get('clip_pct', 0):.2f} %"
+                  f"{'' if peak is None else f', peak {peak:.1f} dBFS'}){port_gain(m) if m.get('raw') else ''}",
+                  flush=True)
             if m.get("clip_pct", 0) > 1.0:
                 print(f"WARNING: {m['clip_pct']:.1f} % of I/Q samples at the ADC rails: the capture is saturated",
                       flush=True)
@@ -839,7 +879,26 @@ def write_iq(a, req: dict, fmt_bytes: int) -> int:
     return rc
 
 
+def port_gain(d) -> str:
+    """A raw capture's receive port and gain, from a record that names them ("" from a gateway that doesn't)."""
+    if d.get("rx_port") is None:
+        return ""
+    g = d.get("gain")
+    return f", receive port {d['rx_port']}" + ("" if g is None else f" at {g:g} dB")
+
+
+def raw_only(a) -> bool:
+    """A bursts stream's --gain is a raw capture's: said, and refused, without --raw."""
+    if a.raw or a.cmd_name != "dmr-bursts" or a.gain is None:
+        return True
+    print(f"{NOTE} --gain needs --raw: the receiver's own stream runs at its own gain (tune --gain sets it)",
+          file=sys.stderr)
+    return False
+
+
 def cmd_capture(a) -> int:
+    if not raw_only(a):
+        return EX_UNAVAILABLE
     check_reach(a, a.freq, tx=False)
     req = {"op": "capture", "session": a.session, "freq": a.freq, "seconds": a.seconds, "pre_s": a.pre,
            "quiet": a.quiet, "mode": a.mode, "offset_khz": a.offset_khz, "wait_max": a.wait_max, "label": a.label}
@@ -851,6 +910,7 @@ def cmd_capture(a) -> int:
         req["raw"] = True
         if a.rate:
             req["rate"] = a.rate
+    on_port(a, req)
     if not a.quiet:
         return write_iq(a, req, 2)
     # --quiet: nothing transmits from the bench during it. A session of its own holds the modem; other sessions'
@@ -869,12 +929,64 @@ def cmd_capture(a) -> int:
         c.close()
 
 
+def cmd_measure(a) -> int:
+    """A measure plan (bench-api.md 14.12): the records as JSON lines on stdout (or --out), each capture line to stderr
+    as it comes (a transmitter keys on it; --on-capture runs a command then), with --iq-dir each capture's samples"""
+    try:
+        plan = json.load(open(a.plan)) if a.plan != "-" else json.load(sys.stdin)
+    except (OSError, ValueError) as e:
+        print(f"{NOTE} --plan: {e}", file=sys.stderr)
+        return 2
+    plan = plan.get("plan", plan)
+    if a.repeat is not None:
+        plan["repeat"] = a.repeat
+    if a.iq_dir:
+        plan["keep_iq"] = True
+        os.makedirs(a.iq_dir, exist_ok=True)
+    out = open(a.out, "w") if a.out else sys.stdout
+    cur = {"f": None, "name": None}
+
+    def on_line(d, data):
+        if "capture" in d:
+            c = d["capture"]
+            print(f"{NOTE} capture step {c['step']} pass {c['pass']} sub {c['sub']}: {c['center_hz'] / 1e6:.4f} MHz "
+                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s", file=sys.stderr, flush=True)
+            if a.on_capture:
+                import subprocess
+                subprocess.Popen(a.on_capture, shell=True, env=dict(os.environ, RDOF_CAPTURE=json.dumps(c)))
+            if cur["f"]:
+                cur["f"].close()
+                cur["f"] = None
+            cur["name"] = "step%d_pass%d_sub%d.cs16" % (c["step"], c["pass"], c["sub"])
+            if not a.captures:
+                return None
+        if "iq" in d:
+            if a.iq_dir and data is not None:
+                if cur["f"] is None:
+                    cur["f"] = open(os.path.join(a.iq_dir, cur["name"] or "iq.cs16"), "wb")
+                cur["f"].write(data)
+            return None
+        if "hop" in d and not a.hops:
+            return None
+        print(json.dumps(d), file=out, flush=True)
+        if "done" in d:
+            return 0 if not d["done"].get("failed") else 1
+        return None
+    try:
+        return stream(a.where, {"op": "measure", "plan": plan}, on_line)
+    finally:
+        if cur["f"]:
+            cur["f"].close()
+        if a.out:
+            out.close()
+
+
 def cmd_capture_trigger(a) -> int:
     check_reach(a, a.freq, tx=False)
     req = {"op": "trigger", "session": a.session, "freq": a.freq, "bw": a.bw, "pre_s": a.pre, "post_s": a.post,
            "threshold_db": a.threshold, "min_ms": a.min_ms, "timeout_s": a.timeout, "fmt": a.fmt,
            "until_end": a.until_end, "max_s": a.max_s, "floor_db": a.floor_db, "floor_s": a.floor_s}
-    return write_iq(a, req, 8 if a.fmt == "cf32" else 4)
+    return write_iq(a, on_port(a, req), 8 if a.fmt == "cf32" else 4)
 
 
 def cmd_track(a) -> int:
@@ -916,11 +1028,12 @@ def cmd_track(a) -> int:
             return 0 if m["lines"] else EX_NO_SIGNAL
         return None
     try:
-        return stream(a.where, {"op": "track", "session": a.session, "freq": a.freq, "mode": a.mode, "bw": a.bw,
-                                "interval_ms": a.interval_ms, "threshold_db": a.threshold, "min_ms": a.min_ms,
-                                "timeout_s": a.timeout, "max_s": a.max_s, "post_s": a.post, "drift_s": a.drift_s,
-                                "floor_s": a.floor_s, "floor_db": a.floor_db,
-                                **({"line_ms": a.line_ms} if a.line_ms is not None else {})}, on)
+        req = {"op": "track", "session": a.session, "freq": a.freq, "mode": a.mode, "bw": a.bw,
+               "interval_ms": a.interval_ms, "threshold_db": a.threshold, "min_ms": a.min_ms,
+               "timeout_s": a.timeout, "max_s": a.max_s, "post_s": a.post, "drift_s": a.drift_s,
+               "floor_s": a.floor_s, "floor_db": a.floor_db,
+               **({"line_ms": a.line_ms} if a.line_ms is not None else {})}
+        return stream(a.where, on_port(a, req), on)
     finally:
         if a.out:
             out.close()
@@ -1019,6 +1132,45 @@ def read_pcm(path: str, rate: Optional[float]) -> Tuple[bytes, float]:
     return raw[:len(raw) & ~1], float(rate or 8000)
 
 
+NOISE_FIELDS = (("noise_bw", "noise_bw"), ("cn_db", "cn_db"), ("noise_dbm", "noise_dbm"),
+                ("noise_offset_hz", "noise_offset"), ("noise_seed", "noise_seed"))
+
+
+def noise_fields(a) -> list:
+    """A tx command's noise options as the request's fields (bench-api.md 14.6)."""
+    return [(k, getattr(a, attr, None)) for k, attr in NOISE_FIELDS]
+
+
+def add_noise_args(s, alone: bool = False) -> None:
+    """The noise options on a tx command: under the carrier, or alone (tx noise)."""
+    s.add_argument("--noise-bw", type=float, default=None, required=alone,
+                   help="Hz: the band the noise fills, around the carrier (1000-50000)")
+    if not alone:
+        g = s.add_mutually_exclusive_group()
+        g.add_argument("--cn-db", type=float, default=None, help="the carrier over the noise in --noise-bw, dB")
+        g.add_argument("--noise-dbm", type=float, default=None, help="the noise's level in --noise-bw, dBm")
+    s.add_argument("--noise-offset", type=float, default=None,
+                   help="Hz: the noise's center from --freq (0; up to +-200000)")
+    s.add_argument("--noise-seed", type=int, default=None, help="the noise's seed (1)")
+
+
+def cmd_tx_noise(a) -> int:
+    """tx noise: band-limited noise alone, no carrier (bench-api.md section 14.6)."""
+    req: dict = {"op": "tx", "mode": "noise", "freq": a.freq, "seconds": a.seconds, "power_dbm": a.power_dbm,
+                 "session": a.session, "wait_max": a.wait_max, "label": a.label}
+    for k, v in noise_fields(a):
+        if v is not None:
+            req[k] = v
+    check_reach(a, a.freq, tx=True)
+
+    def on(d, _):
+        print(json.dumps(d), flush=True)
+        if "done" in d:
+            return 1 if d["done"].get("cut") else 0
+        return None
+    return stream(a.where, req, on)
+
+
 def cmd_tx_sig(a) -> int:
     """tx fm, tx am: a signal mode's program (bench-api.md section 14.6)."""
     try:
@@ -1029,6 +1181,7 @@ def cmd_tx_sig(a) -> int:
     req: dict = {"op": "tx", "mode": a.mode_name, "freq": a.freq, "session": a.session, "wait_max": a.wait_max,
                  "label": a.label}
     fields = [("power_dbm", a.power_dbm), ("power", a.power), ("lead_s", a.lead), ("tail_s", a.tail), ("repeat", a.repeat), ("seed", a.seed)]
+    fields += noise_fields(a)
     if a.mode_name == "fm":
         fields += [("dev_hz", a.dev), ("ctcss", a.ctcss), ("dcs", a.dcs), ("sub_dev_hz", a.sub_dev),
                    ("sub_end_s", a.sub_end), ("preemph_us", a.preemph_us)]
@@ -1121,7 +1274,8 @@ def cmd_tx_fsk4(a) -> int:
     for k, v in (("baud", a.baud), ("shape", a.shape), ("rolloff", a.rolloff), ("bt", a.bt), ("bits", a.bits),
                  ("dev_hz", a.dev), ("dev_scale_pct", a.dev_scale),
                  ("offset_hz", a.offset), ("clip_hz", a.clip), ("repeat", a.repeat), ("gap_s", a.gap),
-                 ("lead_s", a.lead), ("tail_s", a.tail), ("power_dbm", a.power_dbm), ("power", a.power)):
+                 ("lead_s", a.lead), ("tail_s", a.tail), ("power_dbm", a.power_dbm), ("power", a.power),
+                 *noise_fields(a)):
         if v is not None:
             req[k] = v
     for mhz in [a.freq] + [c["freq"] for c in req.get("carriers", [])]:
@@ -1165,7 +1319,7 @@ def cmd_tx_iq(a) -> int:
                  "session": a.session, "wait_max": a.wait_max, "label": a.label}
     if a.carriers:
         req["carriers"] = a.carriers
-    for k, v in (("ahead_s", a.ahead), ("power_dbm", a.power_dbm), ("power", a.power)):
+    for k, v in (("ahead_s", a.ahead), ("power_dbm", a.power_dbm), ("power", a.power), *noise_fields(a)):
         if v is not None:
             req[k] = v
     for mhz in [a.freq] + (a.carriers or []):
@@ -1220,8 +1374,9 @@ def cmd_rx_sig(a) -> int:
         raw = "disc" if a.mode_name == "fm" else "env"
         files = {"audio": a.audio, raw: getattr(a, raw)}
     streams = [x for x, f in files.items() if f]
-    req: dict = {"op": "rx", "mode": a.mode_name, "freq": a.freq, "seconds": a.seconds, "session": a.session,
-                 "wait_max": a.wait_max, "label": a.label, "streams": ",".join(streams)}
+    req: dict = on_port(a, {"op": "rx", "mode": a.mode_name, "freq": a.freq, "seconds": a.seconds,
+                            "session": a.session, "wait_max": a.wait_max, "label": a.label,
+                            "streams": ",".join(streams)})
     fields = [("bw", a.bw), ("squelch_dbfs", a.squelch_dbfs), ("squelch_over_db", a.squelch_over)]
     if a.mode_name != "fsk4":
         fields += [("block_s", a.block_s), ("spectrum_hz", a.spectrum_hz)]
@@ -1355,6 +1510,11 @@ def bench_tx_parser() -> argparse.ArgumentParser:
     ap.add_argument("--power", type=int, default=255)        # the older form: 0-255 on the transmitter's range
     ap.add_argument("--power-dbm", type=float)                # dBm at the antenna; the gateway takes it over --power
     ap.add_argument("--dev-scale", type=float)                # the DMR deviation, a fraction of nominal: 0.5-1.5
+    ap.add_argument("--noise-bw", type=float)                 # noise on the job (bench-api.md 14.6): its band, Hz,
+    ap.add_argument("--cn-db", type=float)                    # the carrier over it, dB,
+    ap.add_argument("--noise-dbm", type=float)                # or its level, dBm;
+    ap.add_argument("--noise-offset", dest="noise_offset_hz", type=float)   # its center from --freq, Hz
+    ap.add_argument("--noise-seed", type=int)
     ap.add_argument("--rx-offset", type=int)
     ap.add_argument("--tx-offset", type=int)
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -1379,6 +1539,8 @@ def bench_tx_parser() -> argparse.ArgumentParser:
     v.add_argument("--late", type=int)
     v.add_argument("--calls", type=int, default=1)
     v.add_argument("--gap-ms", type=int, default=120)
+    v.add_argument("--lead-ms", type=float)                 # the carrier up this long before each first header
+    v.add_argument("--lead", choices=("carrier", "idle"))   # and what it carries (bench-api.md 14.3)
     v.add_argument("--src2", type=int, default=9990302)
     v.add_argument("--ambe")
     v.add_argument("--talker-alias")
@@ -1512,9 +1674,9 @@ def cmd_run(a) -> int:
             rc = d["exit"]
             return rc if rc >= 0 else 128 - rc
         return None
-    return stream(a.where, {"op": "run", "session": a.session, "job": job, "argv": argv, "modem": a.modem,
-                            "kind": a.kind, "label": a.label, "expect_s": a.expect, "max_s": a.max,
-                            "wait_max": a.wait_max}, on, soft_end=True)
+    return stream(a.where, on_port(a, {"op": "run", "session": a.session, "job": job, "argv": argv, "modem": a.modem,
+                                       "kind": a.kind, "label": a.label, "expect_s": a.expect, "max_s": a.max,
+                                       "wait_max": a.wait_max}), on, soft_end=True)
 
 
 def main(argv=None) -> int:
@@ -1524,13 +1686,21 @@ def main(argv=None) -> int:
     ap.add_argument("--socket", default=None, help=argparse.SUPPRESS)      # the daemon client's; not used here
     sub = ap.add_subparsers(dest="cmd_name", required=True)
 
-    def p(name, fn, session=True):
+    def rx_port(s, raw=False):
+        s.add_argument("--rx-port", type=int, default=None, choices=(1, 2),
+                       help="the receive port it hears on (info's ports; default 1, the receiver's own). Port 2 shares "
+                            "port 1's center" + (". With --raw: the front end's port (info's rx_ports); 2 needs --gain, "
+                                                 "its capture's fixed gain" if raw else ""))
+
+    def p(name, fn, session=True, port=False):
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         if session:
             s.add_argument("--session", default=None)
             s.add_argument("--wait-max", type=float, default=None, help="give up after this many seconds (exit 75)")
             s.add_argument("--label", default=None)
+        if port:
+            rx_port(s)
         return s
     s = p("find", cmd_find, False)
     s.add_argument("--json", action="store_true")
@@ -1546,23 +1716,26 @@ def main(argv=None) -> int:
     s.add_argument("--label", default="")
     s.add_argument("--expect", type=float, default=None)
     s.add_argument("--max", type=float, default=None)
-    s = p("claim", cmd_claim)
+    s = p("claim", cmd_claim, port=True)
     s.add_argument("freqs", type=float, nargs="+")
     s.add_argument("--caps", default="")
-    s = p("release", cmd_release)
+    s = p("release", cmd_release, port=True)
     s.add_argument("freqs", type=float, nargs="*")
     s.add_argument("--hold", type=int, default=None)
     s.add_argument("--tune", action="store_true", help="the session's tune: the receiver back to its settings")
-    s = p("tune", cmd_tune)
+    s = p("tune", cmd_tune, port=True)
     s.add_argument("--center", type=_mhz_or_auto, default=None, help="MHz, or auto (the settings' plan)")
     s.add_argument("--gain", type=_mhz_or_auto, default=None, help="dB, or auto (the settings')")
     s.add_argument("--taps", type=float, nargs="*", default=None,
                    help="receiver channels in the window, MHz (none: drop the taps)")
+    s.add_argument("--ports", type=int, choices=(1, 2), default=None,
+                   help="the receive ports it hears on after: 2 switches the FPGA channelizer's front end to both "
+                        "(info's ports_max), 1 back to port 1 alone")
     s = p("hold", cmd_hold)
     s.add_argument("--station", default="modem")
     s.add_argument("--expect", type=float, default=None)
     s.add_argument("--max", type=float, default=None)
-    s = p("run", cmd_run)
+    s = p("run", cmd_run, port=True)
     s.add_argument("--modem", action="store_true")
     s.add_argument("--sdr", action="store_true")
     s.add_argument("--expect", type=float, default=None)
@@ -1582,13 +1755,14 @@ def main(argv=None) -> int:
     s.add_argument("--seconds", type=float, required=True)
     s.add_argument("--out", required=True)
     s.add_argument("--gain", type=float, default=None)
+    rx_port(s, raw=True)
     s.add_argument("--pre", type=float, default=2.0)
     s.add_argument("--quiet", action="store_true")
     s.add_argument("--mode", default="rx", choices=("rx", "dmr", "nfm", "wfm"))
     s.add_argument("--offset-khz", type=float, default=-200.0)
     s.add_argument("--fmt", choices=("cs16", "cf32"), default=None,
                    help="a receiver without wideband I/Q (the FPGA channelizer's): its channel's samples as these")
-    s = p("listen", cmd_listen)
+    s = p("listen", cmd_listen, port=True)
     s.add_argument("--freq", type=float, required=True)
     s.add_argument("--seconds", type=float, default=10.0)
     s = p("dmr-bursts", cmd_dmr_bursts)
@@ -1602,17 +1776,33 @@ def main(argv=None) -> int:
                    help="also the carrier's keyed segments: edges, ramps, steps, clipping, tied to the bursts")
     s.add_argument("--ramp", action="store_true",
                    help="also each burst's PA ramp, measured on the gateway (implies the envelope)")
+    s.add_argument("--trace", action="store_true",
+                   help="with each ramp, the envelope about the burst's start (\"trace\") and end (\"tail\"), for a plot: "
+                        "dB against settled, about 4 KB a burst (implies --ramp; needs info's bursts_trace)")
     s.add_argument("--raw", action="store_true",
                    help="from a raw capture of the ADC's own samples (12 bits on a Pluto), decoded and measured on the gateway, "
                         "only the results sent; the receiver is deaf for --seconds and the processing after (envelope implied)")
     s.add_argument("--rate", type=float, default=0,
                    help="with --raw: its rate, a multiple of 48000 in 528000-61440000 S/s (default 2400000); off the "
                         "receiver's rate nothing transmits meanwhile")
+    s.add_argument("--gain", type=float, default=None,
+                   help="with --raw: the RX gain for its capture, dB (default the receiver's)")
+    rx_port(s, raw=True)
     s.add_argument("--out", default=None)
     s.add_argument("--file", default=None)
     s.add_argument("--center-mhz", type=float, default=None)
     s.add_argument("--fs", type=float, default=None)
-    s = p("capture-trigger", cmd_capture_trigger)
+    s = p("measure", cmd_measure, False)
+    s.add_argument("--plan", required=True, help="the plan, JSON (a file, or - for stdin): bench-api.md 14.12")
+    s.add_argument("--out", default=None, help="the records here (JSON lines), not stdout")
+    s.add_argument("--repeat", type=int, default=None, help="the plan this many times (0: until stopped)")
+    s.add_argument("--iq-dir", default=None,
+                   help="each capture's samples (cs16, the ADC's counts) here as stepS_passP_subU.cs16 (keep_iq)")
+    s.add_argument("--on-capture", default=None,
+                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter)")
+    s.add_argument("--captures", action="store_true", help="the capture lines on stdout too")
+    s.add_argument("--hops", action="store_true", help="a sweep's hop lines on stdout too")
+    s = p("capture-trigger", cmd_capture_trigger, port=True)
     s.add_argument("--freq", type=float, required=True)
     s.add_argument("--out", required=True)
     s.add_argument("--bw", type=float, default=12500.0)
@@ -1627,7 +1817,7 @@ def main(argv=None) -> int:
     s.add_argument("--until-end", action="store_true")
     s.add_argument("--max-s", type=float, default=30.0)
     s.add_argument("--json", action="store_true")
-    s = p("track", cmd_track)
+    s = p("track", cmd_track, port=True)
     s.add_argument("--freq", type=float, required=True)
     s.add_argument("--mode", choices=("fm", "4fsk"), default="fm")
     s.add_argument("--bw", type=float, default=25000.0)
@@ -1679,6 +1869,8 @@ def main(argv=None) -> int:
             s.add_argument("--wait-max", type=float, default=None, help="give up after this many seconds (exit 75)")
             s.add_argument("--label", default=None)
             s.add_argument("--freq", type=float, required=True, help="MHz")
+            if op == "rx":
+                rx_port(s)
             if op == "tx":
                 s.add_argument("segments", nargs="*", help="KIND:ARG... (see above)")
                 s.add_argument("--program", default=None, help="the segments as a JSON list")
@@ -1707,6 +1899,7 @@ def main(argv=None) -> int:
                                help="dBm at the antenna, capped by the gateway's bench.tx max_dbm")
                 s.add_argument("--power", type=int, default=None,
                                help="the older form: 0-255 on the transmitter's range, capped the same")
+                add_noise_args(s)
             else:
                 s.add_argument("--seconds", type=float, required=True)
                 s.add_argument("--audio", default=None, help="write the filtered audio to this WAV")
@@ -1786,6 +1979,7 @@ def main(argv=None) -> int:
             s.add_argument("--power-dbm", type=float, default=None,
                            help="dBm at the antenna, capped by the gateway's bench.tx max_dbm")
             s.add_argument("--power", type=int, default=None, help="0-255 on the transmitter's range, capped the same")
+            add_noise_args(s)
             s = modes.add_parser("iq", help="complex baseband (cs16) at its own rate: any modulation, several "
                                             "carriers at once")
             s.set_defaults(fn=cmd_tx_iq)
@@ -1803,9 +1997,21 @@ def main(argv=None) -> int:
             s.add_argument("--power-dbm", type=float, default=None,
                            help="dBm at the antenna, capped by the gateway's bench.tx max_dbm")
             s.add_argument("--power", type=int, default=None, help="0-255 on the transmitter's range, capped the same")
+            add_noise_args(s)
+            s = modes.add_parser("noise", help="band-limited noise alone, no carrier (an SDR's: info's features.noise)")
+            s.set_defaults(fn=cmd_tx_noise)
+            s.add_argument("--session", default=None)
+            s.add_argument("--wait-max", type=float, default=None, help="give up after this many seconds (exit 75)")
+            s.add_argument("--label", default=None)
+            s.add_argument("--freq", type=float, required=True, help="MHz")
+            s.add_argument("--seconds", type=float, required=True, help="how long it keys (at most 3600)")
+            s.add_argument("--power-dbm", type=float, required=True,
+                           help="the noise's level in --noise-bw, dBm at the antenna")
+            add_noise_args(s, alone=True)
         else:
             s = modes.add_parser("fsk4", help="4-level FSK as raw dibits: sync, dibits and each keying's levels")
             s.set_defaults(fn=cmd_rx_sig)
+            rx_port(s)
             s.add_argument("--session", default=None)
             s.add_argument("--wait-max", type=float, default=None, help="give up after this many seconds (exit 75)")
             s.add_argument("--label", default=None)

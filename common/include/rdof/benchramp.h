@@ -18,6 +18,7 @@
 #define RDOF_BRAMP_RISES 7 /* -40, -30, -20, -10, -6, -3, -1 dB */
 #define RDOF_BRAMP_FALLS 3 /* -3, -10, -30 dB */
 #define RDOF_BRAMP_BINS 10 /* 0.5 ms each */
+#define RDOF_BRAMP_TRACE_MAX 320 /* a trace's points at most: its 6 ms at up to 53 kS/s */
 
 /* A figure that can't be claimed is NAN. */
 typedef struct {
@@ -52,5 +53,11 @@ void rdof_bramp_push(rdof_bramp_t *r, uint64_t sc, float i, float q, int clipped
  * RDOF_BRAMP_LOST: its samples are gone (or never came). */
 int rdof_bramp_measure(rdof_bramp_t *r, double sync_sc, const uint8_t raw[33], double quiet_db, bool last,
                        rdof_bramp_res_t *out);
+/* The envelope about an edge of the burst rdof_bramp_measure last measured (RDOF_BRAMP_OK), for a plot: the 0.1 ms
+ * envelope the figures are taken from, one point an output, in dB against the settled level and no lower than -60.
+ * tail false: -4 to +2 ms about the first symbol's leading edge (rise_ms's zero); true: -2 to +4 ms about the last
+ * symbol's trailing edge (fall_ms's). Negative is before. db[0] is at *t0_ms, each next one *dt_ms later. Returns the
+ * points (cap at most, the later ones left out); fewer where the samples kept start or end inside the span; 0: none. */
+int rdof_bramp_trace(const rdof_bramp_t *r, bool tail, float *db, int cap, double *t0_ms, double *dt_ms);
 
 #endif

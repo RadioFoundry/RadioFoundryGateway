@@ -16,7 +16,8 @@
 bool rdof_mmdvm_unanswered(uint8_t c)
 {
     return c == RDOF_MMDVM_DMR_DATA1 || c == RDOF_MMDVM_DMR_DATA2 || c == RDOF_MMDVM_DMR_SHORTLC ||
-           c == RDOF_MMDVM_P25_HDR || c == RDOF_MMDVM_P25_LDU || c == RDOF_MMDVM_NXDN_DATA ||
+           c == RDOF_MMDVM_P25_HDR || c == RDOF_MMDVM_P25_LDU || c == RDOF_MMDVM_NXDN_DATA || c == RDOF_MMDVM_YSF_DATA ||
+           c == RDOF_MMDVM_DSTAR_HEADER || c == RDOF_MMDVM_DSTAR_DATA || c == RDOF_MMDVM_DSTAR_EOT ||
            c == RDOF_MMDVM_DMR_START || c == RDOF_MMDVM_DMR_ABORT;
 }
 
@@ -60,7 +61,11 @@ static uint8_t tx_delay(const rdof_modem_config_t *c)
 /* The modes byte for a starting state: the one mode it enables. */
 static uint8_t enabled(int state)
 {
-    return state == RDOF_MODE_P25 ? RDOF_P25_ENABLED : state == RDOF_MODE_NXDN ? RDOF_NXDN_ENABLED : RDOF_DMR_ENABLED;
+    return state == RDOF_MODE_P25     ? RDOF_P25_ENABLED
+           : state == RDOF_MODE_NXDN  ? RDOF_NXDN_ENABLED
+           : state == RDOF_MODE_DSTAR ? RDOF_DSTAR_ENABLED
+           : state == RDOF_MODE_YSF   ? RDOF_YSF_ENABLED
+                                      : RDOF_DMR_ENABLED;
 }
 
 size_t rdof_mmdvm_config_v1(const rdof_modem_config_t *c, int cc, int state, bool duplex, uint8_t p[23])
@@ -82,6 +87,10 @@ size_t rdof_mmdvm_config_v1(const rdof_modem_config_t *c, int cc, int state, boo
         p[12] = p[10];
     else if (state == RDOF_MODE_NXDN)
         p[15] = p[10];
+    else if (state == RDOF_MODE_DSTAR)
+        p[9] = p[10];
+    else if (state == RDOF_MODE_YSF)
+        p[11] = p[10];
     return 23;
 }
 
@@ -104,6 +113,10 @@ size_t rdof_mmdvm_config_v2(const rdof_modem_config_t *c, int cc, int state, boo
         p[12] = p[10];
     else if (state == RDOF_MODE_NXDN)
         p[13] = p[10];
+    else if (state == RDOF_MODE_DSTAR)
+        p[9] = p[10];
+    else if (state == RDOF_MODE_YSF)
+        p[11] = p[10];
     return 37;
 }
 

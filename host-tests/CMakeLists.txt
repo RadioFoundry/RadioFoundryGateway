@@ -217,6 +217,42 @@ if(RDOF_COMMON_IS_RUST MATCHES "RDOF_RUST=1")
     set_target_properties(rdof_tests_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
     target_compile_options(rdof_tests_c PRIVATE -Wall -Wno-unused-parameter)
     add_test(NAME rdof_tests_c COMMAND rdof_tests_c)
+
+    # Noise on a bench transmit job (rust's signoise.rs, rdof/signoise.h; Rust only): the fields, the attenuation,
+    # what the SDR modem sends (C/N, band, offset, the noise mode) and the generator's cost.
+    add_executable(rdof_signoise_tests test_signoise.c)
+    target_link_libraries(rdof_signoise_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_signoise_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_signoise_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_signoise_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_signoise_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME signoise COMMAND rdof_signoise_tests)
+
+    # A voice key-up's lead (rust's keylead.rs, rdof/keylead.h; Rust only): on the SDR modem's output, the key-up to
+    # the first header's sync against the model, the idle bursts heard back, a carrier lead unmodulated and unbroken.
+    add_executable(rdof_keylead_tests test_keylead.c)
+    target_link_libraries(rdof_keylead_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_keylead_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_keylead_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_keylead_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_keylead_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME keylead COMMAND rdof_keylead_tests)
+
+    # Two receive ports on the FPGA channelizer's design (rust's dualport.rs, rdof/sdr/dualport.h; Rust only): the
+    # block's NCO steps as the float channelizer's, a tone through it at the block's scale, the two-port ring.
+    add_executable(rdof_dualport_tests test_dualport.c)
+    target_link_libraries(rdof_dualport_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_dualport_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_dualport_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_dualport_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_dualport_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME dualport COMMAND rdof_dualport_tests)
 endif()
 
 # The trunked site controller (rust's t3 feature, rdof/t3.h): its own tests (cargo test: the PDU codec and the

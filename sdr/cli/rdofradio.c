@@ -23,7 +23,7 @@
  *   rdofradio DEVICE --allow-tx --rx MHZ [--tx MHZ] [--duplex full|half] [--cc CC] [-r RATE] [--bw MHZ]
  *             [--tx-power DBM [--tx-max-dbm DBM] | --tx-gain DB] [--tx-lo MHZ] [--gain DB] [--center MHZ] [--monitor]
  *             [--tx-offset S] [--ppm PPM [--ppm-tol PPM]] [--parrot ID] [--stream ARGS] [--seconds S] [--bursts] [--quiet] [-v] [--web [ADDR:]PORT]
- *             [--last-exit FILE] [--ota FILE] [--fft builtin|pffft] [--bench [ADDR:]PORT] [--bench-tx MHZ|LOW-HIGH,...]
+ *             [--last-exit FILE] [--ota FILE] [--meas-cal FILE] [--fft builtin|pffft] [--bench [ADDR:]PORT] [--bench-tx MHZ|LOW-HIGH,...]
  *   rdofradio DEVICE --allow-tx --config FILE [--clock-state FILE] [--set-os-clock] [the device's flags as above]
  *   rdofradio DEVICE --allow-tx --split-tx PORT [--baud N] [--split-power-cap N] --rx MHZ --tx MHZ [--cc CC] [...]
  *   rdofradio DEVICE --listen --rx MHZ [--tx MHZ] [--cc CC] [-r RATE] [--gain DB] [--center MHZ] [--fpga-chz [ADDR]]
@@ -32,8 +32,8 @@
  *             [--rx-level PCT] [--tx-level PCT] --rx MHZ [--tx MHZ] [--duplex full|half] [--cc CC] | --config FILE [...]
  *
  * --sim-sdr in place of DEVICE: a device for tests with no RF (rdofradio_sim.c). It hears noise, or --sim-iq
- * FILE:MHZ, a cu8 recording at -r centered on MHZ, looped; it transmits at the clock's pace, into --sim-tx FILE (cf32)
- * if given. With --fpga-chz and --fpga-duc, a simulated FPGA channelizer and TX interpolator too: their registers
+ * FILE:MHZ, a cu8 recording at -r centered on MHZ, looped (--sim-iq2 FILE:MHZ: a second receive port that hears
+ * another, both streaming); it transmits at the clock's pace, into --sim-tx FILE (cf32) if given. With --fpga-chz and --fpga-duc, a simulated FPGA channelizer and TX interpolator too: their registers
  * and the channelizer's frames, the board's path with no Pluto.
  *
  * DEVICE is --soapy ARGS (SoapySDR; -r defaults to 2.4 MS/s) or --iio URI (an AD9361 through libiio: "local:" on a
@@ -46,7 +46,8 @@
  * ppm_tol and freq_tol_hz; without it they say it isn't known. --web serves the page on 127.0.0.1 unless ADDR is given (0.0.0.0: every interface). --fft: the
  * channelizer's FFT, pffft when it's built in (RDOF_PFFFT). --last-exit FILE: where a supervisor records how the
  * last run ended (rdof_hostweb_last_exit; the Pluto bundle's run.sh): the page's crash card. --ota FILE: the page's
- * update (POST /api/ota) writes the new program there and stops, for the supervisor to start it. --bench serves the
+ * update (POST /api/ota) writes the new program there and stops, for the supervisor to start it. --meas-cal FILE: the
+ * bench's measure op's calibration C(f) ([[hz, dB], ...]), kept there as its cal analyses store points. --bench serves the
  * bench's line protocol (docs/spec/bench-api.md section 14) on PORT (7373 by convention), every interface unless
  * ADDR is given: the receiver's bursts and wideband captures for tools/bench/rfgbench.py, and its transmit jobs
  * (bench_tx's voice, csbk, data) on the --bench-tx frequencies and bands (LOW-HIGH), at --tx-power, in the transceiver's
@@ -137,6 +138,7 @@
 #include "rdof/modem.h"
 #if RDOF_RUST
 #include "rdof/mrelay.h"
+#include "rdof/signoise.h"
 #endif
 #include "rdof/mssim.h"
 #include "rdof/parrot.h"
@@ -146,6 +148,10 @@
 #include "rdof/txpower.h"
 #include "rdof/split.h"
 #include "rdof/sdr/chzhw.h"
+#include "rdof/sdr/dualport.h"
+#if RDOF_MEAS
+#include "rdof/sdr/meas.h"
+#endif
 #include "rdof/sdr/plutofpga.h"
 #include "rdof/sdr/modes.h"
 #include "rdof/sdr/ppm.h"
@@ -159,6 +165,21 @@
 #include "rdofradio_t3.h"
 #endif
 #include "rdofradio_dev.h"
+#ifndef RDOF_SIM
+/* Built without the simulators (RDOF_SIM off, a Pluto's flash build): --sim-sdr and its options are refused. */
+static int no_sim(char *err, size_t cap)
+{
+    snprintf(err, cap, "--sim-sdr: this rdofradio is built without the simulators (RDOF_SIM)");
+    return -1;
+}
+#define rdofradio_sim_source(spec, err, cap) no_sim(err, cap)
+#define rdofradio_sim_source2(spec, err, cap) no_sim(err, cap)
+#define rdofradio_sim_tx(path, err, cap) no_sim(err, cap)
+#define rdofradio_sim_tx_stall(spec, err, cap) no_sim(err, cap)
+#define rdofradio_sim_open(setup, err, cap) (no_sim(err, cap), (rdofradio_dev_t *)NULL)
+#define rdofradio_sim_chz(io) ((void)(io)) /* never: FX.sim needs --sim-sdr */
+#define rdofradio_sim_duc(io) ((void)(io))
+#endif
 #include "rdofradio_fpga.h"
 #include "rdofradio_ipgw.h"
 #include "rdofradio_tun.h"
@@ -552,7 +573,7 @@ static void usage(void)
             "                 [--tx-power DBM [--tx-max-dbm DBM] | --tx-gain DB] [--tx-lo MHZ] [--gain DB] [--center MHZ] [--monitor]\n"
             "                 [--tx-offset S] [--ppm PPM [--ppm-tol PPM]]\n"
             "                 [--parrot ID] [--stream ARGS] [--seconds S] [--bursts] [--quiet] [-v] [--web [ADDR:]PORT]\n"
-            "                 [--last-exit FILE] [--ota FILE] [--fft builtin|pffft] [--bench [ADDR:]PORT] [--bench-tx MHZ|LOW-HIGH,...]\n"
+            "                 [--last-exit FILE] [--ota FILE] [--meas-cal FILE] [--fft builtin|pffft] [--bench [ADDR:]PORT] [--bench-tx MHZ|LOW-HIGH,...]\n"
             "                 [--fpga-chz [ADDR]] (with --iio: the FPGA channelizer on a PlutoSDR, at 0x7C480000 by default)\n"
             "                 [--fpga-duc [ADDR]] (with --iio: the FPGA's TX interpolator, at 0x7C4A0000 by default)\n"
             "                 [--fpga-bit FILE] (the bitstream with them; else looked for, rdofradio_fpga.h)\n"
@@ -576,7 +597,7 @@ static void usage(void)
             "                 [--sim-ext PATH [--sim-fast] [--sim-ext-loss P] [--sim-ext-err P]]\n"
             "                 [--state-dir DIR] [--seconds S] [-v] (a trunked site's air simulated, rdofradio_t3.h)\n"
             "--soapy takes --setting KEY=VALUE, repeated: the driver's own (an RTL-SDR's biastee=true)\n"
-            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-tx FILE]: for tests with no RF)\n",
+            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-iq2 FILE:MHZ] [--sim-tx FILE] [--sim-tx-stall AT_S:MS]: for tests with no RF)\n",
 #if defined(RDOF_SOAPY) && defined(RDOF_IIO)
             "--soapy ARGS | --iio URI | --file RX[,TX]"
 #elif defined(RDOF_SOAPY)
@@ -682,6 +703,30 @@ static struct {
     long ovf;                /* overflow bits seen set (STATUS IN_OVF, DMA_OVF) */
     double t_rx;             /* seconds the last read spent in the receiver */
 } FX = {.addr = FX_ADDR};
+
+/* Two receive ports with --fpga-chz (rdof/sdr/dualport.h, Rust): a port-1 tune's "ports": [1, 2] stops the block and
+ * streams both ports' plain samples (rdofradio_iio.c rx_dual). The float channelizer does the block's work on port 1
+ * here, its outputs the block's frames (fx_put), so the receiver, the AFC, the transmitter and the timelines go on as
+ * they were; both ports' samples go to the bench's histories and the page, port 2's to its taps' receiver. The tune's
+ * end puts the block back. The switch takes the receiver as a raw capture does: the loop turns on silence meanwhile.
+ * (below, dm_*) */
+#define DM_READ 16384         /* plain samples a read */
+#define DM_MAX_RATE 1536000.0 /* the ARM's channelizer at 1.536 MS/s: 73% of a core */
+#define DM_LIMIT_HZ 3000.0    /* a channel's NCO step this far from its bins moves them */
+static struct {
+    bool can;                 /* the device switches (rx_dual) at a rate the ARM keeps up with, and the build has it */
+    atomic_bool on;           /* both ports stream, the block stopped */
+    atomic_int busy;          /* the switch's thread: 1 to two ports, -1 back */
+    atomic_bool tuned;        /* a tune switched it: its end switches back */
+    rdof_chz_t chz;           /* the receiver's thread's while on */
+    bool chz_ok;
+    double base[RDOF_CHZFX_MAX_CH], corr[RDOF_CHZFX_MAX_CH];
+    rdof_cf_t *x1, *x2, *y;   /* a read's samples, DM_READ each; the channelizer's outputs, C rows of ystride */
+    int ystride;
+    rdof_iq16_t *fr;          /* those as output instants */
+    rdof_dualport_fifo_t fifo;/* the samples read, for the loop's turns */
+    long long clipped;        /* channel samples past int16 */
+} DM;
 
 /* Whether the block takes R and D for step = R D: its sizes (CAPS) and the model's. */
 static bool fx_fits(int step, int r, int d)
@@ -958,7 +1003,8 @@ static struct {
     int rx_ch;             /* the input's receiver channel: it decodes the job's color code meanwhile (-1: none) */
     rdof_repeater_t r;
 #if RDOF_RUST
-    /* a P25 or NXDN job (cfg.mode): the modem in that mode, each frame it hears sent back (mrelay) */
+    /* a P25, NXDN, D-STAR or YSF job (cfg.mode): the modem in that mode, each frame it hears sent back (mrelay); on
+       one frequency: a parrot, the call held in parrot_store and played back once it ends */
     struct {
         uint8_t cmd;
         uint16_t len;
@@ -968,6 +1014,9 @@ static struct {
     rdof_mrelay_t relay; /* the main loop's */
 #endif
 } BR = {.mu = PTHREAD_MUTEX_INITIALIZER};
+#if RDOF_RUST
+static uint8_t parrot_store[128 * 1024]; /* about 100 s of YSF (123 bytes a 100 ms frame), 3 min of D-STAR */
+#endif
 
 static double wall_s(void);
 static void br_event(const rdof_bl_rpt_ev_t *e)
@@ -2253,7 +2302,7 @@ static void bl_device(void *ctx, char *kind, size_t kcap, char *name, size_t nca
 }
 
 /* The bench's tune (below, bl_tune) */
-static const char *const TAP_ID[RDOF_BL_TAPS] = {"T1", "T2", "T3", "T4"};
+static const char *const TAP_ID[RDOF_BL_TAPS] = {"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"};
 #define TU_SETTLE_S 0.5 /* after the LO moves: what's received before is the AD9363 settling */
 static struct {
     pthread_mutex_t mu;
@@ -2270,6 +2319,39 @@ static struct {
     rdof_sdr_channel_t saved[RDOF_BL_TAPS];
     uint64_t hist_from;
 } TU = {.mu = PTHREAD_MUTEX_INITIALIZER, .state = 1};
+
+static double rx_gain_set = NAN; /* --gain: the settings' RX gain (NAN: the device's AGC) */
+
+/* Receive port 2, when the device streams both (rx_streams 2; not --fpga-chz, whose block takes port 1 alone): its
+ * history beside port 1's, sample for sample, and a receiver of its own for the taps a bench tune points there. It
+ * shares port 1's LO and rate, so its taps sit in port 1's window. A tap's bursts go to the bench alone, as channel
+ * P2_CH0 + i, never to the network, the modem or the responder. */
+#define P2_CH0 100
+static const char *const P2_ID[RDOF_BL_TAPS] = {"P2T1", "P2T2", "P2T3", "P2T4", "P2T5", "P2T6", "P2T7", "P2T8"};
+static struct {
+    bool on;                   /* the device streams port 2 for the bench (bench_start) */
+    rdof_cf_t in[CHUNK];       /* the last read's port-2 samples */
+    rdof_bl_ring_t ring;       /* its history, in BL.mu */
+    /* the tune, in TU.mu: asked (the bench's thread), then applied (the receiver's) */
+    int want;                  /* 1 a tune asked, 2 an untune asked */
+    rdof_bl_tune_t t;
+    int state;
+    char why[160];
+    int ntap;
+    double tap_hz[RDOF_BL_TAPS];
+    /* the receiver's thread's */
+    bool gained;
+    double gain_db;
+    bool rx_on;
+    rdof_sdr_rx_t rx;          /* the taps' receiver */
+    int64_t pos0;              /* port 1's 48 kS/s position at its sample 0 */
+} P2 = {.state = 1};
+
+/* A read of the receive stream: both ports' when port 2 streams */
+static int dev_read(rdof_cf_t *in, int n, long timeout_us)
+{
+    return P2.on ? dev->read2(dev, in, P2.in, n, timeout_us) : dev->read(dev, in, n, timeout_us);
+}
 
 static int tap_of(int c)
 {
@@ -2295,25 +2377,39 @@ static void bl_window(void *ctx, rdof_bl_window_t *w)
     /* tx_lo_hz, tx_hi_hz 0: a job tunes anywhere, a repeater's TX LO moving for it (owner_yield) */
     w->tx_fs = R.tx_rate;
     w->tx_reach_hz = R.tx_rate > 0 ? tx_place_reach() : 0;
+    const bool dm = atomic_load(&DM.on);
+    w->ports = P2.on ? 2 : 1;
+    w->mode = FX.on && !dm ? "fpga" : "software";
+    w->ports_max = DM.can ? 2 : 0;
+    w->ports_tuned = dm && atomic_load(&DM.tuned);
+    w->no_wide = FX.on && !dm;
+    w->agc = !TU.gained && isnan(rx_gain_set) && dev && dev->set_rx_gain;
+    w->gain2_db = P2.on && dev->rx_gain2 ? dev->rx_gain2(dev) : NAN;
+    w->agc2 = P2.on && !P2.gained && isnan(rx_gain_set);
+    w->taps_known = true;
+    const int most = NCH < RDOF_BL_TAPS ? NCH : RDOF_BL_TAPS;
+    w->taps_free = most > TU.ntap ? most - TU.ntap : 0;
+    w->taps2_free = P2.on ? RDOF_BL_TAPS - P2.ntap : 0;
 }
 
-static long bl_iq_read(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
+static long bl_iq_read(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
     pthread_mutex_lock(&BL.mu);
     const uint64_t from = TU.hist_from; /* the history from before the LO moved isn't this window's */
-    const long k = sc < from ? 0 : rdof_bl_ring_read(&BL.ring, sc, out, n, oldest, next);
+    rdof_bl_ring_t *ring = rx_port == 2 && P2.on ? &P2.ring : &BL.ring;
+    const long k = sc < from ? 0 : rdof_bl_ring_read(ring, sc, out, n, oldest, next);
     if (sc < from && next)
-        *next = BL.ring.w;
+        *next = ring->w;
     if (oldest && *oldest < from)
         *oldest = from;
     pthread_mutex_unlock(&BL.mu);
     return k;
 }
 
-static long bl_iq_filled(void *ctx, uint64_t sc, long n)
+static long bl_iq_filled(void *ctx, int rx_port, uint64_t sc, long n)
 {
     pthread_mutex_lock(&BL.mu);
-    const long k = rdof_bl_ring_filled(&BL.ring, sc, n);
+    const long k = rdof_bl_ring_filled(rx_port == 2 && P2.on ? &P2.ring : &BL.ring, sc, n);
     pthread_mutex_unlock(&BL.mu);
     return k;
 }
@@ -2468,11 +2564,39 @@ static int bench_level(rdof_bench_power_t p)
     const int k = rdof_bench_power_level(&lim, p, &bench_map);
     return k > mm_rf_level ? mm_rf_level : k;
 }
-/* A job's power_dbm on the SDR: dB under --tx-power (rdof_bench_sdr_atten_db). An MMDVM modem takes its RF level. */
+/* A job's noise (rdof/signoise.h): its samples sit noise_db under full scale, and the attenuator takes that much less
+ * off. bench_noise_atten: the attenuation for its power_dbm (under bench.tx's max_dbm), false with why when the noise
+ * doesn't fit the stream, reaches past room_hz from the carrier (0: not checked) or the level is out of reach. */
+static double bench_noise_db(rdof_bench_power_t p)
+{
+#if RDOF_RUST
+    return rdof_signoise_scale_db(&p.noise);
+#else
+    return 0;
+#endif
+}
+static bool bench_noise_atten(rdof_bench_power_t p, double room_hz, double *a, char *why, size_t cap)
+{
+#if RDOF_RUST
+    if (dev && !R.mmdvm) {
+        const double lvl = bench_cfg_lim.has_max_dbm && bench_cfg_lim.max_dbm < p.dbm ? bench_cfg_lim.max_dbm : p.dbm;
+        return rdof_signoise_atten(&p.noise, lvl, gain_dbm(txg_full), txg_full - dev->tx_gain_min, R.tx_rate, room_hz,
+                                   a, why, cap);
+    }
+#endif
+    if (why && cap)
+        snprintf(why, cap, "this transmitter adds no noise");
+    return false;
+}
+/* A job's power_dbm on the SDR: dB under --tx-power (rdof_bench_sdr_atten_db; with noise, bench_noise_atten). An
+ * MMDVM modem takes its RF level. */
 static double bench_atten_db(rdof_bench_power_t p)
 {
     if (R.mmdvm || !dev)
         return 0;
+    double a = 0;
+    if (p.noise.bw_hz > 0 && bench_noise_atten(p, 0, &a, NULL, 0))
+        return a;
     return rdof_bench_sdr_atten_db(&bench_cfg_lim, p, gain_dbm(txg_full), txg_full - dev->tx_gain_min);
 }
 /* A job's deviation on the SDR's modulator, from its next sample on. Only the main loop sets it, and the main loop
@@ -2494,10 +2618,19 @@ static void bench_dev_settle(void)
  * let it go */
 static void bench_power_on(rdof_bench_power_t p)
 {
-    const double a = bench_atten_db(p), ds = rdof_bench_dev_scale(p);
+    const double a = bench_atten_db(p), ds = rdof_bench_dev_scale(p), nd = bench_noise_db(p);
     atomic_store(&bench_atten_cdb, (int)lround(100 * a));
-    if (a > 0)
-        say("bench: the job transmits %.1f dB under --tx-power: %.1f dBm\n", a, gain_dbm(txg_full) - a);
+    if (a > 0 || nd > 0)
+        say("bench: the job transmits %.1f dB under --tx-power: %.1f dBm\n", a + nd, gain_dbm(txg_full) - a - nd);
+#if RDOF_SDRMODEM_NOISE
+    if (!R.mmdvm && R.m.mod_ok) {
+        if (!rdof_sdrmodem_noise(&R.m, &p.noise))
+            say("bench: no memory for the job's noise: it goes out without\n");
+        else if (p.noise.bw_hz > 0)
+            say("bench: noise %.0f Hz wide, the samples %.1f dB under full scale (the gain makes it up)\n",
+                p.noise.bw_hz, nd);
+    }
+#endif
     bench_dev_scale(ds);
     if (ds != 1.0 && !R.mmdvm)
         say("bench: the job's DMR deviation is %.2f of nominal\n", ds);
@@ -2505,6 +2638,10 @@ static void bench_power_on(rdof_bench_power_t p)
 static void bench_power_off(void)
 {
     atomic_store(&bench_atten_cdb, -1);
+#if RDOF_SDRMODEM_NOISE
+    if (R.m.mod_ok)
+        rdof_sdrmodem_noise(&R.m, NULL);
+#endif
     bench_dev_reset = !R.mmdvm && R.m.mod_ok;
 }
 /* info's "tx": the key-up limit, and bench.tx's dBm cap (an SDR's; with none, --tx-power) or the modem's RF level. */
@@ -2535,6 +2672,15 @@ static bool bench_gates(double seconds, char *why, size_t cap)
     }
     return true;
 }
+/* A job's noise reaches its level here (bench_noise_atten): false with why. No noise: true. placed: a signal job,
+ * whose source's span takes the noise in and places the TX LO for it (the bench line refuses one past its reach);
+ * a DMR job's carrier may be as far from the LO as io_tune lets it, so its noise has the rest of the stream's half. */
+static bool bench_noise_gate(rdof_bench_power_t p, bool placed, char *why, size_t cap)
+{
+    double a;
+    const double room = placed ? 0 : R.tx_rate * 0.5 - (R.tx_rate * 0.4 - 12.5e3);
+    return p.noise.bw_hz <= 0 || bench_noise_atten(p, room, &a, why, cap);
+}
 /* The note for a job's power; "" when it's what's sent. */
 static void bench_note(rdof_bench_power_t p, char *why, size_t cap)
 {
@@ -2553,7 +2699,7 @@ static void bench_note(rdof_bench_power_t p, char *why, size_t cap)
                      ? " (bench.tx.rf_level)"
                      : "");
     else if (!isnan(p.dbm)) {
-        const double a = bench_atten_db(p), d = gain_dbm(txg_full) - a;
+        const double a = bench_atten_db(p), d = gain_dbm(txg_full) - a - bench_noise_db(p);
         if (fabs(d - p.dbm) > 0.05)
             snprintf(why, cap, "%s: the SDR transmits at %.1f dBm (%s)", asked, d,
                      d > p.dbm ? "its least gain" : "--tx-power, its most");
@@ -2598,6 +2744,12 @@ static int bl_freqs(void *ctx, rdof_bl_freq_t *out, int max)
         snprintf(out[k].id, sizeof out[k].id, "%s", CH[c].id);
         k++;
     }
+    for (int i = 0; i < P2.ntap && k < max; i++) { /* port 2's taps */
+        out[k] = (rdof_bl_freq_t){.freq_hz = P2.tap_hz[i], .ch = P2_CH0 + i, .rx_port = 2,
+                                  .caps = RDOF_BL_CAP_RX | RDOF_BL_CAP_DMR | RDOF_BL_CAP_IQ};
+        snprintf(out[k].id, sizeof out[k].id, "%s", P2_ID[i]);
+        k++;
+    }
     pthread_mutex_unlock(&TU.mu);
     for (int i = 0; i < bench_ntx && k < max; i++) { /* a transmit frequency no channel hears */
         bool heard = false;
@@ -2637,6 +2789,11 @@ static const char *bl_cannot(void *ctx, const char *what)
     if (!strcmp(what, "signal_tx"))
         return "an MMDVM modem's serial protocol sends DMR bursts: no FM, AM or arbitrary I/Q, and the SDR beside it "
                "only receives";
+    if (!strcmp(what, "noise"))
+        return "an MMDVM modem's serial protocol sends DMR bursts: no complex baseband to add noise to";
+    if (!strcmp(what, "lead"))
+        return "an MMDVM modem keys up on its own: its own preamble, then its tx_delay (SET_CONFIG's, 100 ms by "
+               "default), before the first burst";
     if (!dev && !strcmp(what, "mssim"))
         return "an MMDVM modem with no SDR: the responder hears through an SDR's channel";
     if (!dev && !strcmp(what, "outbound"))
@@ -2691,6 +2848,11 @@ static struct {
     uint32_t base;    /* the SDR modem's DMR_DATA count when the job took it */
     struct { uint32_t from; double hz; } off[RDOF_SDRMODEM_OFFSETS]; /* carrier offsets not yet handed to it */
     int noff;
+#if RDOF_SDRMODEM_LEAD
+    rdof_keylead_t lead; /* a key-up's lead not yet handed to it (lead_new), before burst lead_from pushed */
+    uint32_t lead_from;
+    bool lead_new;
+#endif
 } BT = {.mu = PTHREAD_MUTEX_INITIALIZER, .heard_ch = -1};
 static bool bt_ticking; /* the main loop holds BT.mu (a modem's reply can come back inside the tick) */
 
@@ -2698,7 +2860,7 @@ static void last_job_closes(void);
 static bool bl_tx_open(void *ctx, uint32_t freq, int cc, rdof_bench_power_t power, bool as_built, char *why,
                        size_t cap)
 {
-    if (!bench_gates(0, why, cap)) /* its key time: the job's own clock, at bench_max_key_s */
+    if (!bench_gates(0, why, cap) || !bench_noise_gate(power, false, why, cap)) /* its key time: the job's own clock */
         return false;
     last_job_closes();
     pthread_mutex_lock(&BT.mu);
@@ -2708,6 +2870,9 @@ static bool bl_tx_open(void *ctx, uint32_t freq, int cc, rdof_bench_power_t powe
         BT.ready = BT.failed = BT.idle = false;
         BT.nin = BT.queued = 0;
         BT.pushed = 0, BT.noff = 0;
+#if RDOF_SDRMODEM_LEAD
+        BT.lead_new = false;
+#endif
     }
     pthread_mutex_unlock(&BT.mu);
     if (busy)
@@ -2753,6 +2918,18 @@ static const char *bl_tx_offset(void *ctx, double hz)
     pthread_mutex_unlock(&BT.mu);
     return full ? "too many offset changes waiting" : NULL;
 }
+
+#if RDOF_SDRMODEM_LEAD
+/* A voice key-up's lead before the next burst pushed: the SDR modem's (the main loop hands it over). */
+static const char *bl_tx_lead(void *ctx, const rdof_keylead_t *l, double *key_to_sync_s)
+{
+    pthread_mutex_lock(&BT.mu);
+    BT.lead = *l, BT.lead_from = BT.pushed, BT.lead_new = true;
+    pthread_mutex_unlock(&BT.mu);
+    *key_to_sync_s = rdof_keylead_key_to_sync_s(l, R.m.mod.ramp);
+    return NULL;
+}
+#endif
 
 static void bl_tx_unkey(void *ctx) {} /* the job's modem unkeys once its queue has gone out */
 
@@ -2859,7 +3036,7 @@ static void last_job_closes(void)
 static int bl_sig_open(void *ctx, uint32_t freq, rdof_bench_power_t power, double seconds, const rdof_sig_src_t *src,
                        char *why, size_t cap)
 {
-    if (!bench_gates(seconds, why, cap))
+    if (!bench_gates(seconds, why, cap) || !bench_noise_gate(power, true, why, cap))
         return -1;
     last_job_closes();
     pthread_mutex_lock(&BS.mu);
@@ -2921,7 +3098,7 @@ static const char *bl_ob_can(void *ctx) { return bl_can_tx(ctx); }
 
 static bool bl_ob_open(void *ctx, const rdof_bl_ob_cfg_t *cfg, char *why, size_t cap)
 {
-    if (!bench_gates(cfg->seconds, why, cap))
+    if (!bench_gates(cfg->seconds, why, cap) || !bench_noise_gate(cfg->power, false, why, cap))
         return false;
     last_job_closes();
     pthread_mutex_lock(&BS.mu);
@@ -3397,7 +3574,12 @@ static bool bench_tx_poll(double now)
         say("bench: a job has the transmitter: %.4f MHz cc %d\n", BT.freq / 1e6, BT.cc);
     }
     if (!BT.active) {
+        const bool unstarted = BT.want == 2; /* closed before it had the transmitter: never started */
+        if (unstarted)
+            BT.want = 0;
         pthread_mutex_unlock(&BT.mu);
+        if (unstarted && RP.on)
+            owner_resume(true);
         return false;
     }
     if (BT.want == 2) { /* the job is over: the modem back to the transceiver (want stays 2 until it is: job_closing) */
@@ -3416,6 +3598,15 @@ static bool bench_tx_poll(double now)
         if (!rdof_sdrmodem_offset_from(&R.m, BT.base + BT.off[i].from, BT.off[i].hz))
             say("bench: the SDR modem's offset queue is full: %+.0f Hz dropped\n", BT.off[i].hz);
     BT.noff = 0;
+#if RDOF_SDRMODEM_LEAD
+    if (BT.lead_new) { /* before its burst reaches the job's queue: the pacing waits for the lead */
+        BT.lead_new = false;
+        if (rdof_sdrmodem_lead_from(&R.m, BT.base + BT.lead_from, &BT.lead))
+            rdof_benchtx_lead(&BT.tx, rdof_keylead_ms(&BT.lead) / 1000.0);
+        else
+            say("bench: the SDR modem can't send a lead now (not simplex, or one still going)\n");
+    }
+#endif
     for (int i = 0; i < BT.nin && BT.tx.qn < RDOF_BENCHTX_QUEUE; i++)
         BT.tx.q[(BT.tx.qh + BT.tx.qn++) % RDOF_BENCHTX_QUEUE] = BT.in[i];
     BT.nin = 0;
@@ -3742,6 +3933,26 @@ static void br_on_key(void *ctx, bool keyed)
     br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_KEY, .keyed = keyed});
 }
 
+#if RDOF_RUST
+static const char *mode_name(int mode)
+{
+    return mode == RDOF_MODE_P25 ? "P25" : mode == RDOF_MODE_NXDN ? "NXDN" : mode == RDOF_MODE_DSTAR ? "D-STAR"
+           : mode == RDOF_MODE_YSF ? "YSF" : "DMR";
+}
+
+/* A P25, NXDN, D-STAR or YSF job's frame to the modem: false (the job failed, why in BR.why) when it can't be written. */
+static bool mr_send(uint8_t cmd, const uint8_t *p, size_t n)
+{
+    if (rdof_modem_write_frame(&R.client, cmd, p, n))
+        return true;
+    pthread_mutex_lock(&BR.mu);
+    BR.failed = true;
+    snprintf(BR.why, sizeof BR.why, "%s", R.client.error[0] ? R.client.error : "the modem stopped");
+    pthread_mutex_unlock(&BR.mu);
+    return false;
+}
+#endif
+
 /* The main loop's turn (POLL_S): true while a repeater job has the modem (the transceiver isn't polled). */
 static bool bench_rpt_poll(double now)
 {
@@ -3758,9 +3969,12 @@ static bool bench_rpt_poll(double now)
         bench_power_on(BR.cfg.power);
         const rdof_bl_rpt_cfg_t cfg = BR.cfg;
 #if RDOF_RUST
-        if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25 or NXDN mode, duplex: no slots, no color code */
+        if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25, NXDN, D-STAR or YSF mode: no slots, no color code */
             BR.nfq = 0;
-            rdof_mrelay_init(&BR.relay, cfg.mode);
+            if (cfg.rx_hz == cfg.tx_hz) /* D-STAR, YSF (benchjob refuses the others on one frequency) */
+                rdof_mrelay_init_parrot(&BR.relay, cfg.mode, parrot_store, sizeof parrot_store);
+            else
+                rdof_mrelay_init(&BR.relay, cfg.mode);
             pthread_mutex_unlock(&BR.mu);
             const bool ok = rdof_modem_start(&R.client, 1) &&
                             rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
@@ -3769,8 +3983,8 @@ static bool bench_rpt_poll(double now)
             if (!ok)
                 snprintf(BR.why, sizeof BR.why, "%s", R.client.error);
             pthread_mutex_unlock(&BR.mu);
-            say("bench: a job's %s repeater has the transmitter: RX %.4f TX %.4f MHz%s%s\n",
-                cfg.mode == RDOF_MODE_P25 ? "P25" : "NXDN", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
+            say("bench: a job's %s %s has the transmitter: RX %.4f TX %.4f MHz%s%s\n", mode_name(cfg.mode),
+                BR.relay.store ? "parrot" : "repeater", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
                 ok ? "" : R.client.error);
             return true;
         }
@@ -3807,7 +4021,12 @@ static bool bench_rpt_poll(double now)
         return true;
     }
     if (!BR.active) {
+        const bool unstarted = BR.want == 2; /* closed before it had the transmitter: never started */
+        if (unstarted)
+            BR.want = 0;
         pthread_mutex_unlock(&BR.mu);
+        if (unstarted && RP.on)
+            owner_resume(true);
         return false;
     }
     if (BR.want == 2) { /* the job is over: the modem back to the transceiver */
@@ -3817,9 +4036,10 @@ static bool bench_rpt_poll(double now)
             BR.nfq = 0;
             pthread_mutex_unlock(&BR.mu);
             rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE);
-            say("bench: the %s repeater relayed %lld frames in %lld calls, %lld losses\n",
-                BR.cfg.mode == RDOF_MODE_P25 ? "P25" : "NXDN", (long long)BR.relay.frames,
-                (long long)BR.relay.calls, (long long)BR.relay.lost);
+            say("bench: the %s %s heard %lld frames in %lld calls, %lld losses; played back %lld, %lld didn't fit\n",
+                mode_name(BR.cfg.mode), BR.relay.store ? "parrot" : "repeater", (long long)BR.relay.frames,
+                (long long)BR.relay.calls, (long long)BR.relay.lost, (long long)BR.relay.played,
+                (long long)BR.relay.dropped);
             pthread_mutex_lock(&BR.mu);
             BR.active = false, BR.nev = 0, BR.want = 0;
             bench_power_off();
@@ -3860,19 +4080,37 @@ static bool bench_rpt_poll(double now)
             rdof_mrelay_heard_t h;
             if (!rdof_mrelay_heard(&BR.relay, fq[i].cmd, fq[i].p, fq[i].len, &cmd, out, sizeof out, &n, &h))
                 continue;
+            const bool parrot = BR.relay.store != NULL; /* keys on its playback, not on what it hears */
+            if (h.start && !parrot)
+                br_on_key(&R, true);
+            if (h.send && !mr_send(cmd, out, n))
+                break;
+            if (h.lost) {
+                br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_LOST, .slot = 0});
+            } else {
+                rdof_bl_rpt_ev_t ev = {.kind = RDOF_BL_RPT_FRAME, .duid = h.duid, .nac = h.nac, .rssi = h.rssi,
+                                       .cmd = fq[i].cmd};
+                if (BR.cfg.mode == RDOF_MODE_DSTAR || BR.cfg.mode == RDOF_MODE_YSF) {
+                    ev.frame_len = (uint8_t)(fq[i].len < sizeof ev.frame ? fq[i].len : sizeof ev.frame);
+                    memcpy(ev.frame, fq[i].p, ev.frame_len);
+                }
+                br_event(&ev);
+            }
+            if (h.end && !parrot)
+                br_on_key(&R, false);
+        }
+        /* a parrot's playback: the frames due now */
+        for (bool more = !failed; more;) {
+            uint8_t cmd, out[256];
+            size_t n;
+            rdof_mrelay_heard_t h;
+            more = rdof_mrelay_next(&BR.relay, now, &cmd, out, sizeof out, &n, &h);
+            if (!more)
+                break;
             if (h.start)
                 br_on_key(&R, true);
-            if (n && !rdof_modem_write_frame(&R.client, cmd, out, n)) {
-                pthread_mutex_lock(&BR.mu);
-                BR.failed = true;
-                snprintf(BR.why, sizeof BR.why, "%s", R.client.error[0] ? R.client.error : "the modem stopped");
-                pthread_mutex_unlock(&BR.mu);
+            if (h.send && !mr_send(cmd, out, n))
                 break;
-            }
-            if (h.lost)
-                br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_LOST, .slot = 0});
-            else
-                br_event(&(rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_FRAME, .duid = h.duid, .nac = h.nac, .rssi = h.rssi});
             if (h.end)
                 br_on_key(&R, false);
         }
@@ -3896,6 +4134,7 @@ static bool bench_rpt_poll(double now)
 /* A chunk of the wideband stream, before the receiver: into the history (2.5 s), with the clock's reference.
  * fresh: the read that gave it waited for the device (FRESH_S), so the loop wasn't behind. filler: zeros in place of
  * samples the device lost (a capture counts them in gap_samples). */
+/* A turn's wideband samples to the bench's histories (in NULL: none, counted), filler where the receiver lost them */
 static void bench_feed(const rdof_cf_t *in, int n, bool fresh, bool filler)
 {
     if (!BL.bl)
@@ -3903,12 +4142,21 @@ static void bench_feed(const rdof_cf_t *in, int n, bool fresh, bool filler)
     const double utc = wall_s();
     pthread_mutex_lock(&BL.mu);
     long clip = 0;
-    if (FX.on) { /* no wideband I/Q: counted, not written (19.9 MS/s of zeros put took a third of the loop) */
+    if (!in) { /* no wideband I/Q (the block's frames): counted, not written (19.9 MS/s of zeros put took a third of
+                * the loop) */
         rdof_bl_ring_skip(&BL.ring, n);
+        if (P2.ring.buf)
+            rdof_bl_ring_skip(&P2.ring, n);
     } else {
         rdof_bl_ring_put(&BL.ring, (const float *)in, n, &clip);
         if (filler)
             rdof_bl_ring_mark_filler(&BL.ring, n);
+        if (P2.ring.buf) { /* port 2's, sample for sample (filler: in is zeros) */
+            long clip2 = 0;
+            rdof_bl_ring_put(&P2.ring, (const float *)(filler ? in : P2.in), n, &clip2);
+            if (filler)
+                rdof_bl_ring_mark_filler(&P2.ring, n);
+        }
     }
     BL.clipped += clip, BL.seen += n;
     if (BL.seen > (long)(10 * R.rate))
@@ -3936,17 +4184,19 @@ static void bench_feed(const rdof_cf_t *in, int n, bool fresh, bool filler)
     pthread_mutex_unlock(&BL.mu);
 }
 
-static void bench_burst(int c, const rdof_sdr_burst_t *b)
+/* A burst of receiver rx's channel c to the bench as channel ch: pos0 its 48 kS/s position's place in port 1's
+ * count, base_hz the channel's correction for the crystal alone */
+static void bench_burst_of(const rdof_sdr_rx_t *rx, int c, int ch, int64_t pos0, double base_hz,
+                           const rdof_sdr_burst_t *b)
 {
     if (!BL.bl || !rdof_bl_wants_bursts(BL.bl))
         return;
     rdof_bl_burst_t o = {0};
-    o.ch = c;
-    o.pos48 = b->position;
+    o.ch = ch;
+    o.pos48 = b->position + pos0;
     o.lag48 = RDOF_DEMOD_LAG;
-    o.t = bl_sc_utc(NULL, (uint64_t)((double)b->position * R.rate / 48000.0));
-    o.cfo_hz = (float)(rdof_sdr_rx_correction_at(&R.rx, c, b->position + RDOF_AFC_AT) + b->freq_offset_hz -
-                       xtal_base_hz(c));
+    o.t = bl_sc_utc(NULL, (uint64_t)((double)o.pos48 * R.rate / 48000.0));
+    o.cfo_hz = (float)(rdof_sdr_rx_correction_at(rx, c, b->position + RDOF_AFC_AT) + b->freq_offset_hz - base_hz);
     o.dev_hz = (float)b->deviation_hz, o.level_dbfs = b->b.power_dbfs;
     o.dt = (uint8_t)b->b.dt, o.n = (int8_t)b->b.n, o.slot = (int8_t)b->b.slot, o.family = (int8_t)b->b.family;
     o.cc = (int8_t)b->b.cc, o.sync_errors = (int8_t)b->b.sync_errors;
@@ -3954,6 +4204,28 @@ static void bench_burst(int c, const rdof_sdr_burst_t *b)
     o.has_cach = b->has_cach;
     memcpy(o.cach, b->cach, sizeof o.cach);
     rdof_bl_burst(BL.bl, &o);
+}
+
+static void bench_burst(int c, const rdof_sdr_burst_t *b) { bench_burst_of(&R.rx, c, c, 0, xtal_base_hz(c), b); }
+
+/* port 2's tap at f: its correction for the crystal alone (xtal_base_hz's) */
+static double p2_base_hz(double f)
+{
+    const double c0 = R.rx.center_hz;
+    return rdof_ppm_seen_hz(f, c0, xtal(), xtal()) - (f - c0);
+}
+
+static void on_burst2(void *ctx, int c, const rdof_sdr_burst_t *b, double t)
+{
+    (void)ctx, (void)t;
+    bench_burst_of(&P2.rx, c, P2_CH0 + c, P2.pos0, p2_base_hz(P2.tap_hz[c]), b);
+}
+
+/* port 2's receiver over a chunk (the receiver's thread, after port 1's) */
+static void p2_chunk(const rdof_cf_t *x, int n)
+{
+    if (P2.rx_on)
+        rdof_sdr_rx_process(&P2.rx, x, n);
 }
 
 #ifdef RDOF_HOST_WEB
@@ -3966,13 +4238,23 @@ static void advertise_web(int port)
 #endif
 
 static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap);
-static int bl_tune_state(void *ctx, char *why, size_t cap);
-static void bl_untune(void *ctx);
-static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, char *err, size_t cap);
+static int bl_tune_state(void *ctx, int rx_port, char *why, size_t cap);
+static void bl_untune(void *ctx, int rx_port);
+static int bl_raw_ports(void *ctx);
+static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, int rx_port, char *err,
+                        size_t cap);
 static int bl_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap);
 static void bl_raw_read(void *ctx, long at, int16_t *out, long n);
 static void bl_raw_close(void *ctx);
 static int bl_raw_demod(void *ctx, bool reset, int cc, const float *iq, int n, rdof_bl_burst_t *out, int cap);
+#if RDOF_MEAS
+static int bl_meas_start(void *ctx, const char *text, size_t len, char *err, size_t cap);
+static int bl_meas_go(void *ctx, char *err, size_t cap);
+static long bl_meas_poll(void *ctx, char *out, size_t cap, long *iq_n);
+static void bl_meas_read(void *ctx, long at, int16_t *out, long n);
+static void bl_meas_stop(void *ctx);
+static size_t bl_meas_analyses(void *ctx, char *out, size_t cap);
+#endif
 static long long stream_samples(void);
 
 /* The ipgw op's mode routed: rdofradio_tun.c, the host's one route of radio_net */
@@ -3993,13 +4275,53 @@ static bool bl_route_lan(void *ctx, uint32_t *ip, uint32_t *mask)
     return true;
 }
 
+/* A turn while both ports stream (--fpga-chz's two ports): their samples from the reads to the bench's histories and
+ * the page, port 2's in P2.in for its taps' receiver. false: they don't (the block's frames: no wideband I/Q). */
+#ifdef RDOF_HOST_WEB
+static void web_spectrum(const rdof_cf_t *in, int n);
+#endif
+static bool dm_turn(int n, bool fresh)
+{
+    if (!atomic_load(&DM.on))
+        return false;
+    static rdof_cf_t x1[CHUNK];
+    n = n < CHUNK ? n : CHUNK;
+    int got = 0;
+#if RDOF_RUST
+    got = rdof_dualport_take(&DM.fifo, x1, P2.in, n);
+#endif
+#ifdef RDOF_HOST_WEB
+    web_spectrum(x1, n);
+#endif
+    if (got > 0)
+        bench_feed(x1, got, fresh, false);
+    if (got < n) /* the switch's first turns: the stream's first read not in yet */
+        bench_feed(x1 + got, n - got, fresh, true);
+    return true;
+}
+
+/* The history and the receive port 2 for two ports with --fpga-chz: its buffers, made once */
+static bool dm_alloc(void)
+{
+    const int most = DM_READ / FX.step + 2 * RDOF_CHZ_OUT_FFT + 8; /* outputs a read can make: its own and a block */
+    DM.ystride = most;
+    DM.x1 = malloc(sizeof *DM.x1 * DM_READ), DM.x2 = malloc(sizeof *DM.x2 * DM_READ);
+    DM.y = malloc(sizeof *DM.y * (size_t)most * (size_t)FX.C);
+    DM.fr = malloc(sizeof *DM.fr * (size_t)most * (size_t)FX.C);
+    DM.fifo = (rdof_dualport_fifo_t){.p1 = malloc(sizeof(rdof_cf_t) * 4 * DM_READ),
+                                     .p2 = malloc(sizeof(rdof_cf_t) * 4 * DM_READ), .cap = 4 * DM_READ};
+    return DM.x1 && DM.x2 && DM.y && DM.fr && DM.fifo.p1 && DM.fifo.p2 && most <= FX.cap;
+}
+
 static void bench_start(void)
 {
     if (bench_port < 0)
         return;
     /* --fpga-chz has no wideband I/Q to keep: a short ring of filler, which counts the samples. An MMDVM modem with
      * no SDR keeps none: its jobs transmit, nothing receives for the bench */
-    if (dev && !rdof_bl_ring_init(&BL.ring, FX.on ? 4L * CHUNK : (long)(2.5 * R.rate))) {
+    /* two ports with --fpga-chz: a tune can switch to them, the histories kept for then */
+    DM.can = RDOF_RUST && FX.on && dev && dev->rx_dual && dev->read2 && R.rate <= DM_MAX_RATE && dm_alloc();
+    if (dev && !rdof_bl_ring_init(&BL.ring, FX.on && !DM.can ? 4L * CHUNK : (long)(2.5 * R.rate))) {
         fprintf(stderr, "bench: no memory for the history\n");
         return;
     }
@@ -4008,6 +4330,26 @@ static void bench_start(void)
      * receiver's is, so a burst and the history are one timeline (they were the bring-up apart, seconds). */
     if (dev)
         rdof_bl_ring_skip(&BL.ring, (long)stream_samples());
+    /* port 2 streams beside port 1 for the bench: a device that has both (rx_streams 2), not the FPGA's block */
+    if (dev && !FX.on && dev->rx_streams >= 2 && dev->read2) {
+        if (rdof_bl_ring_init(&P2.ring, (long)(2.5 * R.rate))) {
+            rdof_bl_ring_skip(&P2.ring, (long)stream_samples());
+            P2.ring.scale = dev->iq_scale > 0 ? dev->iq_scale : 16;
+            P2.on = true;
+            fprintf(stderr, "bench: receive port 2 streams beside port 1\n");
+        } else {
+            fprintf(stderr, "bench: no memory for port 2's history: port 1 alone\n");
+        }
+    }
+    if (DM.can) { /* both streams when a tune's "ports" asks: port 2's history counts with port 1's meanwhile */
+        if (rdof_bl_ring_init(&P2.ring, (long)(2.5 * R.rate))) {
+            rdof_bl_ring_skip(&P2.ring, (long)stream_samples());
+            P2.ring.scale = dev->iq_scale > 0 ? dev->iq_scale : 16;
+            fprintf(stderr, "bench: receive port 2 with a tune's \"ports\": [1, 2] (the block stops for it)\n");
+        } else {
+            DM.can = false;
+        }
+    }
     /* cs8 from a wider ADC (an AD9361's 12 bits at 1/2048 a step): its low 8 bits, where a bench signal is (a call at
      * -53 dBFS is a few steps); a signal over -24 dBFS clips, and the capture's clip_pct says so. An 8-bit device
      * (an RTL-SDR) keeps its own 8 bits: at the wider ADC's gain a signal over -24 dBFS, which an RTL-SDR's gain puts
@@ -4022,29 +4364,43 @@ static void bench_start(void)
                                           .tx_idle = bl_tx_idle, .tx_close = bl_tx_close, .tx_event = bl_tx_event, .rpt_open = bl_rpt_open,
                                           .rpt_state = bl_rpt_state, .rpt_event = bl_rpt_event,
                                           .rpt_wake = bl_rpt_wake, .rpt_close = bl_rpt_close,
-                                          .modes = rdof_sdr_modes, .sig_open = bl_sig_open,
+                                          .modes = rdof_sdr_modes_noise, .sig_open = bl_sig_open,
                                           .sig_state = bl_sig_state, .sig_close = bl_sig_close,
                                           .sig_rate = bl_sig_rate, .ob_open = bl_ob_open, .ob_state = bl_ob_state,
                                           .ob_unkey = bl_ob_unkey, .ob_close = bl_ob_close, .ob_can = bl_ob_can,
                                           .ob_push = bl_ob_push, .tune = bl_tune, .tune_state = bl_tune_state,
                                           .untune = bl_untune};
     rdof_bl_platform_t p = pf;
+    p.tx_noise = RDOF_SDRMODEM_NOISE && dev && !R.mmdvm; /* I/Q to the SDR: noise on a job (rdof/signoise.h) */
+    if (!p.tx_noise)
+        p.modes = rdof_sdr_modes;
+#if RDOF_SDRMODEM_LEAD
+    p.tx_lead = R.mmdvm ? NULL : bl_tx_lead; /* the SDR modem's lead before a voice call (rdof/keylead.h) */
+#endif
     if (R.mmdvm) { /* the modem transmits DMR only: no signal modes */
         p.sig_open = NULL, p.sig_state = NULL, p.sig_close = NULL;
         p.station = bl_station, p.cannot = bl_cannot;
         p.rpt_own_rx = true; /* the repeater job hears on the modem's own receiver */
 #if RDOF_RUST
-        /* and runs the modem's own P25 and NXDN modes (mrelay); a simplex modem refuses any repeater (bl_cannot) */
-        p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN);
+        /* and runs the modem's own P25, NXDN, D-STAR and YSF modes (mrelay); a simplex modem runs only a parrot
+           (bl_cannot) */
+        p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
 #endif
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */
         p.iq_read = NULL, p.iq_filled = NULL, p.tune = NULL, p.tune_state = NULL, p.untune = NULL;
-    if (FX.on) /* no wideband I/Q: capture, trigger, track and rx take a channel's own outputs (bl_ch_*); the ring
-                  stays, filler, for the sample count the bursts' times come from */
-        p.iq_read = NULL, p.iq_filled = NULL, p.iq_warm = NULL, p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
+    if (FX.on && !DM.can) /* no wideband I/Q: capture, trigger, track and rx take a channel's own outputs (bl_ch_*);
+                             the ring stays, filler, for the sample count the bursts' times come from */
+        p.iq_read = NULL, p.iq_filled = NULL, p.iq_warm = NULL;
+    if (FX.on) /* with DM.can the wideband's too, while both ports stream (the window's no_wide says when) */
+        p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
         p.ch_close = bl_ch_close, p.raw_start = bl_raw_start, p.raw_state = bl_raw_state, p.raw_read = bl_raw_read,
-        p.raw_close = bl_raw_close, p.raw_demod = bl_raw_demod;
+        p.raw_close = bl_raw_close, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
+#if RDOF_MEAS
+    if (FX.on && dev->raw_fill && dev->raw_tune) /* the measure op: raw captures, measured here */
+        p.meas_start = bl_meas_start, p.meas_go = bl_meas_go, p.meas_poll = bl_meas_poll, p.meas_read = bl_meas_read,
+        p.meas_stop = bl_meas_stop, p.meas_analyses = bl_meas_analyses;
+#endif
     BL.bl = rdof_bl_new(&p);
     if (BL.bl) { /* the ipgw op's mode routed: the TUN device, when this host can make one */
         static const rdof_bl_route_t rt = {.open = bl_route_open, .recv = bl_route_recv, .send = bl_route_send,
@@ -4058,6 +4414,8 @@ static void bench_start(void)
         rdof_bl_free(BL.bl);
         BL.bl = NULL;
         rdof_bl_ring_free(&BL.ring);
+        if (P2.on)
+            P2.on = false, rdof_bl_ring_free(&P2.ring);
         return;
     }
     fprintf(stderr, "bench: %s:%d\n", bench_addr, rdof_bnet_port(BL.net));
@@ -4078,6 +4436,10 @@ static void bench_stop(void)
     rdof_bl_free(BL.bl);
     BL.bl = NULL, BL.net = NULL;
     rdof_bl_ring_free(&BL.ring);
+    if (P2.rx_on)
+        rdof_sdr_rx_free(&P2.rx), P2.rx_on = false;
+    if (P2.on)
+        P2.on = false, rdof_bl_ring_free(&P2.ring);
 }
 
 /* The receive stream against the clock in the main run (as SC for a split's): lag = clock samples - samples read,
@@ -4202,16 +4564,23 @@ static bool move_lo(double hz, char *why, size_t cap)
     R.rx.center_hz = R.rx.cfg.center_hz = hz;
     for (int c = 0; c < NCH; c++)
         chan_point(c);
+    if (P2.rx_on) { /* port 2's taps, on the same LO, where they were */
+        P2.rx.center_hz = P2.rx.cfg.center_hz = hz;
+        for (int i = 0; i < P2.rx.C; i++) {
+            rdof_chz_set_offset(&P2.rx.chz, i, P2.tap_hz[i] - hz);
+            rdof_sdr_rx_set_correction(&P2.rx, i, p2_base_hz(P2.tap_hz[i]));
+        }
+    }
     /* an AD9363 recalibrates after a long jump and streams zeros meanwhile (a 313 MHz one, 2026-11-08: an rx's floor
        learned at -150 dBFS): the history starts, and the receiver runs for the bench, a while after */
     TU.hist_from = BL.ring.w + (uint64_t)(TU_SETTLE_S * R.rate);
     return true;
 }
 
-static double rx_gain_set = NAN; /* --gain: the settings' RX gain (NAN: the device's AGC) */
 
-/* The settings again: the taps' channels back, the LO back */
-static void tune_restore(void)
+/* The settings again: the taps' channels back, the LO back (keep_lo: where it is, for the next tune of port 1 while
+ * port 2 is in use; TU.moved then stays) */
+static void tune_restore(bool keep_lo)
 {
     int tap[RDOF_BL_TAPS];
     pthread_mutex_lock(&TU.mu);
@@ -4221,7 +4590,7 @@ static void tune_restore(void)
     TU.ntap = 0;
     pthread_mutex_unlock(&TU.mu);
     char why[160];
-    if (TU.moved) {
+    if (TU.moved && !keep_lo) {
         if (!move_lo(TU.center0, why, sizeof why))
             say("bench: %s\n", why);
         else
@@ -4230,7 +4599,9 @@ static void tune_restore(void)
         for (int i = 0; i < n; i++)
             chan_point(tap[i]);
     }
-    TU.on = TU.moved = false;
+    TU.on = false;
+    if (!keep_lo)
+        TU.moved = false;
     if (TU.gained) {
         if (dev->set_rx_gain(dev, rx_gain_set))
             say("bench: the receiver's gain didn't go back: %s\n", dev->error);
@@ -4259,10 +4630,12 @@ static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
     const double gain_now = TU.gained ? TU.gain_db : NAN;
     const double want_gain = isfinite(t->gain_db) && t->gain_db != RDOF_BL_TUNE_AUTO ? t->gain_db
                            : isnan(t->gain_db) ? gain_now : NAN;
+    const bool held = t->keep_center && TU.on && TU.moved; /* the LO a tune moved stays for port 2 */
     if (TU.on)
-        tune_restore();
+        tune_restore(t->keep_center);
     const double c0 = R.rx.center_hz;
-    TU.center0 = c0;
+    if (!held)
+        TU.center0 = c0, TU.moved = false;
     bool fit = true;
     for (int i = 0; i < nf; i++)
         fit &= in_window(c0, f[i]);
@@ -4278,8 +4651,14 @@ static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
             if (!in_window(center, f[i])) {
                 snprintf(why, cap, "taps %.4f and %.4f MHz don't fit one window (%.2f MS/s)", f[0] / 1e6,
                          f[i] / 1e6, R.rate / 1e6);
+                TU.on = TU.moved; /* an untune still takes the LO back */
                 return false;
             }
+    }
+    if (t->keep_center && center != c0) {
+        snprintf(why, cap, "port 2 is in use: the center stays at %.4f MHz", c0 / 1e6);
+        TU.on = TU.moved;
+        return false;
     }
     /* the taps' channels: a channel already there, else one the site's repeater or transceiver isn't on */
     int tap[RDOF_BL_TAPS], nt = 0;
@@ -4314,7 +4693,7 @@ static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
     }
     if (center != c0 && !move_lo(center, why, cap))
         return false;
-    TU.moved = center != c0;
+    TU.moved = held || center != c0;
     if (isfinite(want_gain)) {
         if (dev->set_rx_gain(dev, want_gain)) {
             snprintf(why, cap, "the receiver's gain: %.100s", dev->error);
@@ -4353,12 +4732,114 @@ static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
     return true;
 }
 
+/* Port 2's taps and gain back to none and the settings' */
+static void p2_restore(void)
+{
+    if (P2.rx_on)
+        rdof_sdr_rx_free(&P2.rx);
+    P2.rx_on = false;
+    pthread_mutex_lock(&TU.mu);
+    P2.ntap = 0;
+    pthread_mutex_unlock(&TU.mu);
+    if (P2.gained) {
+        if (dev->set_rx_gain2(dev, rx_gain_set))
+            say("bench: port 2's gain didn't go back: %s\n", dev->error);
+        P2.gained = false;
+    }
+}
+
+/* A tune of port 2: its taps (a receiver of their own, in port 1's window) and its gain */
+static bool p2_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
+{
+    double f[RDOF_BL_TAPS];
+    int nf = 0;
+    if (t->ntaps < 0)
+        for (int i = 0; i < P2.ntap; i++)
+            f[nf++] = P2.tap_hz[i];
+    else
+        for (int i = 0; i < t->ntaps && i < RDOF_BL_TAPS; i++)
+            f[nf++] = t->taps_hz[i];
+    for (int i = 0; i < nf; i++)
+        if (!in_window(R.rx.center_hz, f[i])) {
+            snprintf(why, cap, "%.4f MHz isn't in port 1's window (%.4f MHz, %.2f MS/s), which port 2 shares",
+                     f[i] / 1e6, R.rx.center_hz / 1e6, R.rate / 1e6);
+            return false;
+        }
+    const double gain_now = P2.gained ? P2.gain_db : NAN;
+    const double want_gain = isfinite(t->gain_db) && t->gain_db != RDOF_BL_TUNE_AUTO ? t->gain_db
+                           : isnan(t->gain_db) ? gain_now : NAN;
+    p2_restore();
+    if (isfinite(want_gain)) {
+        if (dev->set_rx_gain2(dev, want_gain)) {
+            snprintf(why, cap, "port 2's gain: %.100s", dev->error);
+            return false;
+        }
+        P2.gained = true, P2.gain_db = want_gain;
+    }
+    if (nf) {
+        rdof_sdr_channel_t ch[RDOF_BL_TAPS];
+        for (int i = 0; i < nf; i++)
+            ch[i] = (rdof_sdr_channel_t){P2_ID[i], f[i], -1, 1};
+        const rdof_sdr_rx_config_t rc = {R.rate, R.rx.center_hz, -55.0, 0.0, true, CHUNK, false};
+        const rdof_sink_t none = {0}; /* no calls, no network: the bench has the bursts */
+        if (rdof_sdr_rx_init(&P2.rx, &rc, ch, nf, &none, (double)time(NULL))) {
+            rdof_sdr_rx_free(&P2.rx);
+            snprintf(why, cap, "port 2's receiver: no memory, or its taps don't fit the window");
+            return false;
+        }
+        for (int i = 0; i < nf; i++)
+            rdof_sdr_rx_set_correction(&P2.rx, i, p2_base_hz(f[i]));
+        P2.rx.on_burst = on_burst2;
+        P2.rx.burst_ctx = &P2;
+        P2.pos0 = llround((double)BL.ring.w * 48000.0 / R.rate); /* its sample 0 is the next one read */
+        P2.rx_on = true;
+    }
+    pthread_mutex_lock(&TU.mu);
+    for (int i = 0; i < nf; i++)
+        P2.tap_hz[i] = f[i];
+    P2.ntap = nf;
+    pthread_mutex_unlock(&TU.mu);
+    char line[300];
+    int ln = snprintf(line, sizeof line, "%d tap%s", nf, nf == 1 ? "" : "s");
+    for (int i = 0; i < nf && ln > 0 && (size_t)ln < sizeof line; i++)
+        ln += snprintf(line + ln, sizeof line - (size_t)ln, "%s %.4f MHz", i ? "," : ":", f[i] / 1e6);
+    say("bench: port 2 tuned for a job: %s%s\n", line, P2.gained ? "" : ", the settings' gain");
+    return true;
+}
+
+static void p2_poll(void)
+{
+    pthread_mutex_lock(&TU.mu);
+    const int want = P2.want;
+    const rdof_bl_tune_t t = P2.t;
+    P2.want = 0;
+    pthread_mutex_unlock(&TU.mu);
+    char why[160] = "";
+    bool ok = true;
+    if (want == 1)
+        ok = p2_apply(&t, why, sizeof why);
+    else
+        p2_restore();
+    pthread_mutex_lock(&TU.mu);
+    if (!P2.want) {
+        P2.state = ok ? 1 : -1;
+        snprintf(P2.why, sizeof P2.why, "%s", why);
+    }
+    pthread_mutex_unlock(&TU.mu);
+}
+
+static bool dm_switch(bool to2, char *why, size_t cap);
+
 /* the receiver's thread, between chunks */
 static void bench_tune_poll(void)
 {
-    if (!TU.want) /* a racy peek: want is set under mu */
+    if (!TU.want && !P2.want) /* a racy peek: want is set under mu */
         return;
     if (R.cal) /* the duplex calibration has the LO: after it */
+        return;
+    if (P2.want)
+        p2_poll();
+    if (!TU.want)
         return;
     pthread_mutex_lock(&TU.mu);
     const int want = TU.want;
@@ -4366,14 +4847,21 @@ static void bench_tune_poll(void)
     TU.want = 0;
     pthread_mutex_unlock(&TU.mu);
     char why[160] = "";
-    bool ok = true;
-    if (want == 1)
+    bool ok = true, switching = false;
+    const bool dm = atomic_load(&DM.on);
+    if (want == 1) {
         ok = tune_apply(&t, why, sizeof why);
-    else if (TU.on)
-        tune_restore();
+        if (ok && ((t.ports == 2 && !dm) || (t.ports == 1 && dm))) /* the ports' switch after: its thread says */
+            ok = switching = dm_switch(t.ports == 2, why, sizeof why);
+    } else {
+        if (TU.on)
+            tune_restore(false);
+        if (dm && atomic_load(&DM.tuned))
+            ok = switching = dm_switch(false, why, sizeof why);
+    }
     pthread_mutex_lock(&TU.mu);
     if (!TU.want) {
-        TU.state = ok ? 1 : -1;
+        TU.state = switching ? 0 : ok ? 1 : -1;
         snprintf(TU.why, sizeof TU.why, "%s", why);
     }
     pthread_mutex_unlock(&TU.mu);
@@ -4386,9 +4874,43 @@ static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, 
         snprintf(why, cap, "%d taps at most here", NCH < RDOF_BL_TAPS ? NCH : RDOF_BL_TAPS);
         return "bad_request";
     }
-    if (isfinite(t->gain_db) && t->gain_db != RDOF_BL_TUNE_AUTO && (!dev || !dev->set_rx_gain)) {
+    const bool two = t->rx_port == 2;
+    if (two && !P2.on) {
+        snprintf(why, cap, "port 2 isn't streaming");
+        return "unsupported";
+    }
+    if (t->ports == 2 && !P2.on && !DM.can) {
+        snprintf(why, cap, "this receiver hears on one port");
+        return "unsupported";
+    }
+    if (t->ports == 1 && P2.on && !atomic_load(&DM.on)) {
+        snprintf(why, cap, "this receiver streams both ports from its start");
+        return "unsupported";
+    }
+    if (isfinite(t->gain_db) && t->gain_db != RDOF_BL_TUNE_AUTO &&
+        (!dev || !(two ? dev->set_rx_gain2 : dev->set_rx_gain))) {
         snprintf(why, cap, "this device's receive gain can't be set");
         return "refused";
+    }
+    if (two) {
+        pthread_mutex_lock(&TU.mu);
+        P2.t = *t;
+        P2.want = 1;
+        P2.state = 0;
+        pthread_mutex_unlock(&TU.mu);
+        say("bench: a tune of port 2 for %s\n", who);
+        return NULL;
+    }
+    if (t->keep_center) { /* port 2 is in use: a tune that moves the LO is refused now, not after */
+        const double c0 = R.rx.center_hz; /* the receiver's thread's: a racy read, checked again there */
+        bool fit = true;
+        for (int i = 0; i < t->ntaps; i++)
+            fit &= in_window(c0, t->taps_hz[i]);
+        if (!fit || (t->ntaps <= 0 && t->center_hz > 0 && fabs(t->center_hz - c0) > 1.0)) {
+            snprintf(why, cap, "port 2 is in use: the center stays at %.4f MHz, and %s", c0 / 1e6,
+                     fit ? "this tune moves it" : "a tap is outside its window");
+            return "busy";
+        }
     }
     pthread_mutex_lock(&TU.mu);
     TU.t = *t;
@@ -4399,22 +4921,25 @@ static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, 
     return NULL;
 }
 
-static int bl_tune_state(void *ctx, char *why, size_t cap)
+static int bl_tune_state(void *ctx, int rx_port, char *why, size_t cap)
 {
     (void)ctx;
     pthread_mutex_lock(&TU.mu);
-    const int st = TU.want ? 0 : TU.state;
-    snprintf(why, cap, "%s", TU.why);
+    const bool two = rx_port == 2;
+    const int st = (two ? P2.want : TU.want) ? 0 : two ? P2.state : TU.state;
+    snprintf(why, cap, "%s", two ? P2.why : TU.why);
     pthread_mutex_unlock(&TU.mu);
     return st;
 }
 
-static void bl_untune(void *ctx)
+static void bl_untune(void *ctx, int rx_port)
 {
     (void)ctx;
     pthread_mutex_lock(&TU.mu);
-    TU.want = 2;
-    TU.state = 0;
+    if (rx_port == 2)
+        P2.want = 2, P2.state = 0;
+    else
+        TU.want = 2, TU.state = 0;
     pthread_mutex_unlock(&TU.mu);
 }
 
@@ -4511,27 +5036,35 @@ static void shutdown_tx(void)
 
 #ifdef RDOF_HOST_WEB
 /* The page's spectrum and waterfall: the receive stream, a row about every 200 ms, while the page looks. Not
- * during the calibration, when the receiver is on the TX LO. */
-static void web_spectrum(const rdof_cf_t *in, int n)
+ * during the calibration, when the receiver is on the TX LO. port: 1, or 2 (P2: the page's second SDR card). */
+static void web_spectrum_on(int port, const rdof_cf_t *in, int n)
 {
-    static rdof_spectrum_t sp;
-    static int made; /* 1 made, -1 no memory */
-    if (made < 0 || n <= 0 || R.cal || !rdof_hostweb_spectrum_wanted())
+    static rdof_spectrum_t sps[2];
+    static int made[2]; /* 1 made, -1 no memory */
+    rdof_spectrum_t *const sp = &sps[port - 1];
+    int *const m = &made[port - 1];
+    if (*m < 0 || n <= 0 || R.cal || !rdof_hostweb_spectrum_wanted_sdr(port - 1))
         return;
     /* the loop's read, 10 ms (a read can come back shorter) */
     const int chunk = (int)(R.rate / 100) < CHUNK ? (int)(R.rate / 100) : CHUNK;
-    if (!made) {
+    if (!*m) {
         const int per_row = (int)lrint(0.2 * R.rate / chunk);
-        made = rdof_spectrum_init(&sp, RDOF_HOSTWEB_SPECTRUM_BINS, per_row > 0 ? per_row : 1) ? -1 : 1;
-        if (made < 0) {
+        *m = rdof_spectrum_init(sp, RDOF_HOSTWEB_SPECTRUM_BINS, per_row > 0 ? per_row : 1) ? -1 : 1;
+        if (*m < 0) {
             say("web: no memory for the spectrum\n");
             return;
         }
     }
     uint8_t row[RDOF_HOSTWEB_SPECTRUM_BINS];
-    if (rdof_spectrum_feed(&sp, in, n, row))
-        rdof_hostweb_spectrum_row(row, RDOF_HOSTWEB_SPECTRUM_BINS, R.rx.center_hz, R.rate,
-                                  (int)lrint(1e3 * sp.per_row * chunk / R.rate));
+    if (rdof_spectrum_feed(sp, in, n, row))
+        rdof_hostweb_spectrum_row_sdr(port - 1, row, RDOF_HOSTWEB_SPECTRUM_BINS, R.rx.center_hz, R.rate,
+                                      (int)lrint(1e3 * sp->per_row * chunk / R.rate));
+}
+static void web_spectrum(const rdof_cf_t *in, int n)
+{
+    web_spectrum_on(1, in, n);
+    if (P2.on)
+        web_spectrum_on(2, P2.in, n);
 }
 
 /* --fpga-chz: no wideband I/Q, so the page's spectrum is the channels' own: each channel's 48 kS/s through an FFT of
@@ -4657,6 +5190,42 @@ static void web_sdr(rdof_hostweb_sdr_t *d)
         d->chan[d->nchan].rssi = r == INT32_MIN ? 0 : r;
         d->chan[d->nchan].afc_hz = (float)R.rx.chz.correction_hz[c];
         d->chan[d->nchan++].idle_pct = R.rx.chunks ? (float)(100.0 * (double)R.rx.gated[c] / (double)R.rx.chunks) : 0.0f;
+    }
+    if (P2.on) /* the page groups the receiver by port: this card is port 1's, web_sdr2's port 2's */
+        snprintf(d->name, sizeof d->name, "%.15s port 1", rcfg.sdr_name[0] ? rcfg.sdr_name : "sdr");
+}
+
+/* Receive port 2 (P2): a card of its own on the page, its taps its channels */
+static void web_sdr2(rdof_hostweb_sdr_t *d)
+{
+    static double gain = NAN, gain_at = -10;
+    const double now = now_s();
+    snprintf(d->name, sizeof d->name, "%.15s port 2", rcfg.sdr_name[0] ? rcfg.sdr_name : "sdr");
+    snprintf(d->device, sizeof d->device, "%s", dev->name);
+    d->open = true;
+    d->receiving = WS.last_samples > 0 && now - WS.last_samples < 1.0;
+    d->calibrating = R.cal != 0;
+    d->rate = R.rate;
+    d->center_hz = R.rx.center_hz; /* port 1's LO */
+    if (now - gain_at >= 2.0 && dev->rx_gain2)
+        gain = dev->rx_gain2(dev), gain_at = now;
+    d->gain_db = gain;
+    d->agc = !P2.gained && isnan(rx_gain_set);
+    d->samples_per_s = WS.sps;
+    d->overflows = (uint64_t)WS.overflows, d->read_errors = (uint64_t)WS.errors;
+    d->lost_ms = 1e3 * (double)WS.lost / R.rate;
+    d->load = -1;
+    for (int c = 0; P2.rx_on && c < P2.rx.C && d->nchan < 16; c++) {
+        const int r = P2.rx.rssi[c];
+        snprintf(d->chan[d->nchan].id, sizeof d->chan[0].id, "%s", P2_ID[c]);
+        snprintf(d->chan[d->nchan].name, sizeof d->chan[0].name, "bench tap");
+        d->chan[d->nchan].freq = (uint32_t)llround(P2.tap_hz[c]);
+        d->chan[d->nchan].in = true;
+        d->chan[d->nchan].bursts = (uint64_t)P2.rx.bursts[c];
+        d->chan[d->nchan].rssi = r == INT32_MIN ? 0 : r;
+        d->chan[d->nchan].afc_hz = (float)P2.rx.chz.correction_hz[c];
+        d->chan[d->nchan++].idle_pct =
+            P2.rx.chunks ? (float)(100.0 * (double)P2.rx.gated[c] / (double)P2.rx.chunks) : 0.0f;
     }
 }
 
@@ -4856,6 +5425,8 @@ static void web_publish(double rx, double tx, int cc)
     w.spectrum = dev != NULL; /* --fpga-chz: the channels' own (web_spectrum_chs) */
     if (dev)
         web_sdr(&w.sdrs[w.nsdr++]);
+    if (P2.on)
+        web_sdr2(&w.sdrs[w.nsdr++]);
     if (R.split)
         web_split_radio(&w.modems[w.nmodem++]);
     if (R.mmdvm)
@@ -5284,7 +5855,11 @@ static struct {
     long n, clipped;
     int16_t *buf;
     double t0, t_fill, fs, center; /* its rate; where it's tuned, NAN: where the receiver is */
+    _Atomic double t_first;        /* its first kept sample's UTC, once they're being taken (0 before) */
     double gain;                   /* its RX gain, the receiver's again after; NAN: the receiver's */
+    int port;                      /* the receive port it's from: 2 the device's second (at gain, fixed), else the receiver's */
+    double gain_used;              /* the gain its port had, as the device reported it; NAN: not known */
+    long peak;                     /* its largest I or Q, counts */
     long long made;
     char err[160];
 } RAW;
@@ -5330,13 +5905,22 @@ static void fx_on_ch(void *ctx, uint32_t seq, const rdof_iq16_t *x, int n)
     FX.expect = seq + 1;
 }
 
+/* The instant, as the receiver counts them, from which an NCO step set now takes effect: the block's (FRAMES now and
+ * its delay), or with two ports the channelizer's next output */
+static int64_t fx_from(void)
+{
+    if (atomic_load(&DM.on))
+        return FX.nall;
+    return (int64_t)(uint32_t)(rdof_chzhw_frames(&FX.h) - FX.seq0) - FX.skipped + FX_LATE;
+}
+
 /* The receiver's AFC moved channel c: its NCO's next step (to the block after the turn, all at once). The channel
  * sample the step takes effect from: FRAMES now, as the receiver counts. */
 static int64_t fx_correction(void *ctx, int c, double hz)
 {
     if (c < 0 || c >= FX.C)
         return -1;
-    const int64_t from = (int64_t)(uint32_t)(rdof_chzhw_frames(&FX.h) - FX.seq0) - FX.skipped + FX_LATE;
+    const int64_t from = fx_from();
     if (!(FX.cal && c == 0)) { /* channel 0 is on the pulse: its step comes back at the calibration's end */
         FX.inc[c] = rdof_chzfx_inc(FX.off[c] + hz, R.rate);
         FX.dirty = true;
@@ -5353,8 +5937,9 @@ static void fx_cal(bool on)
         return;
     FX.cal = on;
     FX.inc[0] = rdof_chzfx_inc(on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0], R.rate);
-    fx_nco(0, on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0],
-           (int64_t)(uint32_t)(rdof_chzhw_frames(&FX.h) - FX.seq0) - FX.skipped + FX_LATE);
+    fx_nco(0, on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0], fx_from());
+    if (atomic_load(&DM.on) || atomic_load(&DM.busy)) /* the channelizer here takes FX.inc at its next read */
+        return;
     rdof_chzhw_set_inc(&FX.h, FX.inc);
     FX.dirty = false;
 }
@@ -5407,7 +5992,8 @@ static void fx_rx(void)
     }
     const int split = R.rx.C / 3 > 0 ? R.rx.C / 3 : 1;
 #ifdef RDOF_HOST_WEB
-    web_spectrum_chs(FX.y, FX.ny, FX.C);
+    if (!atomic_load(&DM.on)) /* else the wideband's (dm_turn) */
+        web_spectrum_chs(FX.y, FX.ny, FX.C);
 #endif
     for (int k = 0; k < FX.ny; k += FX_MAX) {
         const int n = FX.ny - k < FX_MAX ? FX.ny - k : FX_MAX;
@@ -5422,10 +6008,33 @@ static void fx_rx(void)
         rdof_sdr_rx_bursts(&R.rx, 0, R.rx.C);
         rdof_sdr_rx_finish(&R.rx);
     }
-    if (FX.dirty && !atomic_load(&RAW.fill)) { /* the raw capture's thread has the block */
+    /* the raw capture's or the switch's thread has the block; with two ports the channelizer takes the steps */
+    if (FX.dirty && !atomic_load(&RAW.fill) && !atomic_load(&DM.on) && !atomic_load(&DM.busy)) {
         rdof_chzhw_set_inc(&FX.h, FX.inc);
         FX.dirty = false;
     }
+}
+
+/* A read of both ports: kept for the loop's turns, and port 1's through the channelizer, its outputs the block's
+ * frames (each channel mixed as the block's NCO step says: the AFC's, the calibration's) */
+static void dm_chz(int n)
+{
+#if RDOF_RUST
+    rdof_dualport_put(&DM.fifo, DM.x1, DM.x2, n);
+    const uint32_t moved = rdof_dualport_steer(R.rate, FX.inc, DM.base, DM.corr, FX.C, DM_LIMIT_HZ);
+    for (int c = 0; c < FX.C; c++) {
+        if (moved >> c & 1)
+            rdof_chz_set_offset(&DM.chz, c, DM.base[c]);
+        DM.chz.correction_hz[c] = DM.corr[c];
+    }
+    const int m = rdof_chz_process(&DM.chz, DM.x1, n, DM.y, DM.ystride);
+    DM.clipped += rdof_dualport_frames(DM.y, DM.ystride, FX.C, m, DM.fr);
+    for (int k = 0; k < m; k++)
+        fx_put(DM.fr + (size_t)k * FX.C);
+    FX.dirty = false;
+#else
+    (void)n;
+#endif
 }
 
 /* The loop's turn in place of a device read: up to chunk wideband samples' worth of output instants, a whole number
@@ -5464,6 +6073,18 @@ static int fx_take(int chunk, long timeout_us)
         fx_fixed += k * FX.step;
         FX.base = FX.nall - FX.ny;
         fx_rx();
+    } else if (FX.j >= FX.ny && atomic_load(&DM.on)) { /* both ports' samples: the channelizer here */
+        const int nr = dev->read2(dev, DM.x1, DM.x2, DM_READ, timeout_us);
+        if (nr < 0)
+            return nr;
+        FX.ny = FX.j = 0;
+        const double t = now_s();
+        dm_chz(nr);
+        FX.base = FX.nall - FX.ny;
+        fx_rx();
+        FX.t_rx = now_s() - t;
+        if (!FX.ny)
+            return RDOF_DEV_TIMEOUT;
     } else if (FX.j >= FX.ny) {
         const uint64_t *w;
         const int nw = dev->read_words(dev, &w, timeout_us);
@@ -5495,21 +6116,96 @@ static int fx_take(int chunk, long timeout_us)
 /* the receiver's gain after a raw capture with its own: a tune's, else the settings' */
 static double raw_gain_back(void) { return TU.gained ? TU.gain_db : rx_gain_set; }
 
-static void *raw_thread(void *arg)
+#if RDOF_MEAS
+/* The bench's measure op (bench-api.md 14.12, rdof/sdr/meas.h): a plan of raw captures, the receiver held for all of
+ * them, each measured here; its lines queued for the engine. One plan at a time. */
+#define MS_OUT (256 * 1024 + 4096) /* a feed's lines at most */
+static struct {
+    int state;          /* 0 idle, 1 a plan held, 2 its thread running, 3 its thread done (lines may be left); mu's */
+    atomic_bool stop;   /* its client went: the thread ends after the capture under way */
+    rdof_meas_t *m;
+    pthread_mutex_t mu;
+    char *q;            /* lines for the engine: [qr, qn) */
+    size_t qr, qn, qcap;
+    int16_t *iq;        /* keep_iq: a capture's samples, iq_n of them, until the engine has sent them */
+    long iq_n;
+    _Atomic int iq_st;  /* 0 none, 1 there for the engine, 2 going out */
+    rdof_meas_cap_t cur;
+    double cur_fs, cur_gain;
+    double t_flow; /* the capture's first sample's UTC, as its line said (0: not yet) */
+} MEAS = {.mu = PTHREAD_MUTEX_INITIALIZER};
+static const char *meas_cal_path; /* --meas-cal: the board's C(f), kept */
+static _Thread_local bool ms_in_thread; /* the measure thread's own raw_fill calls */
+
+static void ms_push(const char *t, size_t n)
 {
-    (void)arg;
-    char err[160] = "";
-    int16_t *const buf = RAW.buf;
-    const long n = RAW.n;
-    const bool off_rate = RAW.fs != R.rate, retune = isfinite(RAW.center);
-    double tl_dry = NAN;
-    int64_t tl_pushed = 0, tl_skip = 0;
+    pthread_mutex_lock(&MEAS.mu);
+    if (MEAS.qr == MEAS.qn)
+        MEAS.qr = MEAS.qn = 0;
+    if (MEAS.qn + n > MEAS.qcap && MEAS.qr) {
+        memmove(MEAS.q, MEAS.q + MEAS.qr, MEAS.qn - MEAS.qr);
+        MEAS.qn -= MEAS.qr, MEAS.qr = 0;
+    }
+    if (MEAS.qn + n > MEAS.qcap) {
+        char *q = realloc(MEAS.q, MEAS.qn + n + 65536);
+        if (!q) {
+            pthread_mutex_unlock(&MEAS.mu);
+            say("measure: no memory for its lines (%zu bytes lost)\n", n);
+            return;
+        }
+        MEAS.q = q, MEAS.qcap = MEAS.qn + n + 65536;
+    }
+    memcpy(MEAS.q + MEAS.qn, t, n);
+    MEAS.qn += n;
+    pthread_mutex_unlock(&MEAS.mu);
+}
+
+/* A capture's samples are being taken: the client hears of it then (it keys on this line) */
+static void ms_flowing(double first_in_s)
+{
+    const rdof_meas_cap_t *c = &MEAS.cur;
+    char l[400], g[24] = "null";
+    if (isfinite(MEAS.cur_gain))
+        snprintf(g, sizeof g, "%.1f", MEAS.cur_gain);
+    const int k = snprintf(l, sizeof l,
+                           "{\"capture\":{\"step\":%d,\"pass\":%d,\"sub\":%d,\"center_hz\":%.0f,\"fs\":%.1f,"
+                           "\"rx_port\":%d,\"gain_db\":%s,\"t0\":%.6f,\"settle_s\":%.4f,\"seconds\":%.4f}}\n",
+                           c->step, c->pass, c->sub, c->center_hz, MEAS.cur_fs, c->rx_port, g,
+                           MEAS.t_flow = bl_utc(NULL) + first_in_s, (double)c->settle / MEAS.cur_fs,
+                           (double)(c->n - c->settle) / MEAS.cur_fs);
+    ms_push(l, (size_t)k);
+}
+#endif
+
+/* raw_fill's samples are being taken: the bench's ready goes out then (a client keys on it) */
+static void raw_flowing(double first_in_s)
+{
+#if RDOF_MEAS
+    if (ms_in_thread) { /* a measure plan's capture */
+        ms_flowing(first_in_s);
+        return;
+    }
+#endif
+    atomic_store(&RAW.t_first, bl_utc(NULL) + first_in_s);
+}
+
+/* The receiver taken from the loop for raw captures, and given back: the TX held meanwhile when hold_tx (a capture at
+ * another rate; its timeline taken while the stream still runs), the block and the stream stopped. */
+typedef struct {
+    bool held;
+    double tl_dry;
+    int64_t tl_pushed, tl_skip;
+} raw_hold_t;
+
+static void raw_take(raw_hold_t *h, bool hold_tx)
+{
+    *h = (raw_hold_t){.held = hold_tx, .tl_dry = NAN};
     atomic_store(&RAW.ack, false);
     atomic_store(&RAW.fill, true);
     while (!atomic_load(&RAW.ack))
         nanosleep(&(struct timespec){0, 1000000}, NULL);
     /* the TX held before the receiver stops: its timeline is taken while the stream still runs */
-    if (off_rate) { /* the TX at that rate too: nothing goes out meanwhile */
+    if (hold_tx) { /* the TX at another rate too: nothing goes out meanwhile */
         pthread_mutex_lock(&W.mu);
         W.hold = true;
         pthread_cond_broadcast(&W.cv);
@@ -5518,47 +6214,34 @@ static void *raw_thread(void *arg)
         /* where the stream stands on the air: its queue's end, and the sample that ends it (the block being filled
          * wasn't pushed, and tx_restart drops it: its samples aren't on the timeline) */
         if (W.guarded)
-            tl_dry = W.guard.dry_at, tl_pushed = W.pushed - (dev->tx_block - dev->tx_room(dev)), tl_skip = W.guard.skip;
+            h->tl_dry = W.guard.dry_at, h->tl_pushed = W.pushed - (dev->tx_block - dev->tx_room(dev)),
+            h->tl_skip = W.guard.skip;
         pthread_mutex_unlock(&W.mu);
     }
     dev->rx_pause(dev);
     rdof_chzhw_stop(&FX.h); /* the stock path: the ADC's samples to the DMA */
-    double fs = R.rate;
-    int rc = 0;
-    if ((off_rate || retune) && dev->raw_tune(dev, off_rate ? RAW.fs : 0, retune ? RAW.center : 0, &fs, err, sizeof err))
-        rc = -1;
-    RAW.fs = fs;
-    const bool gained = !rc && isfinite(RAW.gain);
-    if (gained && dev->set_rx_gain(dev, RAW.gain)) {
-        snprintf(err, sizeof err, "the gain %.1f dB: %.100s", RAW.gain, dev->error);
-        rc = -1;
-    }
-    long after = 0;
-    if (!rc)
-        rc = dev->raw_fill(dev, n, fs, buf, &after, err, sizeof err);
-    if (gained && dev->set_rx_gain(dev, raw_gain_back())) {
-        say("raw capture: the receiver's gain didn't come back: %s\n", dev->error);
+}
+
+/* untune: raw_tune moved the chip (back as it was); what: the log's name for it. Exits when the stream doesn't come
+ * back (run.sh starts it again). */
+static void raw_give(raw_hold_t *h, bool untune, const char *what)
+{
+    if (untune && dev->raw_untune(dev)) {
+        say("%s: the chip's rate and tuning didn't come back: %s\n", what, dev->error);
         exit(1); /* run.sh starts it again */
     }
-    const double t_end = bl_utc(NULL); /* the last DMA block's last sample just came */
-    if (!rc)
-        RAW.t0 = t_end - (double)(n + after) / fs;
-    if ((off_rate || retune) && dev->raw_untune(dev)) {
-        say("raw capture: the chip's rate and tuning didn't come back: %s\n", dev->error);
-        exit(1); /* run.sh starts it again */
-    }
-    if (off_rate) { /* the rate changes reset the DAC core's source and stalled its DMA: the interpolator and the
+    if (h->held) { /* the rate changes reset the DAC core's source and stalled its DMA: the interpolator and the
                      * transmit buffer anew, as at start (the writer's held: nothing writes meanwhile) */
         char e1[160] = "";
         if (DX.started) {
             dx_stop();
             if (dx_start(R.rate, e1, sizeof e1)) {
-                say("raw capture: the TX interpolator didn't start again: %s\n", e1);
+                say("%s: the TX interpolator didn't start again: %s\n", what, e1);
                 exit(1);
             }
         }
         if (dev->tx_restart && dev->tx_restart(dev)) {
-            say("raw capture: the transmit buffer didn't come back: %s\n", dev->error);
+            say("%s: the transmit buffer didn't come back: %s\n", what, dev->error);
             exit(1);
         }
     }
@@ -5566,11 +6249,11 @@ static void *raw_thread(void *arg)
     memcpy(FX.cfg.inc, FX.inc, sizeof FX.inc);
     rdof_chzhw_rx_init(&FX.prx, FX.C, fx_on_ch, NULL, NULL);
     if (rdof_chzhw_start(&FX.h, &FX.cfg, 0, 0, e2, sizeof e2) || dev->rx_resume(dev)) {
-        say("raw capture: the receive stream didn't come back: %s\n", dev->error);
+        say("%s: the receive stream didn't come back: %s\n", what, dev->error);
         exit(1); /* run.sh starts it again */
     }
     fx_resync = true;
-    if (off_rate) {
+    if (h->held) {
         pthread_mutex_lock(&W.mu);
         /* the guard anew, as at start: nothing was pushed through the hold, so its queue's time ran out seconds ago
          * and it took every block after for one that came late (zeros sent, the samples dropped, for good) */
@@ -5597,8 +6280,8 @@ static void *raw_thread(void *arg)
             }
             pthread_mutex_lock(&W.mu);
             const double txrate = R.tx_rate;
-            if (W.guarded && !isnan(tl_dry) && !isnan(W.guard.dry_at)) {
-                const int64_t due = tl_pushed + tl_skip + llround((W.guard.dry_at - tl_dry) * txrate);
+            if (W.guarded && !isnan(h->tl_dry) && !isnan(W.guard.dry_at)) {
+                const int64_t due = h->tl_pushed + h->tl_skip + llround((W.guard.dry_at - h->tl_dry) * txrate);
                 const int64_t d = due - W.tail; /* > 0: samples to drop; < 0: zeros to go back over */
                 if (d >= 0 && d < (int64_t)(0.25 * txrate)) {
                     W.guard.skip += d;
@@ -5623,11 +6306,60 @@ static void *raw_thread(void *arg)
         pthread_mutex_unlock(&W.mu);
     }
     atomic_store(&RAW.fill, false);
-    long clip = 0;
+}
+
+static void *raw_thread(void *arg)
+{
+    (void)arg;
+    char err[160] = "";
+    int16_t *const buf = RAW.buf;
+    const long n = RAW.n;
+    const bool off_rate = RAW.fs != R.rate, retune = isfinite(RAW.center);
+    raw_hold_t h;
+    raw_take(&h, off_rate);
+    double fs = R.rate;
+    int rc = 0;
+    if ((off_rate || retune) && dev->raw_tune(dev, off_rate ? RAW.fs : 0, retune ? RAW.center : 0, &fs, err, sizeof err))
+        rc = -1;
+    RAW.fs = fs;
+    /* the second port: its own gain, fixed; the receiver's port keeps its gain and gain control */
+    const bool second = RAW.port == 2, ported = !rc && second;
+    const bool gained = !rc && !second && isfinite(RAW.gain);
+    double used = NAN;
+    if (ported && dev->raw_port(dev, 2, RAW.gain, &used, err, sizeof err))
+        rc = -1;
+    if (gained && dev->set_rx_gain(dev, RAW.gain)) {
+        snprintf(err, sizeof err, "the gain %.1f dB: %.100s", RAW.gain, dev->error);
+        rc = -1;
+    }
+    if (!rc && !second)
+        used = dev->rx_gain(dev); /* as the chip has it: the one asked, or where its gain control stands */
+    RAW.gain_used = used;
+    long after = 0;
     if (!rc)
-        for (long i = 0; i < 2 * n; i++)
+        rc = dev->raw_fill(dev, n, fs, buf, &after, err, sizeof err);
+    if (ported) { /* the receiver's port for the next capture, whether or not this one came */
+        char e0[160] = "";
+        if (dev->raw_port(dev, 1, NAN, NULL, e0, sizeof e0))
+            say("raw capture: the second port's gain didn't come back: %s\n", e0);
+    }
+    if (gained && dev->set_rx_gain(dev, raw_gain_back())) {
+        say("raw capture: the receiver's gain didn't come back: %s\n", dev->error);
+        exit(1); /* run.sh starts it again */
+    }
+    const double t_end = bl_utc(NULL); /* the last DMA block's last sample just came */
+    if (!rc)
+        RAW.t0 = t_end - (double)(n + after) / fs;
+    raw_give(&h, off_rate || retune, "raw capture");
+    long clip = 0, peak = 0;
+    if (!rc)
+        for (long i = 0; i < 2 * n; i++) {
+            const long a = buf[i] < 0 ? -(long)buf[i] : buf[i];
             clip += buf[i] >= 2047 || buf[i] <= -2048;
-    RAW.clipped = clip;
+            if (a > peak)
+                peak = a;
+        }
+    RAW.clipped = clip, RAW.peak = peak;
     snprintf(RAW.err, sizeof RAW.err, "%s", err);
     if (atomic_load(&RAW.closing)) { /* its client went: nothing to keep */
         free(buf);
@@ -5639,13 +6371,147 @@ static void *raw_thread(void *arg)
     return NULL;
 }
 
-static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, char *err, size_t cap)
+/* Back to the block from two ports: the stream's plain samples off, the block started with the steps the channels
+ * have now. Its thread has the receiver (RAW.fill). Exits when the stream doesn't come back (run.sh starts it). */
+static void dm_block_back(void)
+{
+    char e[160] = "";
+    atomic_store(&DM.on, false);
+    P2.on = false;
+    if (dev->rx_dual(dev, false)) {
+        say("two ports: the block's stream didn't come back: %s\n", dev->error);
+        exit(1);
+    }
+    memcpy(FX.cfg.inc, FX.inc, sizeof FX.inc);
+    rdof_chzhw_rx_init(&FX.prx, FX.C, fx_on_ch, NULL, NULL);
+    if (rdof_chzhw_start(&FX.h, &FX.cfg, 0, 0, e, sizeof e) || dev->rx_resume(dev)) {
+        say("two ports: the receive stream didn't come back: %s\n", e[0] ? e : dev->error);
+        exit(1);
+    }
+    fx_resync = true;
+    if (DM.chz_ok)
+        rdof_chz_free(&DM.chz), DM.chz_ok = false;
+}
+
+/* The switch (DM.busy: 1 to two ports, -1 back to the block), as a raw capture takes the receiver: the loop turns
+ * on silence meanwhile, the transmitter goes on (the rate stays). A tune of port 1 waits for it (TU.state). */
+static void *dm_thread(void *arg)
+{
+    (void)arg;
+    const bool to2 = atomic_load(&DM.busy) > 0;
+    char err[160] = "";
+    atomic_store(&RAW.ack, false);
+    atomic_store(&RAW.fill, true);
+    while (!atomic_load(&RAW.ack))
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+    dev->rx_pause(dev);
+    int rc = 0;
+    if (to2) {
+        rdof_chzhw_stop(&FX.h);
+        DM.fifo.r = DM.fifo.n = 0;
+        for (int c = 0; c < FX.C; c++)
+            DM.base[c] = NAN;
+#if RDOF_RUST
+        rdof_dualport_steer(R.rate, FX.inc, DM.base, DM.corr, FX.C, DM_LIMIT_HZ);
+#endif
+        if (dev->rx_dual(dev, true)) {
+            snprintf(err, sizeof err, "both ports' stream: %.120s", dev->error);
+            rc = -1;
+        } else if (rdof_chz_init(&DM.chz, R.rate, DM.base, FX.C, FX.step, RDOF_CHZ_OUT_FFT, RDOF_CHZ_CUTOFF_HZ)) {
+            rdof_chz_free(&DM.chz);
+            snprintf(err, sizeof err, "no channelizer for %d channels at %.0f S/s", FX.C, R.rate);
+            rc = -1;
+        } else {
+            DM.chz_ok = true;
+            for (int c = 0; c < FX.C; c++)
+                DM.chz.correction_hz[c] = DM.corr[c];
+            if (dev->rx_resume(dev)) {
+                snprintf(err, sizeof err, "both ports' stream: %.120s", dev->error);
+                rc = -1;
+            }
+        }
+        if (rc) {
+            dev->rx_pause(dev);
+            dm_block_back();
+        } else {
+            pthread_mutex_lock(&BL.mu);
+            TU.hist_from = BL.ring.w; /* the history before it is the block's filler */
+            pthread_mutex_unlock(&BL.mu);
+            P2.on = true;
+            atomic_store(&DM.on, true);
+        }
+    } else {
+        dm_block_back();
+    }
+    if (!rc)
+        atomic_store(&DM.tuned, to2);
+    atomic_store(&RAW.fill, false);
+    say("two ports: %s\n", rc ? err : to2 ? "both stream, the ARM's channelizer on port 1" : "the block again");
+    pthread_mutex_lock(&TU.mu);
+    if (!TU.want && TU.state == 0) {
+        TU.state = rc ? -1 : 1;
+        snprintf(TU.why, sizeof TU.why, "%s", err);
+    }
+    pthread_mutex_unlock(&TU.mu);
+    atomic_store(&DM.busy, 0);
+    return NULL;
+}
+
+/* Two ports on (to2) or the block again: the switch's thread started (TU.state waits for it); false with why when
+ * it can't be now. */
+static bool dm_switch(bool to2, char *why, size_t cap)
+{
+    if (to2 && !DM.can) {
+        snprintf(why, cap, "this receiver can't stream both ports at %.0f S/s with the FPGA channelizer", R.rate);
+        return false;
+    }
+    if (atomic_load(&RAW.state)) {
+        snprintf(why, cap, "a raw capture has the receiver");
+        return false;
+    }
+    int idle = 0;
+    if (!atomic_compare_exchange_strong(&DM.busy, &idle, to2 ? 1 : -1)) {
+        snprintf(why, cap, "a switch of ports is under way");
+        return false;
+    }
+    pthread_t th;
+    if (pthread_create(&th, NULL, dm_thread, NULL)) {
+        atomic_store(&DM.busy, 0);
+        snprintf(why, cap, "no thread for the switch");
+        return false;
+    }
+    pthread_detach(th);
+    return true;
+}
+
+/* the receive ports a raw capture can be from */
+static int bl_raw_ports(void *ctx)
+{
+    (void)ctx;
+    return dev && dev->raw_fill && dev->raw_port && dev->rx_ports > 1 ? dev->rx_ports : 1;
+}
+
+static int bl_raw_start(void *ctx, double seconds, double fs, double center, double gain, int rx_port, char *err,
+                        size_t cap)
 {
     (void)ctx;
     if (atomic_load(&RAW.state))
         return 1;
+    if (atomic_load(&DM.on) || atomic_load(&DM.busy)) {
+        snprintf(err, cap, "the receiver streams both ports (a tune's \"ports\"): a capture of either has their "
+                 "samples now");
+        return -1;
+    }
     if (!dev || !dev->raw_fill) {
         snprintf(err, cap, "this device can't hand over its ADC's samples");
+        return -1;
+    }
+    if (rx_port > 1 && rx_port > bl_raw_ports(NULL)) {
+        snprintf(err, cap, "this device has no receive port %d", rx_port);
+        return -1;
+    }
+    if (rx_port > 1 && !isfinite(gain)) {
+        snprintf(err, cap, "receive port %d needs a gain", rx_port);
         return -1;
     }
     if (fs > 0 && fs != R.rate && !dev->raw_tune) {
@@ -5657,6 +6523,7 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
         return -1;
     }
     RAW.fs = fs > 0 ? fs : R.rate, RAW.center = center, RAW.gain = gain;
+    RAW.port = rx_port > 1 ? rx_port : 1, RAW.gain_used = NAN, RAW.peak = 0;
     const long n = lround(seconds * RAW.fs);
     int16_t *buf = malloc((size_t)n * 4);
     if (!buf) {
@@ -5664,6 +6531,7 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
         return -1;
     }
     RAW.buf = buf, RAW.n = n, RAW.err[0] = 0;
+    atomic_store(&RAW.t_first, 0.0);
     atomic_store(&RAW.closing, false);
     atomic_store(&RAW.state, 1);
     pthread_t th;
@@ -5686,10 +6554,17 @@ static int bl_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap)
         snprintf(err, cap, "%s", RAW.err);
         return -1;
     }
-    if (st != 2)
+    if (st != 2) {
+        const double t1 = atomic_load(&RAW.t_first);
+        if (st == 1 && t1 > 0) /* being taken: RAW.fs and gain_used are set before raw_fill */
+            *o = (rdof_bl_raw_t){.fs = RAW.fs, .t0 = t1, .full_scale = 2048, .bits = 12,
+                                 .center_hz = isfinite(RAW.center) ? RAW.center : R.rx.center_hz,
+                                 .rx_port = RAW.port, .gain_db = RAW.gain_used};
         return 0;
+    }
     *o = (rdof_bl_raw_t){.n = RAW.n, .clipped = RAW.clipped, .fs = RAW.fs, .t0 = RAW.t0, .full_scale = 2048, .bits = 12,
-                         .center_hz = isfinite(RAW.center) ? RAW.center : R.rx.center_hz};
+                         .center_hz = isfinite(RAW.center) ? RAW.center : R.rx.center_hz,
+                         .rx_port = RAW.port, .gain_db = RAW.gain_used, .peak = RAW.peak};
     return 1;
 }
 
@@ -5712,6 +6587,242 @@ static void bl_raw_close(void *ctx)
     if (st)
         atomic_store(&RAW.state, 0);
 }
+
+#if RDOF_MEAS
+/* The platform's FFT for the measure code: powers of two to 8192, forward, in place */
+static int ms_fft(void *ctx, int n, float *iq)
+{
+    (void)ctx;
+    static rdof_fft_t *f[14];
+    static rdof_cf_t *tmp;
+    int k = 0;
+    while ((1 << k) < n)
+        k++;
+    if ((1 << k) != n || k >= 14)
+        return -1;
+    if (!f[k] && !(f[k] = rdof_fft_new(n, false)))
+        return -1;
+    if (!tmp && !(tmp = malloc(sizeof *tmp << 13)))
+        return -1;
+    rdof_fft_run(f[k], (const rdof_cf_t *)(void *)iq, tmp);
+    memcpy(iq, tmp, sizeof *tmp * (size_t)n);
+    return 0;
+}
+
+static void ms_free_plan(void) /* mu held */
+{
+    rdof_meas_free(MEAS.m);
+    MEAS.m = NULL;
+    MEAS.qr = MEAS.qn = 0;
+    MEAS.state = 0;
+}
+
+/* The board's C(f) to its file, when a cal analysis stored a point */
+static void ms_cal_save(void)
+{
+    static char t[16384];
+    bool changed = false;
+    const size_t k = rdof_meas_cal_text(t, sizeof t, &changed);
+    if (!changed || !meas_cal_path || !k)
+        return;
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s.new", meas_cal_path);
+    FILE *f = fopen(tmp, "w");
+    if (!f || fwrite(t, 1, k, f) != k || fclose(f) || rename(tmp, meas_cal_path))
+        say("measure: the calibration didn't go to %s\n", meas_cal_path);
+}
+
+static void *ms_thread(void *arg)
+{
+    (void)arg;
+    ms_in_thread = true;
+    raw_hold_t h;
+    raw_take(&h, true); /* its captures at their own rates: the TX held throughout */
+    const double t_start = bl_utc(NULL);
+    char *out = malloc(MS_OUT);
+    int16_t *buf = NULL;
+    long bcap = 0, caps = 0, failed = 0;
+    const bool keep = rdof_meas_keep_iq(MEAS.m);
+    rdof_meas_cap_t c;
+    while (out && !atomic_load(&MEAS.stop) && rdof_meas_next(MEAS.m, &c) == 1) {
+        char err[160] = "";
+        int rc = 0;
+        if (c.n > bcap) {
+            free(buf);
+            buf = malloc((size_t)c.n * 4);
+            bcap = buf ? c.n : 0;
+            if (!buf)
+                snprintf(err, sizeof err, "no memory for %.0f MB of samples", (double)c.n * 4 / 1e6), rc = -1;
+        }
+        const bool second = c.rx_port == 2, gained = !second && isfinite(c.gain_db);
+        if (!rc && second && !(dev->raw_port && dev->rx_ports > 1))
+            snprintf(err, sizeof err, "this device has no receive port 2"), rc = -1;
+        if (!rc && gained && !dev->set_rx_gain)
+            snprintf(err, sizeof err, "this device's gain can't change for a capture"), rc = -1;
+        double fs = c.rate, used = NAN;
+        if (!rc && dev->raw_tune(dev, c.rate, c.center_hz, &fs, err, sizeof err))
+            rc = -1;
+        if (!rc && second && dev->raw_port(dev, 2, c.gain_db, &used, err, sizeof err))
+            rc = -1;
+        if (!rc && gained && dev->set_rx_gain(dev, c.gain_db))
+            snprintf(err, sizeof err, "the gain %.1f dB: %.100s", c.gain_db, dev->error), rc = -1;
+        if (!rc && !second)
+            used = dev->rx_gain(dev);
+        MEAS.cur = c, MEAS.cur_fs = fs, MEAS.cur_gain = used, MEAS.t_flow = 0;
+        long after = 0;
+        if (!rc)
+            rc = dev->raw_fill(dev, c.n, fs, buf, &after, err, sizeof err);
+        const double t_end = bl_utc(NULL); /* the last DMA block's last sample just came */
+        if (second) {
+            char e0[160] = "";
+            if (dev->raw_port(dev, 1, NAN, NULL, e0, sizeof e0))
+                say("measure: the second port's gain didn't come back: %s\n", e0);
+        }
+        if (gained && dev->set_rx_gain(dev, raw_gain_back())) {
+            say("measure: the receiver's gain didn't come back: %s\n", dev->error);
+            exit(1); /* run.sh starts it again */
+        }
+        size_t k;
+        if (rc) {
+            k = rdof_meas_fail(MEAS.m, err, out, MS_OUT);
+            failed++;
+        } else {
+            /* t0: as its capture line said (the client keys on that), else back from the end */
+            const rdof_meas_got_t g = {.t0 = MEAS.t_flow > 0 ? MEAS.t_flow : t_end - (double)(c.n + after) / fs, .fs = fs, .center_hz = c.center_hz,
+                                       .gain_db = used, .rx_port = c.rx_port, .full_scale = 2048};
+            k = rdof_meas_feed(MEAS.m, buf, c.n, &c, &g, out, MS_OUT);
+            caps++;
+        }
+        ms_push(out, k);
+        if (!rc && keep) { /* its samples, after its lines: until the engine has sent them */
+            MEAS.iq = buf, MEAS.iq_n = c.n;
+            atomic_store(&MEAS.iq_st, 1);
+            while (atomic_load(&MEAS.iq_st) && !atomic_load(&MEAS.stop))
+                nanosleep(&(struct timespec){0, 2000000}, NULL);
+            atomic_store(&MEAS.iq_st, 0);
+            MEAS.iq = NULL;
+        }
+    }
+    raw_give(&h, true, "measure");
+    ms_cal_save();
+    const double secs = bl_utc(NULL) - t_start;
+    say("measure: %ld captures (%ld failed) in %.1f s%s\n", caps, failed, secs,
+        atomic_load(&MEAS.stop) ? ", stopped" : "");
+    char l[200];
+    const int k = snprintf(l, sizeof l, "{\"done\":{\"captures\":%ld,\"failed\":%ld,\"seconds\":%.3f,\"stopped\":%s%s}}\n",
+                           caps, failed, secs, atomic_load(&MEAS.stop) ? "true" : "false",
+                           out ? "" : ",\"error\":\"no memory\"");
+    ms_push(l, (size_t)k);
+    free(buf);
+    free(out);
+    pthread_mutex_lock(&MEAS.mu);
+    if (atomic_load(&MEAS.stop))
+        ms_free_plan();
+    else
+        MEAS.state = 3;
+    pthread_mutex_unlock(&MEAS.mu);
+    return NULL;
+}
+
+static int bl_meas_start(void *ctx, const char *text, size_t len, char *err, size_t cap)
+{
+    (void)ctx;
+    pthread_mutex_lock(&MEAS.mu);
+    const int st = MEAS.state;
+    pthread_mutex_unlock(&MEAS.mu);
+    if (st) {
+        snprintf(err, cap, "another measure plan has the receiver");
+        return -2;
+    }
+    rdof_meas_t *m = rdof_meas_new(text, len, ms_fft, NULL, err, cap);
+    if (!m)
+        return -1;
+    if (dev->lo_min_hz > 0)
+        rdof_meas_range(m, dev->lo_min_hz, dev->lo_max_hz > 0 ? dev->lo_max_hz : NAN);
+    pthread_mutex_lock(&MEAS.mu);
+    MEAS.m = m, MEAS.qr = MEAS.qn = 0, MEAS.state = 1;
+    atomic_store(&MEAS.stop, false);
+    atomic_store(&MEAS.iq_st, 0);
+    pthread_mutex_unlock(&MEAS.mu);
+    return 0;
+}
+
+static int bl_meas_go(void *ctx, char *err, size_t cap)
+{
+    (void)ctx;
+    if (atomic_load(&RAW.state)) /* a raw capture whose client went, still being made */
+        return 1;
+    if (atomic_load(&DM.on) || atomic_load(&DM.busy)) {
+        snprintf(err, cap, "the receiver streams both ports (a tune's \"ports\"): a plan's captures need it alone");
+        return -1;
+    }
+    pthread_mutex_lock(&MEAS.mu);
+    MEAS.state = 2;
+    pthread_t th;
+    const bool ok = !pthread_create(&th, NULL, ms_thread, NULL);
+    if (ok)
+        pthread_detach(th);
+    else
+        MEAS.state = 1;
+    pthread_mutex_unlock(&MEAS.mu);
+    if (!ok)
+        snprintf(err, cap, "no thread for it");
+    return ok ? 0 : -1;
+}
+
+static long bl_meas_poll(void *ctx, char *out, size_t cap, long *iq_n)
+{
+    (void)ctx;
+    *iq_n = 0;
+    if (atomic_load(&MEAS.iq_st) == 2) /* the engine has sent them: the thread goes on */
+        atomic_store(&MEAS.iq_st, 0);
+    pthread_mutex_lock(&MEAS.mu);
+    const int st = MEAS.state; /* before the lines: its last is in by the time it's 3 */
+    size_t n = 0;
+    for (size_t i = MEAS.qr; i < MEAS.qn && i - MEAS.qr < cap; i++) /* whole lines, as many as fit */
+        if (MEAS.q[i] == '\n')
+            n = i + 1 - MEAS.qr;
+    if (n) {
+        memcpy(out, MEAS.q + MEAS.qr, n);
+        MEAS.qr += n;
+    }
+    const bool left = MEAS.qr < MEAS.qn;
+    pthread_mutex_unlock(&MEAS.mu);
+    if (n)
+        return (long)n;
+    if (left)
+        return 0;
+    if (atomic_load(&MEAS.iq_st) == 1) {
+        atomic_store(&MEAS.iq_st, 2);
+        *iq_n = MEAS.iq_n;
+        return 0;
+    }
+    return st == 3 ? -1 : 0;
+}
+
+static void bl_meas_read(void *ctx, long at, int16_t *out, long n)
+{
+    (void)ctx;
+    memcpy(out, MEAS.iq + 2 * at, (size_t)n * 4);
+}
+
+static void bl_meas_stop(void *ctx)
+{
+    (void)ctx;
+    pthread_mutex_lock(&MEAS.mu);
+    if (MEAS.state == 2)
+        atomic_store(&MEAS.stop, true); /* the thread lets it go when it's done */
+    else if (MEAS.state)
+        ms_free_plan();
+    pthread_mutex_unlock(&MEAS.mu);
+}
+
+static size_t bl_meas_analyses(void *ctx, char *out, size_t cap)
+{
+    (void)ctx;
+    return rdof_meas_analyses(out, cap);
+}
+#endif
 
 /* A raw bursts stream's decoder: the receiver's own demod on the engine's 48 kS/s outputs, its bursts as the
  * receiver's (bench_burst), the carrier from the channel's center as the demod saw it (the engine's mixer corrected
@@ -5807,12 +6918,12 @@ static void clock_read(double t, bool fresh)
         WS.lost += lost;
         SC.total += lost;
         for (; lost > 0; lost -= CHUNK) {
-            bench_feed(zeros, lost < CHUNK ? (int)lost : CHUNK, false, true);
+            bench_feed(FX.on && !atomic_load(&DM.on) ? NULL : zeros, lost < CHUNK ? (int)lost : CHUNK, false, true);
             /* not with --fpga-chz: that receiver takes the block's channel outputs (fx_take), never wideband
              * samples, and has no channelizer of its own to put these through (the process died here on a
              * PlutoSDR, right after the line above) */
             if (!FX.on)
-                rx_chunk(zeros, lost < CHUNK ? (int)lost : CHUNK);
+                rx_chunk(zeros, lost < CHUNK ? (int)lost : CHUNK), p2_chunk(zeros, lost < CHUNK ? (int)lost : CHUNK);
         }
     }
     SC.last_win = w;
@@ -6145,7 +7256,7 @@ static void rx_turn(void)
     bench_tune_poll();
     const double t_in = now_s();
     FX.t_rx = 0;
-    const int n = FX.on ? fx_take(SC.chunk, 100000) : dev->read(dev, in, SC.chunk, 100000);
+    const int n = FX.on ? fx_take(SC.chunk, 100000) : dev_read(in, SC.chunk, 100000);
     const double t = now_s() - FX.t_rx;
     WS.wait += t - t_in, WS.rx += FX.t_rx;
     if (n == RDOF_DEV_TIMEOUT) {
@@ -6176,10 +7287,14 @@ static void rx_turn(void)
 #endif
         if (FX.on)
             bench_chan_feed(n / FX.step);
-        bench_feed(in, n, t - t_in >= FRESH_S, FX.on);
+        const bool dm = FX.on && dm_turn(n, t - t_in >= FRESH_S); /* as the main loop's */
+        if (!dm)
+            bench_feed(FX.on ? NULL : in, n, t - t_in >= FRESH_S, FX.on);
         const double t3 = now_s();
         if (!FX.on)
-            rx_chunk(in, n);
+            rx_chunk(in, n), p2_chunk(P2.in, n);
+        else if (dm)
+            p2_chunk(P2.in, n);
         const double t4 = now_s();
         WS.spec += t3 - t, WS.rx += t4 - t3;
     }
@@ -6935,6 +8050,21 @@ int main(int argc, char **argv)
                 return 2;
             }
             sim_iq = true;
+        } else if (!strcmp(a, "--sim-iq2")) {
+            NEXT();
+            char e[160];
+            if (rdofradio_sim_source2(v, e, sizeof e)) {
+                fprintf(stderr, "%s\n", e);
+                return 2;
+            }
+            sim_iq = true;
+        } else if (!strcmp(a, "--sim-tx-stall")) {
+            NEXT();
+            char e[160];
+            if (rdofradio_sim_tx_stall(v, e, sizeof e)) {
+                fprintf(stderr, "%s\n", e);
+                return 2;
+            }
         } else if (!strcmp(a, "--sim-tx")) {
             NEXT();
             char e[160];
@@ -7224,6 +8354,23 @@ int main(int argc, char **argv)
             NEXT();
             (void)v;
 #endif
+        } else if (!strcmp(a, "--meas-cal")) {
+            /* the measure op's calibration (bench-api.md 14.12): C(f), loaded now, kept as cal analyses store points;
+             * a build without the measure op takes it and ignores it */
+            NEXT();
+#if RDOF_MEAS
+            meas_cal_path = v;
+            FILE *f = fopen(v, "r");
+            if (f) {
+                static char t[16384];
+                const size_t k = fread(t, 1, sizeof t - 1, f);
+                fclose(f);
+                if (rdof_meas_cal_load(t, k) < 0)
+                    fprintf(stderr, "--meas-cal %s: not a list of [hz, dB]; starting with none\n", v);
+            }
+#else
+            (void)v;
+#endif
         } else if (!strcmp(a, "--fpga-bit")) {
             NEXT();
             fpga_bit = v;
@@ -7476,7 +8623,7 @@ int main(int argc, char **argv)
         }
     }
     if ((sim_iq || sim_tx) && !sim_sdr) {
-        fprintf(stderr, "--sim-iq, --sim-tx: what --sim-sdr hears, sends\n");
+        fprintf(stderr, "--sim-iq, --sim-iq2, --sim-tx: what --sim-sdr hears, sends\n");
         return 2;
     }
     FX.sim = sim_sdr;
@@ -7780,6 +8927,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", derr);
         return 1;
     }
+    dev->raw_flowing = raw_flowing;
     WS.agc = isnan(gain);
     rx_gain_set = gain;
     WS.tx_gain = dev->tx_gain_min;
@@ -8041,11 +9189,12 @@ int main(int argc, char **argv)
         const long long fx_lost = FX.lost;
         /* --fpga-chz: in stays zeros; the turn's power is the block's (turn_p2) */
         FX.t_rx = 0;
-        int n = FX.on ? fx_take(chunk, 500000) : dev->read(dev, in, chunk, 500000);
+        int n = FX.on ? fx_take(chunk, 500000) : dev_read(in, chunk, 500000);
         const long long raw_k = fx_raw_made - raw_seen; /* a raw capture's: one line at its end */
         raw_seen = fx_raw_made, raw_quiet += raw_k;
         if (raw_quiet && !atomic_load(&RAW.fill)) {
-            say("receive: %.2f s not heard for a raw capture (%lld channel frames, %.1f ms of them late, made up)%s\n",
+            say("receive: %.2f s not heard for a raw capture or a switch of ports (%lld channel frames, %.1f ms of "
+                "them late, made up)%s\n",
                 ((double)raw_quiet * FX.step + raw_lag) / rate, raw_quiet, 1e3 * raw_lag / rate,
                 R.full ? "; calibrating again once idle" : "");
             raw_quiet = 0, raw_lag = 0;
@@ -8211,7 +9360,11 @@ int main(int argc, char **argv)
             R.cal = 2;
         }
         if (keyed) {
-            keyed_until = (double)(txn + ntx) / txrate + 0.3; /* past the device's buffers */
+            /* past the ring and the device's buffers: the gain follows the samples out, not their writing */
+            pthread_mutex_lock(&W.mu);
+            const int64_t ring = W.head - W.tail;
+            pthread_mutex_unlock(&W.mu);
+            keyed_until = (double)(txn + ntx + ring) / txrate + 0.3;
             const int cdb = atomic_load(&bench_atten_cdb);
             if (hot && cdb != keyed_cdb) { /* a bench job took or left it while keyed */
                 keyed_cdb = cdb;
@@ -8248,8 +9401,10 @@ int main(int argc, char **argv)
         /* The transmit path's delay drifts: a stall in the writer lets the device run dry, and all that follows goes out
          * that much later. With the device's buffers full, the ring holds that much more: its floor over half a second,
          * against the floor just after the calibration, is the drift. Unkeyed, the ring holds zeros only, and the
-         * excess is taken out (the newest samples, past what the writer may be reading); keyed, the modem follows it. */
-        if (R.full) {
+         * excess is taken out (the newest samples, past what the writer may be reading); keyed, a full-duplex modem
+         * follows it. Half duplex too: the excess grows with each stall and is never read back, so a Pluto up for hours
+         * had its ring full (2.7 s), and a bench job's gain went up and down that long before its samples went out. */
+        {
             pthread_mutex_lock(&W.mu);
             int64_t fill = W.head - W.tail;
             if (fill < R.ring_min)
@@ -8273,7 +9428,8 @@ int main(int argc, char **argv)
                             say("transmit: %.1f ms of delay taken out (the writer had fallen behind)\n", 1e3 * (double)cut / txrate);
                         }
                     }
-                    R.m.tx_late48 = R.cal48 + drift * 48000 / (int64_t)txrate;
+                    if (R.full) /* half duplex: the modem's place is the air MS calibration's (ms_late) */
+                        R.m.tx_late48 = R.cal48 + drift * 48000 / (int64_t)txrate;
                 }
                 R.ring_min = INT64_MAX;
                 R.ring_win = (double)total / rate;
@@ -8371,10 +9527,16 @@ int main(int argc, char **argv)
 #endif
         if (FX.on)
             bench_chan_feed(n / FX.step);
-        bench_feed(in, n, dt_read >= FRESH_S, FX.on); /* --fpga-chz: filler, the receiver had its turn in the read */
+        /* --fpga-chz: the receiver had its turn in the read; the block's frames have no wideband I/Q (counted), two
+         * ports' reads do */
+        const bool dm = FX.on && dm_turn(n, dt_read >= FRESH_S);
+        if (!dm)
+            bench_feed(FX.on ? NULL : in, n, dt_read >= FRESH_S, FX.on);
         const double t3 = now_s();
         if (!FX.on)
-            rx_chunk(in, n);
+            rx_chunk(in, n), p2_chunk(P2.in, n);
+        else if (dm)
+            p2_chunk(P2.in, n);
         const double t4 = now_s();
         t_proc += t4 - t2;
         WS.spec += t3 - t2, WS.rx += t4 - t3;

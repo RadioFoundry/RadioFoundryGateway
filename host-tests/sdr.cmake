@@ -315,12 +315,40 @@ target_include_directories(rdof_soapy_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(rdof_soapy_tests PRIVATE m)
 add_test(NAME rdof_soapy_tests COMMAND rdof_soapy_tests)
 
+# rdofradio's libiio device against a fake libiio: a raw capture's receive port (the second port's gain, its samples).
+add_executable(rdof_iio_tests test_iio.c ../sdr/cli/rdofradio_iio.c)
+target_include_directories(rdof_iio_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim ../sdr/cli ../sdr/include ../common/include)
+target_link_libraries(rdof_iio_tests PRIVATE rdof_sdr m)
+set_target_properties(rdof_iio_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(rdof_iio_tests PRIVATE -Wall -Wno-unused-parameter)
+if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    target_compile_options(rdof_iio_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(rdof_iio_tests PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME rdof_iio_tests COMMAND rdof_iio_tests)
+
 # rdofradio --mmdvm --sim-sdr --bench against fakemodem: the MMDVM + SDR bench end to end, no RF.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME mmdvm_bench_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_mmdvm_bench.py
              $<TARGET_FILE:rdofradio> $<TARGET_FILE:fakemodem>)
     set_tests_properties(mmdvm_bench_tests PROPERTIES TIMEOUT 180)
+    # receive port 2 beside port 1 (--sim-iq2): two clients at once, one on each port
+    add_test(NAME rx2_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_bench.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(rx2_bench_e2e PROPERTIES TIMEOUT 120)
+    # receive port 2 with the FPGA channelizer (--fpga-chz): a tune's "ports" switches to both and back
+    add_test(NAME rx2_dual_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_dual_bench.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(rx2_dual_bench_e2e PROPERTIES TIMEOUT 120)
+    # the measure op on the simulated Pluto's raw captures: a plan's records, keep_iq, the refusals
+    add_test(NAME measure_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(measure_e2e PROPERTIES TIMEOUT 120)
+    # the transmit ring after a writer stall, half duplex (--sim-tx-stall): the excess taken out once unkeyed
+    add_test(NAME tx_ring_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx_ring.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tx_ring_e2e PROPERTIES TIMEOUT 60)
     # the Pluto's FPGA channelizer (--sim-sdr's block) with a USB radio transmitting: --split-tx, two split
     # repeaters from a --config, --mmdvm; e2e_288k.cu8 heard through the block
     add_test(NAME fpga_usb_tx_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fpga_usb_tx.py

@@ -15,7 +15,13 @@
 # It also writes the install bundle, build/pluto/rdof-pluto-bundle-VERSION.tar.gz: rdofradio with an install script
 # that sets it up to start at boot and again when it exits (tools/pluto/bundle/README.md). VERSION is
 # $RDOF_VERSION, else git describe, else "dev". RDOF_PLUTO_WEB=OFF leaves the web page out (--web is then
-# accepted and ignored): it saves flash room for a bigger program, such as the trunked site's.
+# accepted and ignored): it saves flash room for a bigger program, such as the trunked site's. RDOF_PLUTO_MEAS
+# (off, basic or full; off by default) is the bench's measure op (docs/spec/bench-api.md 14.12): basic measures
+# power, fm and cal; full adds acp, spurs, harmonics, sweep and ramp. Basic fits the flash, full doesn't (2026-11-30,
+# 756a8511 xz, the simulators out: off 605,704 B, basic 617,308, full 624,916, against 619,520): run full from RAM.
+# RDOF_PLUTO_SIM=ON keeps the no-RF test simulators (--sim-sdr, --sim-ext; off by default for flash room: 2026-11-30,
+# a001748f xz: on 615,856 B, off 605,704);
+# RDOF_PLUTO_TIER3=OFF leaves the trunked site out (on by default).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$ROOT/build/pluto
@@ -50,10 +56,12 @@ if [ ! -f "$OUT/libs/usr/include/iio.h" ]; then
     rm -rf "$OUT/libs/staging"
 fi
 
-VERSION=${RDOF_VERSION:-$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo dev)}
+VERSION=${RDOF_VERSION:-$(git -C "$ROOT" describe --always --tags --dirty 2>/dev/null || echo dev)}
 # The Rust at opt-level "z" here (the profile's "s" elsewhere): 12 KB less xz (2026-11-21: 611 KB against 624 KB)
 # for the same CPU on the Pluto (rdofradio 752 against 737 ticks in 20 s, receiving)
 docker run --rm -v "$ROOT":/src:ro -v "$OUT":/out -e RDOF_PLUTO_LIBS=/out/libs -e RDOF_VERSION="$VERSION" -e RDOF_PLUTO_WEB="${RDOF_PLUTO_WEB:-ON}" \
+    -e RDOF_PLUTO_MEAS="${RDOF_PLUTO_MEAS:-off}" -e RDOF_PLUTO_SIM="${RDOF_PLUTO_SIM:-OFF}" \
+    -e RDOF_PLUTO_TIER3="${RDOF_PLUTO_TIER3:-ON}" \
     -e CARGO_PROFILE_RELEASE_OPT_LEVEL=z -e CARGO_TARGET_THUMBV7NEON_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C relocation-model=static" \
     -e RUST_TARGET="$RUST_TARGET" -e RUSTUP_HOME=/out/rust/rustup -e CARGO_HOME=/out/rust/cargo debian:stretch bash -euo pipefail -c '
 echo "deb http://archive.debian.org/debian stretch main" > /etc/apt/sources.list
@@ -97,7 +105,8 @@ fi
 # 559 KB without the web page; 768 KB against 618 KB with it); the Rust is opt-level "s" already
 cmake -S /src -B /out/build -DCMAKE_TOOLCHAIN_FILE=/src/tools/pluto/armhf.cmake -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DRDOF_BUILD_TESTS=OFF -DRDOF_HOST_WEB=$RDOF_PLUTO_WEB -DRDOF_PFFFT=ON -DRDOF_VERSION="$RDOF_VERSION" \
-    -DRDOF_RUST_TARGET="$RUST_TARGET"
+    -DRDOF_RUST_TARGET="$RUST_TARGET" -DRDOF_MEAS="$RDOF_PLUTO_MEAS" -DRDOF_SIM="$RDOF_PLUTO_SIM" \
+    -DRDOF_TIER3="$RDOF_PLUTO_TIER3"
 cmake --build /out/build --target rdofradio rdofsdr rdofchz -j"$(nproc)"
 cd /out
 cp build/rdofradio build/rdofsdr build/rdofchz .
@@ -122,11 +131,13 @@ fi
 # xz: about 15 % smaller than gzip -9 (the Pluto's flash holds about 700 KB of program); crc32, no filter: busybox's
 # unxz decodes it. lp=1,pb=1 suit Thumb-2's 2-byte units: 3 KB less than lc=2,lp=2,pb=2
 xz --check=crc32 --lzma2=preset=9e,lc=3,lp=1,pb=1 -c "$OUT/rdofradio" > "$OUT/$B/rdofradio.xz"
-# install.sh puts it in the settings flash (896 KB), which needs about 70 KB free beside it and the settings: 600 KiB
-# at most (RDOF_PLUTO_MAX_XZ for a build that only runs from RAM)
+# install.sh puts it in the settings flash (896 KB: 704 KB once jffs2 keeps its 3 erase blocks, the settings and
+# run.sh beside it), and run.sh's fits() wants 80 KB left after it: 605 KiB at most (2026-11-29: 96 KB free beside a
+# 604,052 B image; a 632,560 B one left 68 KB and the install failed half-done). RDOF_PLUTO_MAX_XZ for a build that
+# only runs from RAM
 XZ=$(wc -c < "$OUT/$B/rdofradio.xz")
-if [ "$XZ" -gt "${RDOF_PLUTO_MAX_XZ:-614400}" ]; then
-    echo "rdofradio.xz is $XZ bytes, over ${RDOF_PLUTO_MAX_XZ:-614400}: too big for the Pluto's flash" >&2
+if [ "$XZ" -gt "${RDOF_PLUTO_MAX_XZ:-619520}" ]; then
+    echo "rdofradio.xz is $XZ bytes, over ${RDOF_PLUTO_MAX_XZ:-619520}: too big for the Pluto's flash" >&2
     exit 1
 fi
 echo "$VERSION" > "$OUT/$B/VERSION"

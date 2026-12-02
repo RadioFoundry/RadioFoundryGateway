@@ -32,6 +32,10 @@ struct rdof_bramp {
     long n;
     uint64_t sc0, last_sc;
     bool have_last;
+    /* the burst last measured, for rdof_bramp_trace: its window's outputs in env, its edges there, its level */
+    long t_len;
+    double t_p0, t_p1;
+    float t_settled_db;
 };
 
 static float db(float v) { return 10 * log10f((v > 0 ? v : 0) + 1e-14f); }
@@ -181,6 +185,8 @@ int rdof_bramp_measure(rdof_bramp_t *r, double sync_sc, const uint8_t raw[33], d
                        rdof_bramp_res_t *o)
 {
     memset(o, 0, sizeof *o);
+    if (r)
+        r->t_len = 0;
     o->p0_ms = o->align_ms = o->settled_db = o->ripple_db = o->rise_30_3_ms = NAN;
     o->overshoot_db = o->overshoot_t_ms = o->settle_1db_ms = o->settle_0p5db_ms = NAN;
     o->sym1_db = o->err5_mean_db = o->err5_abs_db = o->err12_mean_db = o->err12_abs_db = NAN;
@@ -457,5 +463,28 @@ int rdof_bramp_measure(rdof_bramp_t *r, double sync_sc, const uint8_t raw[33], d
     for (long j = lround(p0 - ms); j < lround(p1 + ms) && j < len; j++)
         if (j >= 0)
             o->clipped += r->clip[(size_t)((base + j) & mask)];
+    r->t_len = len, r->t_p0 = p0, r->t_p1 = p1, r->t_settled_db = settled_db;
     return RDOF_BRAMP_OK;
+}
+
+int rdof_bramp_trace(const rdof_bramp_t *r, bool tail, float *out, int cap, double *t0_ms, double *dt_ms)
+{
+    if (!r || r->t_len <= 0 || cap < 2)
+        return 0;
+    const double zero = tail ? r->t_p1 : r->t_p0, ms = r->ms;
+    long a = (long)ceil(zero - (tail ? 2.0 : 4.0) * ms), b = (long)floor(zero + (tail ? 4.0 : 2.0) * ms);
+    if (a < 0)
+        a = 0;
+    if (b > r->t_len - 1)
+        b = r->t_len - 1;
+    if (b - a + 1 > cap)
+        b = a + cap - 1;
+    if (b - a < 1)
+        return 0;
+    for (long j = a; j <= b; j++) {
+        const float v = db(r->env[j]) - r->t_settled_db;
+        out[j - a] = v > -60.0f ? v : -60.0f;
+    }
+    *t0_ms = ((double)a - zero) / ms, *dt_ms = 1 / ms;
+    return (int)(b - a + 1);
 }

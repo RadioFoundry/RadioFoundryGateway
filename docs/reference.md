@@ -78,6 +78,9 @@ What runs:
   (`cargo: rust for rdof_rust`), and the library is `build/host/common/rdof_rust-cargo/release/librdof_rust.a`.
   Without cargo the configure step stops and lists what's missing. `-DRDOF_RUST=OFF` builds the C modules instead
   (the configure step says `rdof_common: the C modules (RDOF_RUST off)`).
+- **The measure op.** `-DRDOF_MEAS=full` (the default), `basic` (power, fm and cal) or `off` picks what the bench's
+  `measure` op has ([bench-api.md](spec/bench-api.md) 14.12; Rust only: off with `RDOF_RUST=OFF`). rdofradio's
+  `--meas-cal FILE` is the board's C(f) table.
 - **The C twin.** `rdof_tests_c` runs the core tests on the C files the Rust replaces, while they're kept. Only in a
   Rust build.
 - **Every feature off.** `rdof_tests_min` and `rdof_sdr_tests_min` build with every `RDOF_FEATURE_*` off, on the C
@@ -109,6 +112,10 @@ What runs:
 | `rdofradio_e2e_examples` | each file in `config/examples` as written, on simulated hardware, with its clock, bench and network (`host-tests/test_examples.py`) |
 | `rdofradio_e2e_mqttnet` | two gateways on `fakemodem`s joined by the MQTT network through a local broker (`host-tests/e2e_mqttnet.sh`) |
 | `mmdvm_bench_tests` | the whole bench line on `fakemodem` (`host-tests/test_mmdvm_bench.py`) |
+| `rx2_bench_e2e` | receive port 2 beside port 1, no RF (`host-tests/test_rx2_bench.py`): a recording on each port, two clients at once, each port's bursts and captures its own, a center move refused while port 2 runs, `rfgbench.py --rx-port` |
+| `rx2_dual_bench_e2e` | the FPGA channelizer's switch to two ports, no RF (`host-tests/test_rx2_dual_bench.py`, the sim's `--fpga-chz` with `--sim-iq2`): `info`'s `ports_max`, a tune with `"ports": [1, 2]`, each port's bursts and captures its own, port 1's wideband ops, refusals (busy, raw), the switch back at the session's end |
+| `measure_e2e` | the bench's `measure` op on the simulated Pluto's raw captures, no RF (`host-tests/test_measure.py`): a keyed carrier and a spur 30 dB under it; each analysis's record (power, fm, acp, spurs, ramp, harmonics), a sweep in dBc with the carrier clear of its hops' DC guard and the LO's 70 MHz floor, capture lines against records, `keep_iq`, `repeat`, refusals (a bad plan, busy), `rfgbench.py measure` |
+| `dualport` | the Rust two-port helpers (`rust/src/dualport.rs`): NCO steps from the AFC, frames from the float channelizer's outputs, the port-2 FIFO |
 | `fpga_usb_tx_e2e` | the Pluto's FPGA channelizer with a USB radio transmitting, no Pluto (`host-tests/test_fpga_usb_tx.py`): `--sim-sdr`'s simulated block hears `e2e_288k.cu8`; `--listen`, a `--split-tx` repeater, two split repeaters from a `--config` (each radio repeats its own input's call), `--mmdvm` with the bench's taps and a raw capture, all with `--fpga-chz --fpga-duc` |
 | `rdofradio_e2e_t3_composite_sim` | a composite TSCC on the simulated Pluto (`--sim-sdr --fpga-chz --fpga-duc`, `host-tests/e2e_t3_composite_sim.py`): the lend in the log, `trunk.composite.lends` in the MQTT status (a broker on this host when there is one), and in what it sent (`rdofsdr`) both slots on the grid, voice on both while lent, P_SYS_Parms with Payload Channel Type 1 for the lend and C_SYS_Parms around it |
 | `rdof_sdr_tests`, `rdof_sdr_tests_min`, `rdof_sdr_edge_tests` | the SDR receive path against golden vectors; the corners they don't reach ([SDR tests](#sdr-tests)) |
@@ -118,6 +125,8 @@ What runs:
 | `sdr_selftest_tests`, `rdof_power_tests`, `rdof_txseam_tests` | the firmware's self-test check, its power key and battery numbers, where a long key-up's seams fall on the LR2021 |
 | `rdof_hostweb_tests`, `rdof_webapi_tests`, `rdof_radiocfg_tests` | the host web server, the shared web API (byte for byte against the firmware's status), `rdofradio --config` |
 | `rdof_benchline_tests`, `benchsig`, `benchenv`, `benchramp`, `rdof_fm_tests`, `rdof_am_tests`, `rdof_fsk4_tests` | the bench line protocol, signal modes, the carrier envelope, PA ramps, the FM, AM and 4FSK generators and receivers |
+| `signoise` | noise on a bench transmit job (Rust only): the fields and refusals, the attenuation, C/N, band and offset as the SDR modem sends them, the noise mode, the generator's cost |
+| `keylead` | a bench voice job's lead before its first header (Rust only): on the SDR modem's output, the key-up to the header's sync against the model (no lead, carrier and idle, 0-2000 ms), the idle bursts heard back with their sync, cc and spacing, a carrier lead unmodulated and unbroken |
 | `rdof_radio_utc_tests`, `pluto_bundle`, `pluto_usb_serial_tests` | rdofradio's UTC slot timing; the Pluto bundle's `run.sh` and `install.sh` (needs `xz`); `run.sh` giving a USB radio to the generic usb-serial driver |
 | `rdof_memplan_tests`, `rdof_parrot_tests`, `rdof_mssim_tests`, `rdof_lastheard_tests`, `rdof_pffft_tests` | the memory plan, the parrot, the confirmed-data responder, Last heard, pffft against the built-in FFT |
 | `js_netclock`, `js_wifilist` | the page scripts parse (Node) |
@@ -199,7 +208,9 @@ idf.py -B ../build/16mb -D SDKCONFIG=../build/16mb/sdkconfig size
 curl -X POST --data-binary @../build/16mb/radiofoundry_gateway.bin http://<board>/api/ota
 ```
 
-Flashing each board for the first time: [esp32-boards.md](esp32-boards.md).
+Flashing each board for the first time: [esp32-boards.md](esp32-boards.md). Each GitHub release has the W12 image
+(the `w12` profile, no lab overlay): `rdof-w12-VERSION-full.bin` for USB at 0x0, `rdof-w12-VERSION-ota.bin` for
+`/api/ota`.
 
 | Profile | Board | Partitions | Features |
 |---|---|---|---|
@@ -266,7 +277,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `config`, `jsonp` | a unit's settings from the plan (`rdof_plan_radio`), what a board runs, the port checks; the JSON reader |
 | `router`, `siteroute` | the call router: which network an RF call goes to, which paths a network call goes out on (C only) |
 | `mqttnet`, `mnctl` | the MQTT network's messages; call setup, registration records, provisioning and node commands ([mqtt-net.md](spec/fw/mqtt-net.md)) (C only) |
-| `mrelay` | Rust only (`rdof/mrelay.h`): a P25 or NXDN repeater with no network on a duplex MMDVM modem, the bench's `bench_repeater` in those modes |
+| `mrelay` | Rust only (`rdof/mrelay.h`): a P25, NXDN, D-STAR or YSF repeater with no network on a duplex MMDVM modem, or a D-STAR or YSF parrot on one frequency, the bench's `bench_repeater` in those modes |
 | `txpool` | the transmitter pool ([transmitters.md](spec/fw/transmitters.md)) (C only) |
 | `slotgrid` | the UTC slot grid, `slot_timing`, the gate, the sample clock |
 | `rawburst` | the binary raw burst: version 1 (49 bytes), version 2 (62, with the UTC start and grid slot) |
@@ -278,7 +289,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `json` | a compact JSON writer, byte for byte stable for the golden tests |
 | `webapi` | the web API shared by the firmware and the host tools: `/api/status`'s shared parts and `caps`, the settings, `/api/log`, `/api/lastheard`, `/api/restart` |
 | `jitter`, `lastheard`, `memplan` | the network jitter buffer; Last heard; the board's memory plan ([memory.md](spec/fw/memory.md)) |
-| `bench*`, `sigmode` | the bench line protocol, its jobs, its guard and its route through the pool; signal modes ([bench-api.md](spec/bench-api.md) §14; Rust only: `sigiq`, the `iq` mode, and `sigmulti`, several carriers in one job) |
+| `bench*`, `sigmode` | the bench line protocol, its jobs, its guard and its route through the pool; signal modes ([bench-api.md](spec/bench-api.md) §14; Rust only: `sigiq`, the `iq` mode, `sigmulti`, several carriers in one job, `signoise`, noise on a job and the `noise` mode, `keylead`, a voice job's lead before its first header, and `dualport`, two ports with the FPGA channelizer) |
 
 `sdr/` modules (headers in `include/rdof/sdr/`):
 
@@ -288,6 +299,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `iq` | cu8, cs8, cs16 to complex float |
 | `channelizer` | overlap-save channelizer (N = 64 x decimation, hop 3N/4), Kaiser filter, per-channel NCO; `plan_center` |
 | `chzfx`, `chzhw` | the PlutoSDR FPGA channelizer's bit-exact integer model and its frames; the block's driver (probe, start, frames, the TX interpolator) |
+| `dualport` | Rust only: two ports with the FPGA channelizer, port 1 channelized in software (its NCO steps, frames, port 2's FIFO) |
 | `plutofpga` | a Pluto board from its facts, a bitstream's check (host only) |
 | `fm` | RRC taps, discriminator (a polynomial atan2), the 81-tap matched filter, power |
 | `demod` | squelch, sync search over the four families, 4FSK slicing, CACH, voice flywheel with EMB checks |
@@ -998,8 +1010,9 @@ channelizer's own FFT). Noise alone reads 1 to 2.
   at gives the error. The USB driver stamps each transfer (the LR2021 each read) with esp_timer and the samples sent;
   the least late arrival in each 10 s bin tracks the stream, and those minima are fitted with a line over up to 30
   minutes. A bin more than 200 us off the line means samples were dropped: the fit starts over. The board's own
-  crystal is taken out with netclock's rate (`netclock_rate`). The fit is the learned value once the board has
-  settled, its error is 0.3 ppm or better and it spans 5 minutes.
+  crystal is taken out with netclock's rate (`netclock_rate`), averaged over 5 minutes; the average starts again
+  at netclock's first fit of the boot, and what it hasn't caught up on yet counts in the error. The fit is the
+  learned value once the board has settled, its error is 0.3 ppm or better and it spans 5 minutes.
 - **The AFC**, only with no time reference at all. Every 5 s the board takes the channels with a burst in the last
   30 s; when two or more agree within 1 ppm of their median, the median is the estimate. A heard carrier's AFC is
   that transmission's error plus the board's, and on a bench it is the radio under test, so with a reference it's
@@ -1016,14 +1029,15 @@ How it's applied:
 - **The temperature table** (netclock's `nc_tcal_t`, NVS namespace `rdof_ppm`, key `cal` plus a hash of the tuner's
   serial): once settled, the sample clock's value goes into the 2 C bin for the die's temperature, averaged with
   what the bin had, at most every 2 hours a bin in a run. At boot the table at the die's temperature (interpolated)
-  sets the chip and the channels; until the run learns its own, a settled board follows the table as the room
-  changes (when it differs by 0.25 ppm). The board's die stands in for the room: neither the RTL2832U nor the
-  R820T has a documented temperature sensor.
+  sets the chip and the channels; until the run learns its own, the board follows the table as the room
+  changes (when it differs by 0.25 ppm): an RTL once settled, the LR2021 (its crystal on the board) from boot, as the
+  die warms. The board's die stands in for the room: neither the RTL2832U nor the R820T has a documented temperature
+  sensor.
 - **Settled** means the die temperature stayed within 3 C and the sample rate over the last 5 minutes within
   0.2 ppm, for 10 minutes (netclock's `nc_settle_t`). The die went from 41 to 51 C over the first 10 minutes on the
   bench while the rate moved 1.2 ppm. Nothing is saved before.
 - **Tolerance:** each report gives `ppm_tol` (from the source: the clock fit's error and recent drift, 1 ppm for the
-  AFC, 0.5 for the table) and `freq_tol_hz` at its frequency.
+  AFC, 0.5 for the table, 1 while not settled) and `freq_tol_hz` at its frequency.
 - The RTL's sample frequency register stays 0 (`fixed_sample_rate`): on an R820T dongle it didn't follow its formula
   (+10 moved the rate by -3.4 ppm, [rtlsdr.md](spec/rtlsdr.md) D1.8).
 - Sign: in the RTL convention (librtlsdr, SoapySDR) a positive ppm fixes a fast crystal.
@@ -1093,10 +1107,18 @@ a private test network. Code: `bench_api.c`, `bench_radio.c`, `bench_tx.c`; the 
 - DMR transmit (`WS /tx`) through the SDR's modem or an MMDVM bench radio, only on what `"bench": {"tx": {...}}`
   allows.
 - PA ramps: `tools/bench/burstramp.py` measures a transmitter's ramps burst by burst from a capture (spec §14.8.2). A
-  `bursts` stream with `"ramp": true` measures them on the board (`rfgbench.py dmr-bursts --ramp`, spec §14.2).
+  `bursts` stream with `"ramp": true` measures them on the board (`rfgbench.py dmr-bursts --ramp`, spec §14.2);
+  `--trace` adds the envelope about each burst's start and end to its ramp record, for a plot.
 - PlutoSDR raw captures: `rfgbench.py capture --raw [--rate R]` takes a PlutoSDR's ADC samples, 12 bits, over the
   bench port, at a rate of its own if asked; `rfgbench.py dmr-bursts --raw --ramp [--rate R]` decodes and measures a
-  raw capture on the board and sends only the results (spec §14.2).
+  raw capture on the board and sends only the results (spec §14.2). On a front end with two receive ports (a
+  PlutoSDR in its two-receiver mode), `--rx-port 2 --gain G` on either takes the capture from the second port at that
+  fixed gain; the receiver's own port is left as it was.
+- Receive ports: when the receiver hears on two ports, `--rx-port 2` on any receive command (`claim`, `tune`,
+  `dmr-bursts`, `capture`, `capture-trigger`, `track`, `rx`, `listen`, `run`) works on the second, beside a client on
+  the first (spec §14.11). Port 2 shares port 1's center; a port-1 tune that moves it is refused while port 2 is in use.
+  With the FPGA channelizer the receiver hears on port 1 alone until `rfgbench.py tune --ports 2` switches it to both
+  (port 1 channelized in software, up to 1.536 MS/s); `--ports 1` or the session's end switches back.
 
 **The line protocol** on TCP `CONFIG_RDOF_BENCH_LINE_PORT` (7373; spec §14, `bench_line.c`), for
 `tools/bench/rfgbench.py`:
@@ -1112,9 +1134,12 @@ a private test network. Code: `bench_api.c`, `bench_radio.c`, `bench_tx.c`; the 
 - `tx` and `rx` in a signal mode (spec §14.6): FM (`fm`); AM for airband (`am`; `rfgbench.py tx am` / `rx am`:
   1 kHz at 30% by default; the receiver gives depth, SINAD, THD, the carrier's level and offset, residual FM, and
   the audio and envelope as PCM); raw 4-level FSK symbols (`fsk4`: any 4FSK air interface, P25 phase 1, DMR, NXDN,
-  dPMR); and the client's complex baseband (`iq`, transmit only). Several carriers of one mode can go out in one job
-  on a transmitter that sends I/Q (a Pluto). Receive is in software on any front end; AM transmit needs I/Q (a Pluto)
-  or polar I/Q (the W12). `info`'s `signal_modes` lists what this bench takes (spec §14.9).
+  dPMR); the client's complex baseband (`iq`, transmit only); and band-limited noise alone (`noise`, transmit only).
+  Several carriers of one mode can go out in one job on a transmitter that sends I/Q (a Pluto). There, too, any
+  transmit job (a signal mode's or a `bench_tx` job's) can carry noise at a C/N or a level (`noise_bw`, `cn_db` or
+  `noise_dbm`, `noise_offset_hz`; spec §14.6), the carrier kept at `power_dbm`; the W12 and an MMDVM modem refuse it.
+  Receive is in software on any front end; AM transmit needs I/Q (a Pluto) or polar I/Q (the W12). `info`'s
+  `signal_modes` lists what this bench takes (spec §14.9).
 
 Memory and throughput:
 
@@ -1223,6 +1248,11 @@ transmitting, the outbound on the 30 ms grid; half duplex sent back a whole call
   that waited counts: working through a backlog the device still holds loses nothing.
 - **SoapySDR** has no guard: a writer stall lets the device run dry and the stream moves one buffer later; idle,
   rdofradio takes it out ("transmit: ... ms of delay taken out").
+- **The transmit ring** between the loop and the writer holds its 50 ms lead. A writer stall adds to it; unkeyed,
+  the excess is taken out, in half duplex too (above, "delay taken out"; full duplex also moves the modem's place
+  while keyed). A Pluto in half duplex kept every stall before (2026-12-01): up 8 hours, its ring held 2.7 s, and a
+  bench job's gain went up and down that long before its samples went out. The TX gain stays keyed until the
+  ring's last keyed sample is out (`-v`'s status line shows the ring).
 - **Slots** are numbered by aligned timing ([slot-timing.md](spec/slot-timing.md)): a handheld's TSx burst falls
   under outbound TSx and is repeated on TSx.
 - **Bandwidth.** A Pluto over USB 2 streams about 3.5 to 4 MS/s each way in full duplex. The modulator's phase table
@@ -1407,11 +1437,12 @@ is read by a thread.
   - the settings' channels, with the spectrum. It carries the bench's line protocol.
 
   Bench DMR jobs transmit on the modem in simplex; a duplex modem runs `outbound` and `bench_repeater` too, the
-  repeater in DMR, P25 or NXDN (`mode`; bench-api.md §14.3).
+  repeater in DMR, P25, NXDN, D-STAR or YSF (`mode`; bench-api.md §14.3).
   `--split-tx` and the SDR's transmitter flags are refused.
-- `--sim-sdr` in place of DEVICE: a receiver of noise, for tests with no RF (`host-tests/test_mmdvm_bench.py` runs the
-  whole bench on `fakemodem`). `--sim-iq FILE:MHZ`: it hears a cu8 recording at `-r` instead, centered on MHZ,
-  looped. With `--fpga-chz` it's a simulated FPGA channelizer too (`rdofradio_sim.c`): the block's registers as the
+- `--sim-sdr` in place of DEVICE (built with `RDOF_SIM`, on by default; not in the Pluto's image): a receiver of
+  noise, for tests with no RF (`host-tests/test_mmdvm_bench.py` runs the whole bench on `fakemodem`). `--sim-iq
+  FILE:MHZ`: it hears a cu8 recording at `-r` instead, centered on MHZ, looped. `--sim-iq2 FILE:MHZ`: a second receive port that hears another, both streaming on one LO (bench-api.md
+  §14.11). With `--fpga-chz` it's a simulated FPGA channelizer too (`rdofradio_sim.c`): the block's registers as the
   HLS block answers them, and the DMA's frames from the bit-exact model (`chzfx`), so the board's whole path (probe,
   start, the parser, the AFC's steps, a raw capture's restart) runs with no Pluto. A reader over 0.5 s late loses
   frames as the DMA does (STATUS's `DMA_OVF`). At the end, `--fpga-chz: N channel frames lost (M made up with
@@ -1446,9 +1477,9 @@ LO powered down throughout.
 
 `--bench [ADDR:]PORT` serves [bench-api.md](spec/bench-api.md) §14 for `tools/bench/rfgbench.py`: the channels'
 bursts, wideband cs8 captures from a 2.5 s history, level-triggered channel captures, `bench_tx` jobs (`voice`,
-`csbk`, `data`, `raw`, `listen`, `outbound`), `bench_repeater` jobs (DMR; P25 and NXDN on a duplex MMDVM modem),
-`mssim`, and `tx` and `rx` in the signal modes (`fm`, `am`, `fsk4`, `iq`; spec §14.6). What each front end can do:
-spec §14.9.
+`csbk`, `data`, `raw`, `listen`, `outbound`), `bench_repeater` jobs (DMR; P25, NXDN, D-STAR and YSF on an MMDVM modem),
+`mssim`, and `tx` and `rx` in the signal modes (`fm`, `am`, `fsk4`, `iq`, `noise`; spec §14.6), noise on any
+transmit job on an SDR that sends I/Q. What each front end can do: spec §14.9.
 
 - **Transmit jobs** need `--bench-tx MHZ[,MHZ...]` (up to 32 frequencies) or bands, and the half duplex transceiver.
   A job takes the SDR modem for its length, at `--tx-power`, or at the job's `power_dbm` (bench_tx's `--power-dbm`)
@@ -1459,7 +1490,8 @@ spec §14.9.
   (the modem keeps its own deviation).
 - **Tuning:** `tune` and a `trigger` or `rx` outside the window move the receiver for the job (bench-api.md §14.2).
 - **With the FPGA channelizer** there's no wideband I/Q: capture, trigger, track and rx take the receiver's channels
-  (2.5 s of each kept).
+  (2.5 s of each kept). A tune with `"ports": [1, 2]` stops the block for both ports' plain samples, with the wideband
+  history back on port 1 and a second history on port 2 until it switches back.
 - **DNS-SD:** when the bench line and the page listen past loopback, rdofradio lists them (`_rfgbench._tcp` with TXT
   `kind` and `ver`, `_http._tcp`) through the host's responder, by running `avahi-publish-service` (a PlutoSDR's
   firmware has avahi) or macOS's `dns-sd` for as long as it runs; with neither, nothing is listed
@@ -1547,8 +1579,13 @@ step by step: [plutosdr.md](plutosdr.md).
 **Build:** `tools/pluto/build.sh` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older than the
 firmware's, against ADI's v0.38 sysroot. It writes `build/pluto/rdof-pluto.tar.gz` (`rdofradio`, `rdofsdr`,
 `rdofchz`; they need only libiio, libad9361 and libc) and `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` (the
-installer, below; each GitHub release has it too). It fails when `rdofradio.xz` is over 600 KiB, the most the
-installer can put in the Pluto's settings flash with about 70 KB to spare.
+installer, below; each GitHub release has it too). It fails when `rdofradio.xz` is over 605 KiB, the most the
+installer puts in the Pluto's settings flash: `run.sh` wants 80 KB left after the program, since jffs2 refuses writes
+once less than an erase block (64 KB) is free past them (2026-11-29: an image that left 68 KB failed half-installed).
+A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make room, the Pluto build leaves out the
+no-RF test simulators (`--sim-sdr`, `--sim-ext`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them) and the bench's
+measure op (`RDOF_PLUTO_MEAS`). It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
+(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
 
 **Run** from `/tmp` (RAM):
 
@@ -1626,7 +1663,7 @@ channelizer: every channel at once, 15 on the Pluto+ where the ARM manages 10. I
 - **The idle gate's noise** comes from the channels: the 25th percentile across all channels, the least of the last
   16 chunks.
 - **The AFC** writes the block's NCO steps once a turn.
-- **No wideband I/Q.** The page's spectrum is the channels' own: a 64-point FFT of each channel's 48 kS/s, its 33
+- **No wideband I/Q** (but for a tune's two ports, bench-api.md §14.11). The page's spectrum is the channels' own: a 64-point FFT of each channel's 48 kS/s, its 33
   bins within 12 kHz (750 Hz each) a piece of the row (`rdof_hostweb_spectrum_pieces`, `pieces` in
   `/api/spectrum`), so a signal off a channel's center shows.
   - The page shows each at its frequency, dimmed past the channel filter's 7.5 kHz cutoff (attenuated there), joins
@@ -1814,6 +1851,7 @@ What the firmware and rdofradio do and don't do:
 | The Homebrew login (RPTL, RPTK, RPTC) to BrandMeister or another Homebrew master | in, one login per path ([brandmeister.md](spec/fw/brandmeister.md)) |
 | A DMR Tier III trunked site (`tier3`) | in rdofradio ([tier3.md](spec/fw/tier3.md)); not on a board (the LR2021 can't stay keyed) |
 | P25, NXDN | a bench repeater with no network on a duplex MMDVM modem (`bench_repeater`, rdofradio); raw 4FSK symbols in the bench's `fsk4` mode |
+| D-STAR, YSF (MMDVM) | a bench repeater on a duplex MMDVM modem, or a parrot on one frequency, in the modem's own mode (`bench_repeater` `mode` `dstar`, `ysf`; rdofradio) |
 | HBlink4 over SCTP | SCTP over UDP (RFC 6951, tinysctp), not kernel SCTP: lwIP has none. One stream, PPID 0, ordered, as MMDVMHost. HBlink4 takes it with its usrsctp backend (`sctp_encap: udp`) |
 | MQTT | esp-mqtt; TLS behind `CONFIG_RDOF_MQTT_TLS`. The fallback to 3.1.1 hasn't met a broker without MQTT 5 |
 | Radios a board | two units that transmit and one SDR |

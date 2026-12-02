@@ -128,7 +128,7 @@ First in the foreground, to see it start:
 - `--bench 0.0.0.0:7373` lets anyone on the network key the HAT within `bench.tx`. `--bench 127.0.0.1:7373` keeps
   it to the Pi. Check the bench from another machine with `tools/bench/rfgbench.py --bench <pi> info`.
 - On a duplex HAT, a bench job stops the repeater for its length and brings it back. The bench's repeater jobs run
-  DMR, P25 or NXDN on a duplex HAT ([bench-api.md](spec/bench-api.md) 14.3).
+  DMR, P25, NXDN, D-STAR or YSF on a duplex HAT (a D-STAR or YSF parrot on a simplex one) ([bench-api.md](spec/bench-api.md) 14.3).
 
 ## 7. Run it as a service
 

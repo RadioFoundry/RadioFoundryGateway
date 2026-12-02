@@ -96,12 +96,13 @@ static int bl_freqs(void *ctx, rdof_bl_freq_t *out, int max)
 
 static int bl_tx_bands(void *ctx, double (*out)[2], int max) { return bench_tx_bands(out, max); }
 
-static long bl_iq_read(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
+/* one receive port: the engine asks no other (the window's ports 0) */
+static long bl_iq_read(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
     return bench_wide_read(sc, out, n, oldest, next);
 }
 
-static long bl_iq_filled(void *ctx, uint64_t sc, long n) { return bench_wide_filled(sc, n); }
+static long bl_iq_filled(void *ctx, int rx_port, uint64_t sc, long n) { return bench_wide_filled(sc, n); }
 
 static void bl_iq_warm(void *ctx) { bench_wide_warm(); }
 
@@ -244,8 +245,8 @@ static const char *bl_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, 
         r.taps_hz[i] = t->taps_hz[i];
     return bench_retune_line(&r, who, why, cap);
 }
-static int bl_tune_state(void *ctx, char *why, size_t cap) { return bench_retune_line_state(why, cap); }
-static void bl_untune(void *ctx) { bench_retune_line_end(); }
+static int bl_tune_state(void *ctx, int rx_port, char *why, size_t cap) { return bench_retune_line_state(why, cap); }
+static void bl_untune(void *ctx, int rx_port) { bench_retune_line_end(); }
 
 /* mssim: the confirmed-data responder on the SDR modem (bench_tx.c, modem_sdr.c) */
 static bool bl_mssim(void *ctx, const char *action, const char *req, size_t len, uint32_t freq_hz, int cc,

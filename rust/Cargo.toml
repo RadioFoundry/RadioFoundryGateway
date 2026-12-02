@@ -23,6 +23,10 @@ default = ["legacy"]
 legacy = []
 t3 = []
 tier3 = ["legacy", "t3"]
+# the bench's measure op (rdof/sdr/meas.h): meas the runner, power, fm and cal; meas_full adds acp, spurs, harmonics,
+# sweep and ramp
+meas = ["legacy"]
+meas_full = ["meas"]
 
 [profile.dev]
 panic = "abort"

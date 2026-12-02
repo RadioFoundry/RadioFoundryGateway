@@ -211,6 +211,7 @@ pub struct RdofBenchtx {
     pub reader: RdofMmdvmReader,
     pub nodes: [JNode; NODES],
     pub strbuf: [c_char; 8192],
+    pub lead_s: f64,
 }
 
 #[no_mangle]
@@ -587,6 +588,12 @@ pub unsafe extern "C" fn rdof_benchtx_next_event(t: &mut RdofBenchtx, out: *mut 
     t.evh = (t.evh + 1) % EVENTS as c_int;
     t.evn -= 1;
     len
+}
+
+/// The next key-up's first burst goes on air seconds after it's handed over (rdof/keylead.h).
+#[no_mangle]
+pub extern "C" fn rdof_benchtx_lead(t: &mut RdofBenchtx, seconds: f64) {
+    t.lead_s = if seconds > 0.0 { seconds } else { 0.0 };
 }
 
 #[no_mangle]
@@ -1016,7 +1023,8 @@ pub extern "C" fn rdof_benchtx_tick(t: &mut RdofBenchtx, now: f64) {
             t.space_min = 255;
             t.track_first = if t.track.is_null() { 0 } else { unsafe { (*t.track).n } };
             t.key_start = now;
-            t.air_free = now;
+            t.air_free = now + t.lead_s;
+            t.lead_s = 0.0;
             t.key_bursts = 0;
             t.keyings += 1;
             let (at, freq) = (utc(t, now), t.freq);

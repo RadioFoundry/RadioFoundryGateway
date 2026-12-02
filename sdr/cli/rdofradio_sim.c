@@ -6,7 +6,8 @@
  * path run on a machine with no SDR (the host tests, with fakemodem).
  *
  * What it hears: quiet noise, or --sim-iq FILE:MHZ, a cu8 recording at the device's rate centered on MHZ, looped,
- * mixed to wherever the RX LO is (a channel in the recording shows where it would on the air).
+ * mixed to wherever the RX LO is (a channel in the recording shows where it would on the air). --sim-iq2 FILE:MHZ
+ * gives it a second receive port, an AD936x's RX2 in its two-receiver mode: both stream at once (read2), on the one LO.
  *
  * With --fpga-chz it is a PlutoSDR's FPGA channelizer too (rdof/sdr/chzhw.h): rdofradio_sim_chz gives the block's
  * registers, as the HLS block answers them (ID and CAPS once AP_CTRL runs, ENABLE resets it, APPLY's toggle takes the
@@ -172,8 +173,8 @@ void rdofradio_sim_duc(rdof_chzhw_io_t *io)
 
 /* ── the source ─────────── */
 
-static char src_path[512], tx_path[512];
-static double src_hz;
+static char src_path[2][512], tx_path[512];
+static double src_hz[2];
 
 int rdofradio_sim_tx(const char *path, char *err, size_t cap)
 {
@@ -185,33 +186,58 @@ int rdofradio_sim_tx(const char *path, char *err, size_t cap)
     return 0;
 }
 
-int rdofradio_sim_source(const char *spec, char *err, size_t cap)
+/* --sim-tx-stall AT_S:MS: the device's write blocks MS once, AT_S into the stream (a Pluto's DMA stall) */
+static double stall_at = -1, stall_s;
+
+int rdofradio_sim_tx_stall(const char *spec, char *err, size_t cap)
+{
+    double at, ms;
+    if (sscanf(spec, "%lf:%lf", &at, &ms) != 2 || at < 0 || ms <= 0 || ms > 10000) {
+        snprintf(err, cap, "--sim-tx-stall AT_S:MS (the transmit stream's write blocks MS once, AT_S in)");
+        return -1;
+    }
+    stall_at = at, stall_s = ms / 1000;
+    return 0;
+}
+
+static int sim_source(int port, const char *spec, char *err, size_t cap)
 {
     const char *colon = strrchr(spec, ':');
     char *e = NULL;
     const double mhz = colon ? strtod(colon + 1, &e) : 0;
-    if (!colon || colon == spec || e == colon + 1 || *e || mhz <= 0 || (size_t)(colon - spec) >= sizeof src_path) {
-        snprintf(err, cap, "--sim-iq FILE:MHZ (a cu8 recording at -r, centered on MHZ)");
+    if (!colon || colon == spec || e == colon + 1 || *e || mhz <= 0 || (size_t)(colon - spec) >= sizeof src_path[0]) {
+        snprintf(err, cap, "--sim-iq%s FILE:MHZ (a cu8 recording at -r, centered on MHZ)", port ? "2" : "");
         return -1;
     }
-    memcpy(src_path, spec, (size_t)(colon - spec));
-    src_path[colon - spec] = 0;
-    src_hz = mhz * 1e6;
+    memcpy(src_path[port], spec, (size_t)(colon - spec));
+    src_path[port][colon - spec] = 0;
+    src_hz[port] = mhz * 1e6;
     return 0;
 }
+int rdofradio_sim_source(const char *spec, char *err, size_t cap) { return sim_source(0, spec, err, cap); }
+int rdofradio_sim_source2(const char *spec, char *err, size_t cap) { return sim_source(1, spec, err, cap); }
+
+/* A receive port's antenna: noise, or a recording looped and mixed to the LO */
+typedef struct {
+    uint32_t noise; /* xorshift */
+    rdof_cf_t *iq;  /* --sim-iq, --sim-iq2 */
+    size_t niq, pos;
+    double ph;      /* the mix to the LO, radians */
+    double hz;      /* the recording's center */
+} src_t;
 
 typedef struct {
     rdofradio_dev_t d;
     uint64_t written;
     struct timespec t0;
-    uint32_t noise; /* xorshift */
-    double gain;
+    double gain, gain2; /* the ports' */
     double lo, lo_was; /* the RX LO; raw_tune's before */
-    rdof_cf_t *iq;     /* --sim-iq, looped */
-    size_t niq, pos;
-    double ph;         /* the mix to the LO, radians */
+    bool tuned;        /* raw_tune has lo_was */
+    int raw_from;      /* raw_port: 2 the second port's, else the receiver's */
+    src_t src[2];      /* port 1's, port 2's */
     /* read_words */
     bool words, paused;
+    bool dual;         /* rx_dual: both ports' plain samples (read2) in place of the block's frames */
     rdof_cf_t *x;
     rdof_iq16_t *in, *out;
     uint64_t *w;
@@ -226,29 +252,31 @@ typedef struct {
     double tx_gain;
 } sim_t;
 
-/* n samples of what the antenna has */
-static void source(sim_t *s, rdof_cf_t *x, int n)
+/* n samples of what port p's antenna has */
+static void source_on(sim_t *s, src_t *p, rdof_cf_t *x, int n)
 {
-    if (!s->iq) {
-        uint32_t r = s->noise;
+    /* a recording off the tuning (a raw capture tuned elsewhere): noise, not its alias */
+    if (!p->iq || fabs(p->hz - s->lo) > 0.5 * s->d.rate) {
+        uint32_t r = p->noise;
         for (int i = 0; i < n; i++) { /* quiet noise, a few cs8 counts */
             r ^= r << 13, r ^= r >> 17, r ^= r << 5;
             x[i].re = (float)((int)(r & 15) - 8) / 256.0f;
             r ^= r << 13, r ^= r >> 17, r ^= r << 5;
             x[i].im = (float)((int)(r & 15) - 8) / 256.0f;
         }
-        s->noise = r ? r : 1u;
+        p->noise = r ? r : 1u;
         return;
     }
-    const double dph = SIM_2PI * (src_hz - s->lo) / s->d.rate;
+    const double dph = SIM_2PI * (p->hz - s->lo) / s->d.rate;
     for (int i = 0; i < n; i++) {
-        const rdof_cf_t v = s->iq[s->pos];
-        s->pos = s->pos + 1 < s->niq ? s->pos + 1 : 0;
-        const float c = (float)cos(s->ph), sn = (float)sin(s->ph);
+        const rdof_cf_t v = p->iq[p->pos];
+        p->pos = p->pos + 1 < p->niq ? p->pos + 1 : 0;
+        const float c = (float)cos(p->ph), sn = (float)sin(p->ph);
         x[i].re = v.re * c - v.im * sn, x[i].im = v.re * sn + v.im * c;
-        s->ph = fmod(s->ph + dph, SIM_2PI);
+        p->ph = fmod(p->ph + dph, SIM_2PI);
     }
 }
+static void source(sim_t *s, rdof_cf_t *x, int n) { source_on(s, &s->src[0], x, n); }
 
 static int16_t to12(float v)
 {
@@ -266,6 +294,12 @@ static double s_bw(rdofradio_dev_t *d) { return d->rate; }
 static int s_gain_set(rdofradio_dev_t *d, double db)
 {
     ((sim_t *)d)->gain = db == db ? db : SIM_GAIN; /* NAN: the "AGC" */
+    return 0;
+}
+static double s_gain2(rdofradio_dev_t *d) { return ((sim_t *)d)->gain2; }
+static int s_gain2_set(rdofradio_dev_t *d, double db)
+{
+    ((sim_t *)d)->gain2 = db == db ? db : SIM_GAIN;
     return 0;
 }
 static int s_start(rdofradio_dev_t *d)
@@ -318,6 +352,11 @@ static int s_write(rdofradio_dev_t *d, const rdof_cf_t *x, int n, long timeout_u
     if (first)
         s->tx_on = true, s->tx_t0 = elapsed(s);
     const uint64_t ahead = (uint64_t)(SIM_TX_AHEAD_S * d->tx_rate);
+    if (stall_at >= 0 && (double)s->tx_pos >= stall_at * d->tx_rate) {
+        fprintf(stderr, "sim: the transmit write blocks %.0f ms\n", 1e3 * stall_s);
+        nap(stall_s);
+        stall_at = -1;
+    }
     uint64_t due;
     while (s->tx_pos > (due = tx_due(s)) + ahead)
         nap((double)(s->tx_pos - due - ahead) / d->tx_rate);
@@ -382,11 +421,24 @@ static int s_read(rdofradio_dev_t *d, rdof_cf_t *x, int n, long timeout_us)
     return n;
 }
 
+static int s_read2(rdofradio_dev_t *d, rdof_cf_t *x1, rdof_cf_t *x2, int n, long timeout_us)
+{
+    (void)timeout_us;
+    sim_t *s = (sim_t *)d;
+    if (s->words && (s->paused || !s->dual))
+        return RDOF_DEV_ERROR;
+    pace(s, s->written + (uint64_t)n);
+    source_on(s, &s->src[0], x1, n);
+    source_on(s, &s->src[1], x2, n);
+    s->written += (uint64_t)n;
+    return n;
+}
+
 static int s_read_words(rdofradio_dev_t *d, const uint64_t **w, long timeout_us)
 {
     (void)timeout_us;
     sim_t *s = (sim_t *)d;
-    if (s->paused)
+    if (s->paused || s->dual)
         return RDOF_DEV_ERROR;
     /* late past SIM_LATE_S: the DMA had no buffer for those (the block ran on: its frames' numbers jump) */
     const uint64_t now_at = (uint64_t)(elapsed(s) * d->rate);
@@ -400,8 +452,8 @@ static int s_read_words(rdofradio_dev_t *d, const uint64_t **w, long timeout_us)
         }
         pthread_mutex_unlock(&B.mu);
         s->written += skip;
-        if (s->iq)
-            s->pos = (size_t)((s->pos + skip) % s->niq);
+        if (s->src[0].iq)
+            s->src[0].pos = (size_t)((s->src[0].pos + skip) % s->src[0].niq);
     }
     pace(s, s->written + (uint64_t)s->nbuf);
     source(s, s->x, s->nbuf);
@@ -425,6 +477,13 @@ static int s_read_words(rdofradio_dev_t *d, const uint64_t **w, long timeout_us)
     return (int)nw;
 }
 
+/* the next resume's stream: both ports' plain samples, or the block's frames */
+static int s_rx_dual(rdofradio_dev_t *d, bool on)
+{
+    ((sim_t *)d)->dual = on;
+    return 0;
+}
+
 /* a raw capture: the stream stops, the ADC's own samples, the stream again */
 static void s_pause(rdofradio_dev_t *d) { ((sim_t *)d)->paused = true; }
 static int s_resume(rdofradio_dev_t *d)
@@ -442,10 +501,12 @@ static int s_raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, lon
         return -1;
     }
     rdof_cf_t x[1024];
+    if (d->raw_flowing)
+        d->raw_flowing(0);
     for (long k = 0; k < n;) {
         const int m = n - k < 1024 ? (int)(n - k) : 1024;
         pace(s, s->written + (uint64_t)m);
-        source(s, x, m);
+        source_on(s, &s->src[s->raw_from == 2 ? 1 : 0], x, m);
         s->written += (uint64_t)m;
         for (int i = 0; i < m; i++)
             out[2 * (k + i)] = to12(x[i].re), out[2 * (k + i) + 1] = to12(x[i].im);
@@ -461,7 +522,8 @@ static int s_raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got
         snprintf(err, cap, "the simulated SDR runs at %.0f S/s only", d->rate);
         return -1;
     }
-    s->lo_was = s->lo;
+    if (!s->tuned) /* a plan's captures tune again and again: back to the first's */
+        s->lo_was = s->lo, s->tuned = true;
     if (lo_hz)
         s->lo = lo_hz;
     *got = d->rate;
@@ -470,7 +532,20 @@ static int s_raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got
 static int s_raw_untune(rdofradio_dev_t *d)
 {
     sim_t *s = (sim_t *)d;
-    s->lo = s->lo_was;
+    if (s->tuned)
+        s->lo = s->lo_was, s->tuned = false;
+    return 0;
+}
+/* the second port (--sim-iq2) for the raw captures that follow, its gain as asked; 1 the receiver's again */
+static int s_raw_port(rdofradio_dev_t *d, int port, double gain_db, double *got_db, char *err, size_t cap)
+{
+    sim_t *s = (sim_t *)d;
+    (void)err, (void)cap;
+    s->raw_from = port;
+    if (port == 2)
+        s->gain2 = gain_db;
+    if (got_db)
+        *got_db = port == 2 ? gain_db : s->gain;
     return 0;
 }
 
@@ -482,7 +557,7 @@ static void s_close(rdofradio_dev_t *d)
                 1e3 * (double)s->dry_samples / d->tx_rate);
     if (s->txf)
         fclose(s->txf);
-    free(s->iq), free(s->x), free(s->in), free(s->out), free(s->w);
+    free(s->src[0].iq), free(s->src[1].iq), free(s->x), free(s->in), free(s->out), free(s->w);
     free(s);
 }
 
@@ -534,8 +609,8 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *su, char *err, 
     s->d.rate = su->rate;
     s->d.tx_rate = su->rate;
     s->d.iq_scale = su->words_rate > 0 ? 16.0f : 1.0f; /* the block's input is an AD9361's 12 bits */
-    s->noise = 0x12345678u;
-    s->gain = SIM_GAIN;
+    s->src[0].noise = 0x12345678u, s->src[1].noise = 0x9e3779b9u;
+    s->gain = s->gain2 = SIM_GAIN;
     s->lo = s->lo_was = su->rx_hz;
     s->d.set_rx_freq = s_rx;
     s->d.rx_gain = s_gain;
@@ -559,9 +634,18 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *su, char *err, 
             return NULL;
         }
     }
-    if (src_path[0] && !(s->iq = load_cu8(src_path, &s->niq, err, cap))) {
-        s_close(&s->d);
-        return NULL;
+    for (int p = 0; p < 2; p++) {
+        s->src[p].hz = src_hz[p];
+        if (src_path[p][0] && !(s->src[p].iq = load_cu8(src_path[p], &s->src[p].niq, err, cap))) {
+            s_close(&s->d);
+            return NULL;
+        }
+    }
+    if (src_path[1][0] && su->words_rate <= 0) { /* --sim-iq2: both ports stream (not through the FPGA's block) */
+        s->d.rx_streams = 2;
+        s->d.read2 = s_read2;
+        s->d.rx_gain2 = s_gain2;
+        s->d.set_rx_gain2 = s_gain2_set;
     }
     if (su->words_rate > 0) {
         s->words = true;
@@ -583,6 +667,15 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *su, char *err, 
         s->d.raw_fill = s_raw_fill;
         s->d.raw_tune = s_raw_tune;
         s->d.raw_untune = s_raw_untune;
+        s->d.lo_min_hz = 70e6, s->d.lo_max_hz = 6e9; /* an AD9363 set up as an AD9364, as the Pluto's */
+        if (src_path[1][0]) { /* --sim-iq2: both ports when the block stops for them (rx_dual), a raw capture's too */
+            s->d.rx_ports = 2;
+            s->d.raw_port = s_raw_port;
+            s->d.read2 = s_read2;
+            s->d.rx_dual = s_rx_dual;
+            s->d.rx_gain2 = s_gain2;
+            s->d.set_rx_gain2 = s_gain2_set;
+        }
     }
     return &s->d;
 }

@@ -40,6 +40,18 @@
 #endif
 #include "rdofradio_serial.h"
 #include "rdofradio_simext.h"
+#ifndef RDOF_SIM
+/* Built without the simulators (RDOF_SIM off): --sim-ext is refused. */
+static bool no_simext(char *err, size_t cap)
+{
+    snprintf(err, cap, "--sim-ext: this rdofradio is built without the simulators (RDOF_SIM)");
+    return false;
+}
+#define rdofradio_simext_open(sim, path, loss, err_rate, seed, verbose, err, cap) no_simext(err, cap)
+#define rdofradio_simext_wait(k) ((void)(k))
+#define rdofradio_simext_clients() 0
+#define rdofradio_simext_close() ((void)0)
+#endif
 #include "rdofradio_utc.h"
 #ifdef RDOF_SIM_SPLIT
 #include "fake_radio.h"

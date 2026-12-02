@@ -58,6 +58,7 @@ typedef struct {
     int cc, power, burst_cc;    /* power: the older 0..255 on the transmitter's range */
     double power_dbm;           /* at the antenna, NAN: power's */
     double dev_scale;           /* the DMR 4FSK deviation, a fraction of nominal (--dev-scale 0.5-1.5; 1.0) */
+    rdof_bench_noise_t noise;   /* noise under the carrier (the bench line parses it: rdof/signoise.h); bw_hz 0 none */
     double listen_after;
     char ambe_out[64];          /* "" none */
     uint32_t src, dst, src2;
@@ -92,7 +93,7 @@ typedef struct {
     bool json;
     /* bench_repeater (cmd RDOF_BJ_REPEATER; freq_mhz is tx_mhz) */
     double rx_mhz, tx_mhz, hang, call_hang, beacon, beacon_len, beacon_phase;
-    int rpt_mode;               /* --mode: RDOF_MODE_DMR, RDOF_MODE_P25, RDOF_MODE_NXDN (rdof/mmdvm.h) */
+    int rpt_mode;               /* --mode: RDOF_MODE_DMR, RDOF_MODE_P25, RDOF_MODE_NXDN, RDOF_MODE_DSTAR, RDOF_MODE_YSF (rdof/mmdvm.h) */
     unsigned slots;             /* bit 1: slot 1, bit 2: slot 2 (outbound: the slots it reports) */
     /* bench_tx outbound's voice calls */
     rdof_bj_ob_call_t ob_calls[RDOF_BJ_OB_CALLS];
@@ -192,8 +193,8 @@ typedef struct {
 
 typedef struct {
     rdof_bj_rpt_slot_t s[3];    /* 1 and 2 */
-    int mode;                   /* RDOF_MODE_P25 or RDOF_MODE_NXDN: frames counted below, not slots; else DMR */
-    long frames[16];            /* P25: by DUID; NXDN: [0] */
+    int mode;                   /* RDOF_MODE_P25, _NXDN, _DSTAR or _YSF: frames counted below, not slots; else DMR */
+    long frames[16];            /* P25: by DUID; NXDN, YSF: [0]; D-STAR: headers, voice frames, EOTs, headers failing CRC */
     long lost;
 } rdof_bj_rpt_t;
 
@@ -202,6 +203,13 @@ void rdof_bj_rpt_heard(rdof_bj_rpt_t *r, double t, int slot, uint8_t control, co
                        rdof_bj_emit_fn emit, void *ctx);
 /* A P25 or NXDN frame heard on the input (r->mode's): an "rx" record. duid, nac and rssi -1: none. */
 void rdof_bj_rpt_frame(rdof_bj_rpt_t *r, double t, int duid, int nac, int rssi, rdof_bj_emit_fn emit, void *ctx);
+/* A D-STAR frame heard on the input: an "rx" record. cmd RDOF_MMDVM_DSTAR_HEADER, _DATA or _EOT, and its bytes;
+ * rssi -1: none. */
+void rdof_bj_rpt_dstar(rdof_bj_rpt_t *r, double t, uint8_t cmd, const uint8_t *frame, size_t len, int rssi,
+                       rdof_bj_emit_fn emit, void *ctx);
+/* A YSF frame heard on the input (tag, 120 bytes): an "rx" record with the frame as hex. rssi -1: none. */
+void rdof_bj_rpt_ysf(rdof_bj_rpt_t *r, double t, const uint8_t *frame, size_t len, int rssi, rdof_bj_emit_fn emit,
+                     void *ctx);
 /* Any other record: body is its fields after "t" (",\"key\":true"). */
 void rdof_bj_rpt_record(double t, const char *body, rdof_bj_emit_fn emit, void *ctx);
 void rdof_bj_rpt_summary(const rdof_bj_rpt_t *r, double t, rdof_bj_emit_fn emit, void *ctx);

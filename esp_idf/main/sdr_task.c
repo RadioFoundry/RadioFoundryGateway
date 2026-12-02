@@ -763,9 +763,15 @@ static void settle_tick(double t)
  * straight, a flicker moved a W12's crystal 0.255 ppm (113 Hz at 446 MHz) for as long as it lasted. */
 #define BOARD_AVG_S 300.0
 static double board_avg = NAN, board_avg_t;
+static bool board_avg_learned; /* the average started again from netclock's first fit this boot */
 
-static double board_rate_avg(double t, double ppm)
+/* learned: netclock fitted the rate this boot. Its first fit starts the average again: blended in from the stored
+ * rate, a W12's was 0.46 ppm off and the trusted clock walked 0.4 ppm over 15 minutes (200 Hz at 461 MHz) while
+ * its error said 0.003 (2026-11-30) */
+static double board_rate_avg(double t, double ppm, bool learned)
 {
+    if (learned && !board_avg_learned)
+        board_avg = NAN, board_avg_learned = true;
     if (isnan(board_avg))
         board_avg = ppm;
     else if (t > board_avg_t)
@@ -798,8 +804,10 @@ static void rate_tick(double t)
     }
     /* the samples' rate in true time (a local second is 1 + board ppm true ones), then the crystal's: what the
      * correction takes out of the sample rate, added back */
-    xtal = rate_fit.ppm - board_rate_avg(t, board_ppm) + rate_corr;
-    const double board_err = board_learned ? skew : RATE_STORED_ERR_PPM;
+    const double avg = board_rate_avg(t, board_ppm, board_learned);
+    xtal = rate_fit.ppm - avg + rate_corr;
+    /* the fit's error, and what the average hasn't caught up on yet */
+    const double board_err = board_learned ? hypot(skew, board_ppm - avg) : RATE_STORED_ERR_PPM;
     xtal_err = sqrt(rate_fit.se_ppm * rate_fit.se_ppm + board_err * board_err);
     xtal_trusted = settled && xtal_err <= RATE_TRUST_PPM && rate_fit.span_s >= RATE_TRUST_SPAN_S;
     xtal_ever |= xtal_trusted;
@@ -1045,14 +1053,15 @@ static void ppm_start(const char *serial)
 }
 
 /* With nothing learned of its own yet (no AFC estimate held, the sample clock not trusted), the chip and channels
- * follow what the table expects as the room warms or cools. Only once settled: the table is the board's die
+ * follow what the table expects as the room warms or cools. An RTL only once settled: the table is the board's die
  * against the dongle's settled error, and the dongle has no thermometer of its own, so while either warms (a
- * dongle just plugged in starts cold, whatever the die reads) the table can't say where its crystal is. Under
- * rx_lock. */
+ * dongle just plugged in starts cold, whatever the die reads) the table can't say where its crystal is. The
+ * LR2021's crystal is on the board, warming with the die: it follows from boot (a W12 that held the value it booted
+ * cold with was 3 ppm off 12 C later, 2026-11-30). Under rx_lock. */
 static void cal_follow(void)
 {
     double want;
-    if (!settled || xtal_trusted || ppm.steady_s >= RDOF_PPM_APPLY_S || !nc_tcal_get(&cal, die_c, &want))
+    if ((!settled && g_scfg.frontend != RDOF_FE_LR2021) || xtal_trusted || ppm.steady_s >= RDOF_PPM_APPLY_S || !nc_tcal_get(&cal, die_c, &want))
         return;
     const double now = isnan(rdof_ppm_learned(&ppm)) ? ppm_assumed : rdof_ppm_learned(&ppm);
     if (isnan(now) || fabs(want - now) < CAL_FOLLOW_PPM)
@@ -1125,7 +1134,8 @@ static void tol_tick(double t)
     } else if (!isnan(learned)) {
         tol = RDOF_PPM_AGREE, ref = "radios";
     } else if (!strcmp(assumed_src, "table")) {
-        tol = RATE_STORED_ERR_PPM; /* learned from the clock at this temperature, before */
+        /* learned from the clock at this temperature, before; while warming the crystal lags the die */
+        tol = settled ? RATE_STORED_ERR_PPM : 2 * RATE_STORED_ERR_PPM;
     } else if (!strcmp(assumed_src, "kept")) {
         tol = 2 * RATE_STORED_ERR_PPM;
     }

@@ -473,23 +473,24 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 
 | op | request | replies |
 |---|---|---|
-| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
+| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
 | `status` | | `sdr`, `receiver` (`seconds`, `overflows`, `clip_pct`, `dsp_skipped`, `decode_dropped`, `captures`), `held`, `waiting`, `sessions`, `tx` (section 7's) |
 | `session` | `label`, `expect_s`, `max_s` | `{"session": ID, "label"}`, then nothing until the connection closes (the session ends with it) or the session's `max_s` runs out (`{"ended": "max_s"}`) |
 | `claim` | `session`, `freqs`, `caps`, `wait_max` | queued / granted, `{"claimed": [MHz], "window"}` |
 | `release` | `session`, `freqs` (none: all), `hold`, `tune` | `{"released": [MHz], "hold", "tune"}` |
-| `tune` | `session`, `center` (MHz or `"auto"`), `gain` (dB or `"auto"`), `taps` ([MHz]) | `{"tuned": {"session", "window", "channels": [{"freq", "ch", "id"}]}}` once the receiver runs at it |
+| `tune` | `session`, `center` (MHz or `"auto"`), `gain` (dB or `"auto"`), `taps` ([MHz]), `ports` (`[1]` or `[1, 2]`, section 14.11) | `{"tuned": {"session", "window", "channels": [{"freq", "ch", "id"}]}}` once the receiver runs at it |
 | `hold` | `session`, `expect_s`, `max_s`, `wait_max` | queued / granted, `{"held": ID}`: the modem is the session's until `release --hold ID` or the session ends |
 | `run` | `session`, `job` (section 14.3), `argv`, `kind`, `expect_s`, `max_s`, `wait_max` | queued / granted, `{"started": ID}`, `{"out": line}` and `{"err": line}`, `{"exit": code}` |
 | `bursts` | `session`, `freq`, `seconds`, `max_bursts`, `until_end`, `cc`, `soft` | `{"ready": t0}`, `{"burst": record}`, `{"done": summary}`, or `no_signal` |
 | `listen` | `freq`, `seconds` | `{"burst": record}` |
 | `stop` | `job` (a `run`'s `started` ID), `session` (the job's, when it has one) | `{"stopped": ID}`; `bad_request` when no such job runs, `refused` for another session's job or an `outbound` |
-| `capture` | `session`, `freq`, `seconds`, `pre_s`, `gain`, `mode`, `offset_khz` | `{"ready": t0, "shared": true, "center": MHz, "pre_s", "fs", "sc0"}` (sc0: the first sample's, so a client places every frame, gaps as zeros), `{"iq": {"seq", "n", "sc", "flags"}, "bytes": N}` + cs8 samples, `{"done": meta}` |
+| `capture` | `session`, `freq`, `seconds`, `pre_s`, `gain`, `mode`, `offset_khz`; with `raw`: `rate`, `rx_port` | `{"ready": t0, "shared": true, "center": MHz, "pre_s", "fs", "sc0"}` (sc0: the first sample's, so a client places every frame, gaps as zeros), `{"iq": {"seq", "n", "sc", "flags"}, "bytes": N}` + cs8 samples, `{"done": meta}` |
 | `trigger` | `session`, `freq`, `bw`, `pre_s`, `post_s`, `threshold_db`, `min_ms`, `timeout_s`, `fmt`, `until_end`, `max_s`, `floor_db`, `floor_s` | `{"armed": {"floor_db", "rate"}}`, `{"iq": ...}` + samples (`sc` the channel sample's index), `{"done": meta}`, or `no_signal` |
 | `track` | `session`, `freq`, `mode` (`fm`, `4fsk`), `bw`, `interval_ms`, `line_ms`, `threshold_db`, `min_ms`, `timeout_s`, `max_s`, `post_s`, `drift_s`, `floor_db`, `floor_s` | `{"armed": {"floor_db", "rate"}}`, `{"track": line}` an interval, `{"done": summary}`, or `no_signal` (section 14.8) |
 | `activity`, `burstlog`, `bridge` | | `unsupported` |
 | `mssim` | `session`, `action` (`arm`, `disarm`, `status`), arm: `freq`, `cc`, `power`, `seconds` (300, at most 1800) and the profile's fields; `since` | `{"mssim": {"armed", "arming", "answered", "ended", "log": [entry], "next"}}` (arm: `{"mssim": {"armed": true, "freq", "cc", "note"}}`) |
 | `ipgw` | `session`, `action` (`arm`, `disarm`, `status`: the default), arm: `freq`, `cc` (1), `power_dbm` or `power`, `seconds` (300, at most 1800), `id` (0), `mode` (`listen`, `routed`); listen: `listen` (0: any free port), `to` (`"a.b.c.d"` or `"a.b.c.d:port"`; the client's address); routed: `hosts` (`["a.b.c.d/n"]`; the bench's subnet) | arm: `{"ipgw": {"armed": true, "listen", "id", "freq", "cc", "to", "seconds"}}` (routed: `"mode": "routed"`, `radio_net`, `hosts` in place of `listen`, `to`); status and disarm: `{"ipgw": {"armed", "session", "mode", "freq", "cc", "id", "listen", "to" (routed: "lan", "listen" 0, "hosts"), "left_s", "up_packets", "down_packets", "down_inbound", "routed_down", "flows", "heard", "tx", "counters"}}` (none armed: `{"ipgw": {"armed": false}}`); section 14.10 |
+| `measure` | `plan` (section 14.12) | `{"ready": t, "measure": true}`, `{"capture": ...}` as each capture starts, `{"hop": ...}` a sweep's hops, `{"record": ...}` a step, with `keep_iq` `{"iq": ...}` + int16 samples, `{"done": summary}` |
 
 - `mssim` is a timed confirmed-data responder (rdofradio and a board with an SDR modem; `rdof/mssim.h`): it plays a radio that answers
   confirmed data packets N slots after they end, for testing the far end's retries and turnaround. `arm` takes the
@@ -624,7 +625,9 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   (dBFS to dBm, rough: the floor taken as thermal noise in `bw` with a 3 dB noise figure; `dbm_source` "noise"),
   `clip_pct`, `segments`, `segments_dropped`, `power_steps`, `overlaps` (bursts starting under 27.5 ms after the one
   before) and `overlap_ms` (at most 16), `unexplained_carrier` (`[up_ms, unexplained_ms]` of each segment with over
-  5 ms, at most 16) and `unexplained_ms`, `gap_samples`. `info`'s `features` says `bursts_envelope`. The cut costs
+  5 ms, at most 16) and `unexplained_ms`, `gap_samples`, and `reader`: how its reader kept up with the history
+  (`out_waits`, ticks it stopped for the client's output room; `tick_max_ms`, the longest between two ticks;
+  `slack_min_ms`, the least it was ahead of the history's oldest sample, -1 from a channel tap). `info`'s `features` says `bursts_envelope`. The cut costs
   what a `trigger`'s does (about 20 multiplies a wideband sample); `listen` takes no envelope.
 - `capture` with `"raw": true` sends the ADC's own samples, cs16 (int16 I, Q; 12 bits, LSB aligned, full scale 2048), at the front
   end's rate, nothing filtered: `rfgbench.py capture --raw`. `seconds` long, from when it starts: no pre-roll, and no history
@@ -635,7 +638,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   any move the calibration still finds, it takes up. `gain` (dB) is the RX gain for the capture, the receiver's own
   again after (`--gain`; without it, the receiver's). The front end
   is tuned 10 % of the rate above `freq` when `freq` isn't within 35 % of the rate of where it is, so any frequency the chip
-  tunes works; `ready`'s and `meta`'s `center` say where. `info`'s `features` says `capture_raw`; a receiver without it answers `unsupported` (today a PlutoSDR running
+  tunes works; `ready`'s and `meta`'s `center` say where. `info`'s `features` says `capture_raw` (and `measure`, section 14.12, the analyses a plan can ask for); a receiver without it answers `unsupported` (today a PlutoSDR running
   `--fpga-chz` has it). Its DMA blocks (up to 32 MB each) are all queued before the first sample, so the DMA fills them back to
   back and its samples are in a row; if the ADC core's DMA overflow flag says otherwise, it fails (`unavailable`) rather than
   hand over a gap. They're copied to memory before the first goes out, so its length is what the DMA memory holds: about 2.5
@@ -646,6 +649,28 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   count keep real time: a transmission keeps going, and a capture can catch its own board's. No reboot, and the bitstream stays.
   `meta` is as `capture`'s, with `fmt` `"cs16"`, `raw` `true`, `bits` 12, `full_scale` 2048, `clip_pct` (the rails, I and Q),
   `scale_db` -24.08 (a level from cs16 scaled by 32768, less this, is the ADC's dBFS). `t0` comes from when the DMA block ended.
+  `gain` in a raw capture's `meta` is the gain the chip reports for it (`null` when the front end can't say), `peak_dbfs` its
+  largest I or Q against full scale (`null` when nothing measured it), `rx_port` the port it came from. `ready` comes once
+  the samples are being taken, at the capture's rate, tuning, port and gain (after any rate change, which restarts the
+  receiver and takes about 1.5 s on a PlutoSDR): its time is the first sample's UTC, so a client that keys on `ready` is
+  heard from the capture's start. It comes after any capture ahead of this one, too. A receiver that can't say when its
+  samples start sends it when the capture is in. `ready` has `rx_port` and `gain` (as the chip took it, else as asked;
+  `null`: the receiver's own). `bursts` with `raw` does the same.
+- `rx_port` (1 or 2, default 1) picks the receive port a raw capture takes, on a front end with two (`info`'s `rx_ports` is
+  2 and `features` says `rx_port`): `rfgbench.py capture --raw --rx-port 2 --gain G`, and the same on `dmr-bursts --raw`.
+  Port 1 is the receiver's own. Port 2 is the chip's second receive input, for a signal wired to it through fixed
+  attenuation: the capture runs at `gain` (dB) with that port's gain control in manual, so `gain` is required with it. The
+  receiver's own port keeps its gain and its gain control, and the second port's gain and gain control go back to what they
+  were after the capture. Only the port's own two DMA channels are on for the capture, so its samples are the same 4 bytes
+  as port 1's and `rate` has the same limits; a design that keeps other channels on gives wider samples, and the port's I
+  and Q are picked out of each. `clip_pct`, `peak_dbfs` and every level are the captured port's. The refusals:
+
+  | Request | Error |
+  |---|---|
+  | `rx_port` not 1 or 2 | `bad_request` |
+  | `rx_port` 2 without a numeric `gain` | `bad_request` |
+  | `rx_port` 2 on a front end with one port (`rx_ports` 1) | `unsupported` |
+  | `rx_port` 2 without `raw` while the receiver hears on its own port alone (`ports` has one entry) | `unsupported`, naming `port_mode` |
 - `bursts` with `"ramp": true` (it implies `envelope`) also measures each burst's PA ramp on the gateway, with no I/Q streamed.
   The figures are those of 14.8.2, against the burst's own settled level and payload; the burst's decoded symbols place it, so
   voice B-F are placed as well as a burst with a sync. Each is a record once what follows the burst is in (about 24 ms after its
@@ -658,18 +683,45 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   "lost", "dropped", "edge_res_us"}`; `lost` bursts' samples had gone, `dropped` ones went unmeasured because too many were
   waiting. `edge_res_us` is what the channel's bandwidth allows: set `env_bw` wider to see a faster edge. `info`'s `features` says
   `bursts_ramp`. It keeps the channel's last 0.68 s of outputs (256 KB, PSRAM on a board).
+- `bursts` with `"ramp": true, "trace": true` adds the envelope about each burst's two edges to its `ramp` record, for a plot
+  of the PA's ramp: `"trace": {"t0_ms", "dt_ms", "db": [...]}` about its start and `"tail": {...}`, the same, about its end.
+  Without `ramp`, `trace` is ignored. `info`'s `features` says `bursts_trace`. It works the same on a live stream and with `raw`.
+
+  | | `trace` | `tail` |
+  |---|---|---|
+  | time 0 | the leading edge of the burst's first symbol: `rise_ms`'s zero | the trailing edge of its last symbol: `fall_ms`'s zero |
+  | span | -4.0 to +2.0 ms | -2.0 to +4.0 ms |
+
+  Negative is before, as in `rise_ms` and `fall_ms`: a carrier that reaches -3 dB 0.3 ms before the first symbol has
+  `rise_ms["-3"]` -0.3 and crosses -3 dB at -0.3 ms in `trace`. `db[i]` is at `t0_ms + i * dt_ms`. `t0_ms` is the first point's
+  time, the first output at or after the span's start, so it is within a step of -4.0 (`tail`: -2.0), not on it. `dt_ms` is one
+  output of the channel: 1000 / `rate` of the summary's `envelope`, 0.020833 ms at 48 kS/s (a raw capture at a multiple of 48000
+  S/s, or a live stream at a rate 48000 divides), 289 points a trace. Each point is the 0.1 ms envelope the figures are taken
+  from (`overshoot_db`, `settled_db`; the mean power of the outputs within 0.05 ms, 5 of them at 48 kS/s), nothing smoother, in
+  dB against the burst's `settled_db`, one decimal, no lower than -60.0. The crossings of `rise_ms` and `fall_ms` are of the
+  outputs themselves, placed where that envelope holds: on an edge that takes 0.3 ms or more a trace's crossing is within a few
+  hundredths of a ms of them; a faster edge looks up to 0.1 ms wider in the trace. As the figures, a trace is what `env_bw`
+  lets through (`edge_res_us`).
+
+  A trace is shorter where the samples kept start or end inside its span (a burst at the start or end of a capture): the points
+  there are left out and `t0_ms` is the first one's time. At most 320 points go, the later ones left out (an output rate over
+  53 kS/s). `null`: no point of the span is kept. A record with both is about 4 KB (289 points each), against 0.7 KB
+  without, so the stream takes a capture's output buffer (256 KB, PSRAM on a board) and 9 KB more while it runs; a record that
+  finds no room is counted in the envelope's `dropped`. `rfgbench.py dmr-bursts --trace` (it implies `--ramp`).
 - `bursts` with `"raw": true` does the same from a raw capture of its own (as `capture`'s, above) instead of the receiver's
-  channel: `rfgbench.py dmr-bursts --raw [--ramp] [--rate R]`. Anywhere the front end tunes, at `rate` (a multiple of 48000 in
+  channel: `rfgbench.py dmr-bursts --raw [--ramp] [--rate R] [--gain G] [--rx-port N]`. Anywhere the front end tunes, at `rate` (a multiple of 48000 in
   528000-61440000 S/s, default 2400000), `seconds` long (default 5). Once the samples are in, the gateway mixes the channel to
   0 Hz, filters it to `env_bw` and takes it to 48 kS/s (as the envelope's cut), runs its own DMR decoder on that, and sends the
   bursts, the envelope's segments and, with `ramp`, the ramps, as a live stream's: only the results go, no I/Q. `ready` adds
-  `raw`, `fs` and `center` (MHz); `{"captured": {"t0", "samples", "fs", "center", "clip_pct", "bits"}}` comes when the samples
-  are in (`clip_pct`: the ADC's own rails, I and Q), then the records, then `done` (`reason` `"time"`; `complete` is about the
+  `raw`, `fs`, `center` (MHz), `rx_port` and `gain` (as asked; `null`: the receiver's own); `{"captured": {"t0", "samples", "fs",
+  "center", "clip_pct", "bits", "rx_port", "gain", "peak_dbfs"}}` comes when the samples
+  are in (`clip_pct`: the ADC's own rails, I and Q; `gain`: what the chip reports for the capture; `peak_dbfs`: its largest I
+  or Q against full scale), then the records, then `done` (`reason` `"time"`, with the capture's `rx_port` and `gain` again; `complete` is about the
   decoding alone: the receiver's own losses during the capture aren't its). The burst's `sc` counts the capture's samples from
   0, `t` from its `t0`; the floor is learned over the capture's first `floor_s` (give `floor_db` when it starts keyed).
   `cfo_hz` is from the channel's center, the crystal taken out as the receiver's. The receiver is deaf for the capture, as a
   raw `capture` makes it; the processing after runs beside it (a quarter million samples a tick). `info`'s `features` says
-  `bursts_raw`.
+  `bursts_raw`. `gain` and `rx_port` are a raw `capture`'s (above).
 
 ### 14.3 Jobs
 
@@ -748,6 +800,30 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   its synthesizer per transmission rather than spending the samples' ±4064 Hz (a DMR burst's frequency peaks near
   3.7 kHz): a DMO burst is a transmission of its own, and a continuous one (a BS family's) ends where the step
   changes and keys again at the new carrier, so a sample or two at the seam may go. The Pluto turns its I/Q.
+- A lead before each voice call's first header, for a receiver's sync hunt: `lead_ms` (`--lead-ms`, 0-2000) and
+  `lead` (`--lead`): `carrier` (the default), an unmodulated carrier; `idle`, idle bursts (the idle message, the
+  job's `cc`) in the job's `family`: `bs` on both slots every 30 ms with the CACH, as `outbound` sends (the header
+  follows on TS1 with its own CACH); `ms`, `ts1`, `ts2` one in the call's slot every 60 ms, each keyed on its own as a
+  radio keys each burst. The header follows the lead's end with no gap; the rest of the call goes as without a lead
+  (on the SDR modem in DMO each burst is its own key-up). The lead as sent is `lead_ms` rounded to a symbol
+  (carrier), 30 ms (`bs` idle) or 60 ms (idle in one slot). `lead_ms` 0: the header is the key-up's first burst, as
+  without a lead. With `calls` above 1 each call gets the lead: each call is its own key-up, `gap_ms` (120) after the
+  last one's bursts went out. Leaving both out is the job as before. Refused before anything keys: `lead` without
+  `lead_ms`, a value out of range, either on another command (`bad_request`), and a bench whose transmitter sends
+  no lead (`unsupported`, `info.features.lead` false: an MMDVM modem, which keys up on its own; the W12; a build
+  without the Rust). Only rdofradio's SDR modem sends it; a job with one takes the raw SDR modem, as `family` does.
+  The log's start line names it (`voice on 446.1000 MHz cc 1, an idle lead 600.0 ms`), and before each call's first
+  burst a line and a record: `{"type": "lead", "call": k, "lead", "lead_ms", "key_t", "t", "key_to_sync_ms"}`
+  (`lead_ms` as sent; `key_t` the first burst's hand-over, as a step's `t`; `key_to_sync_ms` the modeled time from
+  the key-up's ramp to the header's sync center; `t` = `key_t` plus that, the header's sync as the bursts' records
+  time it).
+- What goes on air before a voice call's first header with no lead: on the SDR modem, the header's own ramp (4
+  symbols, 0.83 ms) and then the header: 70 symbols, 14.58 ms, from the first sample with power to the header's sync
+  center (host-tested, `keylead`). The bench's side adds nothing: the modem is set up (version, frequency, config,
+  mode) before the first burst is handed over, and the first burst goes at once. An MMDVM modem keys up and sends
+  its own preamble, then `tx_delay` (SET_CONFIG's, 100 ms from rdofradio), before the first burst it was given: about
+  0.65 s measured on a hotspot hat, so about 0.55 s of the modem's own. `tx_delay` is its only knob, in 10 ms steps
+  on top of that, so a lead under about 0.55 s can't be had from one.
 - `bench_repeater` runs a duplex repeater with no network on the job's `rx` (a receiver channel that decodes DMR;
   where none does, the receiver tunes there for the job, as for any job that hears; on rdofradio that channel decodes the job's `cc` while it runs) and `tx` (a TX frequency) for `seconds`: `slots`, `hang` (T_MSInactiv), `call_hang`, and idle beacons every
   `beacon` seconds from `beacon_phase` on (a local BS_Dwn_Act into its receive path, the hang `beacon_len`; skipped
@@ -755,7 +831,7 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   burst heard: `slot`, `control`, `rssi`, `dt`, and the CSBK opcode, LC or voice frame), `lost`, `key`, `beacon`,
   then `summary` per slot (wakeups, voice frames, data types). `rx_offset`, `tx_offset` and `port` are
   `unsupported`: the gateway's own receiver and transmitter.
-- `bench_repeater`'s `mode` (`dmr`, the default; `p25`; `nxdn`) picks the protocol. A P25 or NXDN repeater runs on
+- `bench_repeater`'s `mode` (`dmr`, the default; `p25`; `nxdn`; `dstar`; `ysf`) picks the protocol. A P25 or NXDN repeater runs on
   a duplex MMDVM modem in that mode (rdofradio `--mmdvm`; elsewhere `unsupported`, and `info.repeater_modes` lists
   the modes a bench runs): each frame the modem hears goes back to it to send, as heard, NAC or RAN, status symbols
   and bit errors included. `cc`, `slots`, `hang` and `call_hang` are DMR's and ignored; `beacon` is refused. Its
@@ -763,9 +839,23 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   "rssi": N}`, the NAC as heard with no error correction; NXDN `{"mode": "nxdn", "rssi": N}`; `rssi` the modem's raw
   value, -1 none), `key` (true at a transmission's first frame, false at a P25 terminator or a loss), `lost`
   (always 0: no slots), then one `summary` (`{"mode": "p25", "ldu1": n, ..., "lost": n}`, or NXDN's `"frames": n`).
+- `mode` `dstar` and `ysf`: the modem's own D-STAR or YSF mode: its firmware demodulates and modulates, the job only
+  hands frames back. With `rx` and `tx` apart it relays as P25 does; with `rx` equal to `tx` (a simplex modem too)
+  it's a parrot: it holds each call and plays it back 1 s after the call ends, a frame each frame's air time (D-STAR:
+  the header, a voice frame every 20 ms, the EOT; YSF: each 120-byte frame every 100 ms, its terminator last), about
+  100 s of YSF or 3 minutes of D-STAR at most. The same frequency is refused for the other modes. A YSF `rx` record
+  is `{"mode": "ysf", "hex": the frame's 120 bytes (sync first), "rssi"}`, its summary `"frames"` and `"lost"` (a
+  call ends at YSF_LOST or with its own terminator). Its `rx` records: the header (`{"mode": "dstar", "header": {"my", "sfx", "ur", "rpt1", "rpt2", "flags"
+  (hex), "crc_ok"}, "hex", "rssi"}`, callsigns as sent, space padded), each voice frame (`"ambe"`, 9 bytes hex; `"sd"`,
+  the 3 bytes of slow data), and `"eot": true`; `key` follows the transmitter (the parrot's playback). The `summary`:
+  `"headers"`, `"frames"`, `"eot"`, `"crc_bad"` (headers whose CRC failed), `"lost"`.
 - An option the gateway can't honor is `unsupported` with the option named, before anything keys. `power_dbm`
   (dBm at the antenna; `power`, 0-255, the older form) is clamped to `bench.tx.max_dbm` or `rf_level`, and the
   refusal or note says the dBm (rdofradio: see 14.4).
+- Noise on a transmitting job (`voice`, `csbk`, `data`, `raw`, `outbound`): `noise_bw` (`--noise-bw`) with `cn_db`
+  (`--cn-db`) or `noise_dbm` (`--noise-dbm`), `noise_offset_hz` (`--noise-offset`), `noise_seed` (`--noise-seed`),
+  as section 14.6's noise; `power_dbm` is the carrier's level and required with it. A bench without noise
+  (`info.features.noise` false) refuses the run (`unsupported`); `listen` and `bench_repeater` refuse the fields.
 - `dev_scale` (`--dev-scale`, a number, default 1.0) sets a transmitting job's DMR 4FSK deviation as a fraction of
   nominal (ETSI's +-1944 / +-648 Hz): 0.9 sends +-1750 / +-583 Hz, to check a receiver against a transmitter off
   nominal. It applies to `voice`, `csbk`, `data` and `outbound` (its voice calls and idle bursts) and to
@@ -849,12 +939,13 @@ connection, which cancels it. `rfgbench.py stop JOB [--session ID]` ends a job f
 ### 14.6 Signal modes: tx and rx
 
 A signal mode is a modulation other than DMR, as one table (`rdof/sigmode.h`; the list in `rdof/sdr/modes.h`): analog
-FM (`fm`), analog AM (`am`), raw 4-level FSK (`fsk4`) and the client's complex baseband (`iq`, transmit only). `info`'s `signal_modes` lists them: `{"tx": [names], "rx": [names]}`. The fields
-after the op's own are the mode's.
+FM (`fm`), analog AM (`am`), raw 4-level FSK (`fsk4`), the client's complex baseband (`iq`, transmit only) and
+band-limited noise alone (`noise`, transmit only, where the transmitter adds noise: below). `info`'s `signal_modes`
+lists them: `{"tx": [names], "rx": [names]}`. The fields after the op's own are the mode's.
 
 | op | request | replies |
 |---|---|---|
-| `tx` | `session`, `mode`, `freq`, `carriers` (`iq`), `power_dbm` (or `power`), `max_s`, `wait_max`, the mode's fields; input bytes after the line | `{"tx": {"mode", "freq", "carriers", "rate", "seconds", "input_bytes"}}`, queued / granted, `{"started": ID, "t"}`, `{"done": {"mode", "freq", "on_air_s", "input_bytes", "cut", ...}}` |
+| `tx` | `session`, `mode`, `freq`, `carriers` (`iq`), `power_dbm` (the carrier's level; or `power`), `noise_bw` with `cn_db` or `noise_dbm`, `noise_offset_hz`, `noise_seed` (noise, below), `max_s`, `wait_max`, the mode's fields; input bytes after the line | `{"tx": {"mode", "freq", "carriers", "rate", "seconds", "input_bytes"}}` (with noise: `noise_bw`, `noise_offset_hz`, `cn_db`, `noise_dbm`, `carrier_dbm`), queued / granted, `{"started": ID, "t"}`, `{"done": {"mode", "freq", "on_air_s", "input_bytes", "cut", ...}}` (the noise's fields too) |
 | `rx` | `session`, `mode`, `freq`, `seconds`, `bw`, `squelch_dbfs`, `squelch_over_db`, the mode's fields | `{"rx": header}`, `{"rec": record}`, `{"pcm": {"stream", "seq", "n"}, "bytes": 2n}` + int16 LE, `{"gap": ...}`, `{"done": {"mode", "freq", "seconds", "samples", "gap_samples", "cpu_s", "summary"}}` |
 
 - `tx` is a transmit job: it waits for the modem as `run` does (`expect_s` its length plus 3 s), on a frequency of
@@ -1181,6 +1272,65 @@ Checked 2026-11-23, rdofradio on a simulated SDR (2.4 MS/s): two C4FM carriers 5
 `level` 0.4, through `rfgbench.py tx fsk4 --carrier`: each demodulated from the transmitted samples with 0 of 3072
 symbols wrong, outer deviation 1792-1794 Hz. Not yet on the air.
 
+#### Noise
+
+A transmit job can carry noise: complex Gaussian noise, band-limited to `noise_bw` around its center, added to the
+job's complex baseband before the transmitter. It tests a receiver's sensitivity, or its decoding against C/N, with
+no noise source on the bench. It needs a transmitter that sends complex baseband: rdofradio on an SDR (a Pluto, SoapySDR,
+the simulated SDR). `info`'s `features` says `noise`; where it's false (a W12, which sends frequency, and an MMDVM
+modem) a job with any noise field is `unsupported`, before anything keys.
+
+- Fields, on `tx` in any mode that transmits and on `run`'s `bench_tx` jobs (`voice`, `csbk`, `data`, `raw`,
+  `outbound`: `--noise-bw` and the rest, section 14.3): `noise_bw` (Hz, 1000-50000, at most a quarter of the
+  transmit stream's rate; it turns the noise on), and one of `cn_db` (the carrier over the noise in `noise_bw`, -20
+  to 80 dB) or `noise_dbm` (the noise's level in `noise_bw`, dBm at the antenna). `noise_offset_hz` (0) puts the
+  noise's center that far from `freq`, -200000 to 200000, with or without a carrier there. `noise_seed` (1, a whole
+  number up to 2^32 - 1) picks the noise: the same seed, the same samples.
+- `power_dbm` stays the carrier's level and is required with noise (a job that names only `power` is refused).
+  `noise_dbm` is `power_dbm` less `cn_db`. Both `cn_db` and `noise_dbm` is `bad_request`, as is either one, the
+  offset or the seed without `noise_bw`, and a value out of range.
+- Levels: the transmitter adds the noise to the carrier's samples and scales the sum so the carrier and the
+  noise's 4-sigma peaks stay within full scale (the samples sit `20 log10(1 + 4 sigma)` dB under it, sigma the
+  noise's in-band RMS against the carrier, `10^(-cn_db/20)`); the attenuator then takes off that many dB less, so
+  the carrier goes out at `power_dbm`. At C/N 20 dB that's 2.9 dB, at 0 dB 14 dB. A `tx` that would need more than
+  the transmitter's most ends before `started` (`unavailable`, `can't transmit: ...`, naming the level it would
+  need); a `run` job, which has `started` once it has the modem, logs `can't transmit` with the same and exits 1
+  before anything keys.
+- Reach: the noise needs room around the carrier. A signal mode's span (the source's band, the LO placed for it)
+  takes in the noise out to its filter's stop band (`noise_offset_hz` ± 0.7 `noise_bw`), so a span past what the
+  transmitter reaches is `refused` as a carrier's would be. A DMR job keeps its LO where the modem put it; one whose
+  noise reaches past the modulator's room (on rdofradio, 0.1 of the transmit rate plus 12.5 kHz from the carrier)
+  can't transmit, as above.
+- The `tx` header and `done` add `noise_bw`, `noise_offset_hz`, `cn_db`, `noise_dbm` and `carrier_dbm` (the levels
+  as sent, under `bench.tx.max_dbm`); a `run` job's log has a line with the same. The noise lasts as long as the
+  keying: a signal mode's until its source ends, a DMR job's while anything is queued (not between its key-ups).
+- The noise is made at about 4 `noise_bw` (the transmit stream's rate divided by a whole number), through a Kaiser
+  low-pass (flat to `noise_bw`/2, 60 dB down from 0.7 `noise_bw`), then spread over the stream's samples linearly
+  and turned to its place there; its level is set in `noise_bw` with that interpolation counted. The interpolation
+  leaves images around multiples of the noise's rate: about 35 dB under the band's density at their peak, about 37
+  dB in all under the band's power. Between the band and the first image the floor is over 70 dB down.
+
+The noise mode (`noise`, transmit only, where `features.noise` is true) sends the noise with no carrier: `seconds`
+(required, at most 3600), `noise_bw`, `noise_offset_hz`, `noise_seed`, and `power_dbm` (required), the noise's level
+in `noise_bw`; `cn_db` and `noise_dbm` are `bad_request` there. The noise alone sits 12 dB under full scale (its
+4-sigma peaks at full scale). Its header and `done` give `noise_dbm` and null `cn_db` and `carrier_dbm`.
+
+```json
+{"op":"tx","mode":"fm","freq":438.5,"power_dbm":-60,"noise_bw":12500,"cn_db":12,"program":[{"kind":"tone","hz":1000,"s":5}]}
+{"op":"tx","mode":"noise","freq":438.5,"power_dbm":-70,"noise_bw":25000,"noise_offset_hz":12500,"seconds":10}
+```
+
+```sh
+rfgbench.py --bench HOST tx fm --freq 438.5 --power-dbm -60 --noise-bw 12500 --cn-db 12 tone:1000:5
+rfgbench.py --bench HOST tx noise --freq 438.5 --power-dbm -70 --noise-bw 25000 --noise-offset 12500 --seconds 10
+rfgbench.py --bench HOST run -- bench_tx.py --freq 438.5 --power-dbm -60 --noise-bw 12500 --noise-dbm -75 voice
+```
+
+Measured on the host (`rdof_signoise_tests`): C/N as asked within 0.1 dB from -10 to 30 dB, the noise mode 12.00 dB
+under full scale (12.04 asked). The cost on an M1 Pro (an assumed 3.2 GHz) is 17-41 Mcycles/s on a 192 kS/s stream
+(`--fpga-duc`) and 21-72 Mcycles/s from 864 kS/s to 2.4 MS/s, the most with `noise_bw` 50 kHz at 2.4 MS/s; a
+narrower band costs less (the filter runs at about 4 `noise_bw`), the offset nothing. Not yet measured on a Pluto.
+
 ### 14.7 Frequency correction
 
 The bench's measurements find radios whose frequency is off, so the gateway takes its own crystal's error out of
@@ -1356,6 +1506,9 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `bursts`, `listen` (with the envelope option) | yes, on the LR2021 stream | yes | yes, on the SDR | no: no receiver |
 | `capture`, `trigger`, `track`: cs8 wideband | yes, the LR2021's rate | yes | yes, cs8 is the RTL's own 8 bits | no |
 | `capture`, `trigger`: channel taps, cs16 | yes | yes | yes | no |
+| `capture`, `bursts`: `raw` | no (`unsupported`) | with the FPGA channelizer (`--fpga-chz`) | no (`unsupported`) | no |
+| `rx_port` 2 on the receive ops (section 14.11) | no (`unsupported`) | rdofradio without `--fpga-chz` on a device that streams both ports; with `--fpga-chz`, after a tune with `"ports": [1, 2]` | no (`unsupported`) | no |
+| `raw` with `rx_port` 2 | no (`unsupported`) | with the FPGA channelizer, the chip in its two-receiver mode and a design whose receive DMA has the second port's channels (`info`'s `rx_ports` is 2); else `unsupported` | no (`unsupported`) | no |
 | `rx`: FM, AM | yes | yes | yes, on the SDR | no |
 | `tune`: center, taps | yes | yes | yes | no |
 | `tune`: gain | yes | yes | yes | no |
@@ -1365,6 +1518,8 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `mssim` (confirmed-data responder) | yes | yes | yes: timing the serial port's and a key-up's, learned from what's heard back | no: it hears through an SDR's channel |
 | `ipgw` (IP gateway) | yes | yes | yes | no: it hears through an SDR's channel |
 | `tx`: FM, AM (signal modes) | yes | yes | no: the MMDVM serial protocol carries DMR bursts only, and an RTL-SDR doesn't transmit | no |
+| Noise on a transmit job, the `noise` mode (`features.noise`) | no: it sends frequency, not I/Q | yes | no: no I/Q to add it to | no |
+| A voice job's lead before its first header (`features.lead`) | no | yes | no: the modem keys up on its own (its preamble, then `tx_delay`) | no |
 
 What the last two columns can't do, and why:
 
@@ -1421,3 +1576,148 @@ two modes (`mode`):
   `seconds` and with its session.
 - `rfgbench.py ipgw arm|disarm|status --freq MHZ [--cc N] [--id ID] [--mode routed [--hosts NET..]]
   [--listen PORT] [--to IP[:PORT]]`.
+
+### 14.11 Receive ports
+
+A front end can have a second receive port (an AD936x's RX2 in its two-receiver mode). When the receiver hears on both,
+`info` lists them, and every receive op takes `rx_port` (1 or 2; 1, the receiver's own, when not given): `claim`,
+`release`, `tune`, `bursts`, `listen`, `capture`, `trigger`, `track`, `rx`, and a `run` that listens. Port 2 has its own
+antenna input and its own gain, and shares port 1's LO and rate: it hears the same window.
+
+- `info`: `port_mode` is how the front end feeds the ports (`"software"`: rdofradio's own channelizer; `"fpga"`: the
+  FPGA's block, which takes port 1 alone until a tune switches it; `"single"`: one port). `ports_max` is the most ports
+  it can hear on (2 with `"fpga"`: a tune with `"ports"` offers port 2). `ports` has one entry a port it hears on: `rx_port`,
+  `gain` (dB; `null`: not known), `agc`, `tune` (as `info`'s, that port's), `taps_free` (channels a tune can still point
+  there; `null`: not said) and `requests` (the requests on it now). `features.rx_port_stream` says the receive ops take
+  `rx_port`. Each channel has `rx_port`; port 2's channels are its taps.
+- Claims, tunes and streams are per port: a claim on 438.5 MHz on port 1 and one on port 2 don't wait on each other. A
+  transmit job waits on a claim on either port. `release` with `rx_port` releases that port's claims and tune alone.
+- `tune` with `rx_port` 2 sets port 2's taps and gain only. It has no `center` (`bad_request`: it shares port 1's), and a
+  tap outside port 1's window is refused. A request at a port-2 frequency with no tap gets one, as on port 1.
+- While port 2 is in use (a request on it, or a session's claim or tune), a port-1 tune that would move the center is
+  refused `busy`. A port-1 tune that keeps the center (taps, gain) goes ahead, and port 2's streams
+  run on. When the center does move (the untune of a port-1 tune that moved it), port 2's streams end.
+- Each reply says the port: the claim reply has `rx_port`, a stream's `ready` line has `"rx_port": 2` on port 2, a
+  `capture`'s `ready` has `rx_port`, and `status`'s claims list theirs.
+- Refused on port 2: a `bench_repeater` and an `outbound` (`unsupported`: they hear on port 1), and a channel-tap
+  stream on a receiver with no wideband I/Q (`unsupported`).
+
+A front end whose channelizer takes port 1 alone (`port_mode` `"fpga"`, `ports_max` 2) switches to both ports on a
+port-1 `tune` with `"ports": [1, 2]`. It leaves its own channelizer for both ports' plain samples and channelizes
+port 1 in software, so the rate is capped (rdofradio: 1.536 MS/s) and the switch takes about a second with port 1
+deaf. Port 1's channels, the receiver, AFC and transmit carry on as before; `info`'s `iq` goes from `"channels"` to
+`"wideband"`, so the wideband ops work on port 1 too. `"ports": [1]` switches back, as does the end of the session's
+tune (its `release` with `"tune": true` or the session's end); while port 2 is in use, the switch back waits until it
+is idle. Refused:
+
+| Case | Error |
+|---|---|
+| `ports` with `rx_port` 2, or not `[1]` / `[1, 2]` | `bad_request` |
+| `[1, 2]` past `ports_max` | `unsupported` |
+| a switch while another session or request uses the receiver, or port 2 is in use | `busy` |
+| a raw `capture` / `bursts` while both ports stream | `unavailable` (a plain capture of either port has their samples) |
+
+Locks: analysis on either port is shared. A port's gain and taps belong to whoever tuned that port. The center and the
+rate belong to port 1, and moving them waits until port 2 is idle. Transmit is as before.
+
+rdofradio hears on port 2 when its device streams both ports and it runs its own channelizer: port 2 gets a history
+of its own, sample for sample with port 1's, and a receiver for its taps whose bursts go to the bench alone. Its
+`--sim-sdr` does this with `--sim-iq2 FILE:MHZ` (port 2's recording) for the host tests (`rx2_bench_e2e`). The page
+shows each port as an SDR card with its channels and its own spectrum. `rfgbench.py` takes `--rx-port N` on each
+receive command, and `tune --ports 2` (or 1) for the switch. With `--fpga-chz`, the switch reads both ports through
+the iio layer's two-receiver mode, and the sim does it with `--sim-iq2` (`rx2_dual_bench_e2e`).
+
+### 14.12 Measure: a plan measured on the board
+
+`measure` runs a plan of raw captures on the receiver and measures each one on the board, so only the results cross the
+network. The plan holds the receiver from its first capture to its last: the board retunes between steps, and nothing
+transmits from the bench until it ends. rdofradio has it on a receiver with raw captures (a Pluto, and `--sim-sdr
+--fpga-chz` for the host tests); `info`'s `features.measure` lists the analyses this build has, or is `false`.
+
+Request: `{"op": "measure", "plan": PLAN}`. `rfgbench.py measure --plan FILE.json` sends one (the file is the plan,
+or `{"plan": ...}`). PLAN:
+
+| Field | Meaning |
+|---|---|
+| `steps` | the steps, in order (at most 256); each a capture and its analyses |
+| `defaults` | any step field, for every step that doesn't give it |
+| `repeat` | the steps this many times (default 1; 0: until the client closes the connection) |
+| `keep_iq` | each capture's samples too, after its lines |
+| `cal` | `[[hz, dB], ...]`: C(f) for this plan, in place of the board's table |
+
+A step: `freq_hz` (the carrier), `center_hz` (default `freq_hz` + 10 % of the rate), `rate` (520834-61440000 S/s,
+default 960000), `gain_db` (default the receiver's own; needed on port 2), `rx_port` (1 or 2), `seconds` (up to 10, and
+16777216 samples), `settle_s` (left out at the start, default 0.03), `analyses` (a list of names, or objects
+`{"type": name, field: value}`; an analysis's fields may also be in the step or the defaults):
+
+| Analysis | Fields | Record |
+|---|---|---|
+| `power` | `bw_hz` (12500), `threshold_dbfs` (default halfway between the floor and the top), `edge_s` (0.005, trimmed off each keyed part), `min_s`, `gap_s` | `power`: `mean_dbfs`, `dbm`, `segments` (each keyed part: `t0`, `t1` from the capture's start, `utc0`, `utc1`, `mean_dbfs`, `dbm`), `segments_total` |
+| `fm` | `bw_hz` (16000) | `fm`: `cfo_hz` (mean), `cfo_min_hz`, `cfo_max_hz`, `dev_pos_hz`, `dev_neg_hz`, `dev_rms_hz`, `power_dbfs`, `dbm`, `seconds` (keyed time used) |
+| `acp` | `offsets` (Hz, or `{"hz", "bw_hz"}`; default ±12.5 and ±25 kHz) | `acp`: `main_dbfs`, `main_dbm`, `channels` (`offset_hz`, `bw_hz`, `dbc`, `floor_dbc`) |
+| `spurs` | `threshold_dbc` (-70), `exclude_hz` (12500 about the carrier), `max` (20) | `spurs`: `carrier_dbfs`, `floor_dbc_hz`, `peaks` (`hz`, `offset_hz`, `dbc`; `lo`: at the LO, `image`: a stronger peak's image) |
+| `ramp` | `tol_hz` (100) | `ramp`: each keyed part's `rise_ms`, `fall_ms` (10-90 %), `overshoot_db`, `flat_dbfs`, `settle_1db_ms`, `pre_dbfs`, `post_dbfs`, `cfo_hz`, `cfo_5ms_hz` (the offset each 5 ms from the rise), `freq_settle_ms` (until within `tol_hz`); and the worst of each |
+| `harmonics` | `n` ([0.5, 2, 3, 4, 5]), `bw_hz` (25000 × n), `gain_db`, `seconds` (0.2), `two_gain_db`, `tol_db` (1) | `harmonics`: `fundamental_dbfs`, `n` (each: `n`, `freq_hz`, `gain_db`, `dbfs`, `dbc`, `floor_dbc`, `below_floor`, `cal`, and with `two_gain_db` `gain2_db`, `dbfs2`, `delta_db`, `tracks`) |
+| `cal` | `ref_dbm` (the level at the radio's port; needed), `store` | `cal`: `ref_dbm`, `dbfs`, `c_db`, `stored` |
+| `sweep` | `start_hz` (70e6), `stop_hz` (3000e6; up to 6000e6), `rate` (30.72e6), `samples` (65536 a hop), `peaks` (3 a hop), `inband_hz` (5e6 about `freq_hz`), `threshold_dbc` (-60), `threshold_db` (-100, with no fundamental), `dc_guard_hz` (100e3) | a hop line each hop, and the record's `sweep` (below) |
+
+Every analysis but the sweep shares the step's capture. The spectral ones (`acp`, `spurs`) use a Welch spectrum
+(Blackman-Harris, `rbw_hz` 250, `averages` 64) over the keyed parts; the record's `spectrum` has `rbw_hz`, `averages`,
+`main_dbfs` and `floor_dbfs_hz`. `harmonics` makes one more capture a harmonic (two with `two_gain_db`: the second
+`two_gain_db` lower): a harmonic the front end makes itself doesn't drop with the gain, one at the radio's port does, so
+`tracks` says whether `delta_db` is within `tol_db` of the gain's step. `ramp` is the envelope's: 10-90 % of each keyed
+part's flat top; `bursts` `ramp` (14.2) is a DMR burst's, against its symbols.
+
+A sweep is a step of its own. It hops `0.8 × rate` at a time across `start_hz`-`stop_hz` and measures each hop's
+spectrum, left out: the DC guard about each hop's LO, and the outer 10 % each side. With `freq_hz`, the hops move so
+the carrier sits 0.2 of the rate above a hop's LO, clear of its DC guard. A hop line: `{"hop": {"step", "pass", "i",
+"center_hz", "gain_db", "t0", "clip_pct", "dbfs", "dbm", "floor_dbfs", "peaks": [[hz, dbfs], ...]}}`. The record's
+`sweep`:
+
+- `start_hz`, `stop_hz` as measured; `asked_start_hz`, `asked_stop_hz` when the board's LO range cut them. `lo_min_hz`
+  and `lo_max_hz` are that range: nothing below `lo_min_hz` less 40 % of the rate is seen, nor anything within
+  `dc_guard_hz` of a hop's LO (a Pluto's AD9363 tunes from 70 MHz; `null`: not known).
+- `hops`, `fs`, `t0`, `t1` (the first hop's start, the last's end), `fundamental_hz`, `inband_hz`.
+- Sums over every hop, in `unit` (`"dbm"` with C(f) for every hop, else `"in_db"`: dBFS less the gain): `in_band`
+  (within `inband_hz` of the carrier), `out_band` (all the rest, the noise in it too), `out_excess` (the rest's bins
+  6 dB or more over their hop's floor, less the floor: what the transmitter adds), `fundamental` (the carrier's peak).
+- The same in dBc, against `fundamental`: `in_band_dbc`, `out_band_dbc`, `out_excess_dbc`.
+- `peaks`: the strongest outside `inband_hz`, over `threshold_dbc` (or `threshold_db` with no carrier), at most 64:
+  `hz`, `dbfs`, `gain_db`, the level in `unit`, `dbc`, `image` (a stronger peak's image about its hop's LO).
+
+At 30.72 MS/s and 65536 samples a hop, 70-3000 MHz is 120 hops of 2.1 ms of samples each; the time a hop takes on
+a Pluto (the retune and the DMA buffer's setup) isn't measured yet.
+
+Replies, JSON lines:
+
+- `{"ready": t, "measure": true}` once the plan has the receiver.
+- `{"capture": {"step", "pass", "sub", "center_hz", "fs", "rx_port", "gain_db", "t0", "settle_s", "seconds"}}` as each
+  capture's samples start: `t0` is its first sample's UTC (the settling ones included), so a client keys a transmitter
+  on it. `sub` 0 is the step's own capture, then the harmonics' or the sweep's hops. `gain_db` is what the chip took.
+- `{"record": {...}}` once a step's last capture is in. Its head: `step`, `pass`, `freq_hz`, `center_hz`, `fs`,
+  `rx_port`, `gain_db`, `t0` (after the settling), `sc0` (the sample counter: the plan's samples so far), `samples`,
+  `settle_s`, `clip_pct`, `peak_dbfs`, `cal_db` (C at `freq_hz`, `null` with none), `channel_dbfs` (the whole capture
+  in `bw_hz`), `floor_dbfs`, `top_dbfs`, `threshold_dbfs`, `keyed`; then each analysis's object. A capture that failed:
+  `{"record": {"step", "pass", "sub", "error"}}`, and the plan goes on with the next step.
+- With `keep_iq`, after each capture's lines: `{"iq": {"seq", "n", "sc", "flags"}, "bytes": N}` frames of its samples
+  (int16 I, Q, the ADC's counts: ±2048 on an AD936x), the settling ones included. The next capture waits until the
+  client has them.
+- `{"done": {"captures", "failed", "seconds", "stopped"}}`.
+
+dBm = dBFS − gain + C(f). C(f) comes from the plan's `cal`, else the board's table: rdofradio's `--meas-cal FILE`
+(`[[hz, dB], ...]`, read at start, interpolated in frequency; past its ends it holds the end's value within 1 %, and
+gives none beyond), which a `cal` analysis with `"store":
+true` adds to (from a reference of `ref_dbm` at the port) and rdofradio writes back when the plan ends. With no C at
+a frequency, its `dbm` fields are `null`; every dBc figure stands without it.
+
+Refused: a plan this can't read, or a field out of range (`bad_request`, naming it); a plan while another runs
+(`busy`); an analysis this build leaves out (`unsupported`, below); a receiver with no raw captures (`unsupported`).
+Closing the connection stops the plan after the capture in progress; the receiver goes back as it was.
+
+The build: `RDOF_MEAS` (CMake; `full` by default) picks the analyses. `full` has them all (Rust feature `meas_full`).
+`basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). The
+analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pluto's image takes `RDOF_PLUTO_MEAS`
+(`tools/pluto/build.sh`, `off` by default): `basic` adds 12 KB of xz and `full` 19 KB. With the simulators out
+(2026-11-30), a `basic` image fits the 605 KiB the Pluto's flash holds, with 2 KB to spare; a `full` one is 5 KB past
+it (a full image there left 68 KB free, and the next write failed), so it runs from RAM. The host test is
+`measure_e2e` (`host-tests/test_measure.py`).

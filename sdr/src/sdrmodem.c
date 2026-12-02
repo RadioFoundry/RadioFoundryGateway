@@ -17,6 +17,9 @@
 #include "rdof/duplex.h"
 #include "rdof/layer2.h"
 #include "rdof/pdu.h"
+#if RDOF_SDRMODEM_NOISE
+#include "rdof/signoise.h"
+#endif
 
 #define LEAD_SYMBOLS 24  /* how far ahead of the pull position a burst is queued: 5 ms */
 #define MUTE_48K 720     /* half a slot: a heard burst this close to one sent is ours */
@@ -116,6 +119,9 @@ int rdof_sdrmodem_init(rdof_sdrmodem_t *m, const rdof_sdrmodem_io_t *io, uint32_
     m->key_k = -1;
     m->rf_level = 255;
     m->at_override = -1;
+#if RDOF_SDRMODEM_LEAD
+    m->lead_i = -1;
+#endif
 #if RDOF_FEATURE_REPEATER
     const uint8_t null5[5] = {0};
     uint8_t sl9[9];
@@ -135,6 +141,9 @@ int rdof_sdrmodem_init(rdof_sdrmodem_t *m, const rdof_sdrmodem_io_t *io, uint32_
 
 void rdof_sdrmodem_free(rdof_sdrmodem_t *m)
 {
+#if RDOF_SDRMODEM_NOISE
+    rdof_sdrmodem_noise(m, NULL);
+#endif
     if (m->mod_ok)
         rdof_mod_free(&m->mod);
     m->mod_ok = false;
@@ -881,6 +890,11 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
         rdof_sdrmodem_burst_t *q = &m->q[s][(m->qh[s] + m->qn[s]) % RDOF_SDRMODEM_QUEUE];
         memcpy(q->b, p + 1, RDOF_BURST_BYTES);
         q->off_hz = m->off_now;
+        q->lead = false;
+#if RDOF_SDRMODEM_LEAD
+        if (m->lead_wait && m->lead_from + 1 == m->data_in) /* data_in already counts this one */
+            q->lead = true, m->lead_wait = false;
+#endif
         m->qn[s]++;
         break;
     }
@@ -1118,11 +1132,86 @@ void rdof_sdrmodem_heard(rdof_sdrmodem_t *m, int channel, const rdof_sdr_burst_t
     send(m, i == 0 ? RDOF_MMDVM_DMR_DATA1 : RDOF_MMDVM_DMR_DATA2, p, sizeof p);
 }
 
+#if RDOF_SDRMODEM_LEAD
+/* Simplex: the burst at the queue's head with its lead (rdof/keylead.h) before it, the lead's segments as they come
+ * due. 1: the burst went (the lead's done), 0: not yet. */
+static int queue_lead(rdof_sdrmodem_t *m, int64_t pos, int n)
+{
+    const double sps = (double)m->mod.P / m->mod.Q;
+    const int64_t two = 2 * rdof_mod_slot_samples(&m->mod);
+    const rdof_keylead_t *l = &m->lead;
+    if (m->lead_i < 0) { /* begin: the header as soon as the whole lead fits before it */
+        const int64_t soon = pos + (int64_t)ceil((LEAD_SYMBOLS + l->symbols + 12 + RDOF_MOD_MAX_RAMP + 1) * sps);
+        m->lead_hdr = m->next_start > soon ? m->next_start : soon;
+        m->lead_i = 0;
+    }
+    rdof_keylead_seg_t g;
+    while (rdof_keylead_seg(l, m->lead_i, &g)) {
+        const int64_t at = m->lead_hdr + llround(g.at * sps);
+        if (at > pos + n + two)
+            return 0; /* not due yet */
+        int r;
+        if (g.burst) {
+            uint8_t b[RDOF_BURST_BYTES], c3[3];
+            rdof_keylead_idle(l, b);
+            if (g.cach_k >= 0)
+                rdof_sdrmodem_cach(m, g.cach_k, c3);
+            r = rdof_mod_queue_burst(&m->mod, at, b, g.cach_k >= 0 ? c3 : NULL, g.flags);
+        } else {
+            static const int8_t zeros[RDOF_MOD_MAX_SYMBOLS];
+            r = rdof_mod_queue(&m->mod, at, zeros, 0, g.count, g.flags);
+        }
+        if (r != 0)
+            return 0; /* the modulator's queue is full */
+        if (m->lead_i == 0)
+            m->lead_key = rdof_mod_key_on(&m->mod, at, g.cach_k >= 0 ? -12 : 0);
+        m->lead_i++;
+    }
+    if (m->lead_hdr > pos + n + two)
+        return 0;
+    int cach_k;
+    const unsigned flags = rdof_keylead_header(l, &cach_k);
+    uint8_t c3[3];
+    if (cach_k >= 0)
+        rdof_sdrmodem_cach(m, cach_k, c3);
+    const uint8_t *b = m->q[1][m->qh[1]].b;
+    m->mod.next_off_hz = m->q[1][m->qh[1]].off_hz;
+    const int r = rdof_mod_queue_burst(&m->mod, m->lead_hdr, b, cach_k >= 0 ? c3 : NULL, flags);
+    m->mod.next_off_hz = 0.0f;
+    if (r != 0)
+        return 0;
+    if (!l->nseg)
+        m->lead_key = rdof_mod_key_on(&m->mod, m->lead_hdr, 0);
+    m->lead_sync = m->lead_hdr + llround(65.5 * sps);
+    m->leads++;
+    remember(m, m->lead_hdr, b);
+    m->q[1][m->qh[1]].lead = false;
+    m->qh[1] = (m->qh[1] + 1) % RDOF_SDRMODEM_QUEUE;
+    m->qn[1]--;
+    m->next_start = m->lead_hdr + two;
+    m->tx_bursts++;
+    m->lead_i = -1;
+    m->lead.kind = RDOF_LEAD_NONE;
+    return 1;
+}
+#endif
+
 /* Simplex: the next queued burst, 60 ms after the last or as soon as it can go. */
 static void queue_simplex(rdof_sdrmodem_t *m, int64_t pos, int n)
 {
     const int64_t lead = rdof_mod_samples(&m->mod, LEAD_SYMBOLS), two = 2 * rdof_mod_slot_samples(&m->mod);
+#if RDOF_SDRMODEM_LEAD
+    if (m->lead_i >= 0 && (!m->qn[1] || !m->q[1][m->qh[1]].lead)) /* its burst was dropped (an abort) */
+        m->lead_i = -1, m->lead.kind = RDOF_LEAD_NONE;
+#endif
     while (m->qn[1]) {
+#if RDOF_SDRMODEM_LEAD
+        if (m->q[1][m->qh[1]].lead) {
+            if (!queue_lead(m, pos, n))
+                break;
+            continue;
+        }
+#endif
         int64_t start = m->next_start > pos + lead ? m->next_start : pos + lead;
         if (start > pos + n + two)
             break; /* not due yet */
@@ -1630,16 +1719,41 @@ static bool sig_pull(rdof_sdrmodem_t *m, int64_t pos, rdof_cf_t *iq, float *hz, 
     return keyed;
 }
 
+#if RDOF_SDRMODEM_NOISE
+bool rdof_sdrmodem_noise(rdof_sdrmodem_t *m, const rdof_bench_noise_t *nz)
+{
+    rdof_signoise_free(m->noise);
+    m->noise = nz && nz->bw_hz > 0 ? rdof_signoise_new(nz, (double)m->tx_fs) : NULL;
+    return !nz || nz->bw_hz <= 0 || m->noise;
+}
+#endif
+
 bool rdof_sdrmodem_pull_iq(rdof_sdrmodem_t *m, int64_t pos, rdof_cf_t *iq, int n)
 {
     if (!m->mod_ok)
         return false;
-    if (m->sig_on)
-        return sig_pull(m, pos, iq, NULL, NULL, n);
+    if (m->sig_on) {
+        bool keyed = sig_pull(m, pos, iq, NULL, NULL, n);
+#if RDOF_SDRMODEM_NOISE
+        /* the noise until the source is done (the noise mode's source is all zeros) */
+        const int64_t k = m->sig_done_at < 0 ? n : m->sig_done_at - pos;
+        if (m->noise && k > 0) {
+            rdof_signoise_add(m->noise, (float *)iq, k < n ? (int)k : n, m->sig_off_hz);
+            keyed = true;
+        }
+#endif
+        return keyed;
+    }
     advance(m, pos, n);
     const bool idle = rdof_mod_idle(&m->mod); /* nothing queued reaches past here: zeros, unkeyed */
     rdof_mod_iq(&m->mod, iq, n);
     m->pos = m->mod.pos;
+#if RDOF_SDRMODEM_NOISE
+    if (m->noise && !idle) {
+        rdof_signoise_add(m->noise, (float *)iq, n, m->mod.offset_hz + m->mod.pulled_off_hz);
+        return true;
+    }
+#endif
     return !idle && keyed_in(m, NULL, iq, n);
 }
 
@@ -1657,6 +1771,25 @@ bool rdof_sdrmodem_offset_from(rdof_sdrmodem_t *m, uint32_t from, double hz)
     m->off_q[m->off_n++].hz = (float)hz;
     return true;
 }
+
+#if RDOF_SDRMODEM_LEAD
+bool rdof_sdrmodem_lead_from(rdof_sdrmodem_t *m, uint32_t from, const rdof_keylead_t *l)
+{
+    if (m->duplex || m->dcdm || m->lead_i >= 0)
+        return false;
+    m->lead = *l;
+    m->lead_from = from;
+    m->lead_wait = l->kind != RDOF_LEAD_NONE;
+    if (m->lead_wait && from < m->data_in) { /* taken already: the queued one, if it's still waiting */
+        m->lead_wait = false;
+        const uint32_t back = m->data_in - from;
+        if (back > (uint32_t)m->qn[1])
+            return false;
+        m->q[1][(m->qh[1] + m->qn[1] - (int)back) % RDOF_SDRMODEM_QUEUE].lead = true;
+    }
+    return true;
+}
+#endif
 
 bool rdof_sdrmodem_pull_freq(rdof_sdrmodem_t *m, int64_t pos, float *hz, float *env, int n)
 {

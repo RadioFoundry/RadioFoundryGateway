@@ -6,10 +6,13 @@
  *
  *   ad9361-phy                 the chip: voltage0 in (RX gain, mode, bandwidth, rate), voltage0 out (TX
  *                              attenuation as a negative "hardwaregain"), altvoltage0 / 1 out (the RX / TX LO,
- *                              each with its "powerdown": SoapyPlutoSDR leaves both down when it closes)
+ *                              each with its "powerdown": SoapyPlutoSDR leaves both down when it closes); in its
+ *                              two-receiver mode, voltage1 in: the second receive port's gain and mode (the rate,
+ *                              the bandwidth and the LO are the chip's, one for both ports)
  *   cf-ad9361-lpc              the receive DMA: voltage0 and voltage1 (I, Q), 12 bits, LSB aligned; with the
  *                              FPGA channelizer (words_rate), every scan element on, so a DMA sample is one 64-bit
- *                              word of its frames (a 2r2t design: voltage0..3)
+ *                              word of its frames (a 2r2t design: voltage0..3; voltage2 and voltage3 are the
+ *                              second port's I, Q)
  *   cf-ad9361-dds-core-lpc     the transmit DMA: voltage0 and voltage1, 16 bits, the DAC takes the top 12
  *
  * The rate: with libad9361 (RDOF_AD9361), ad9361_set_bb_rate, which loads the chip's own FIR for the rates under
@@ -43,9 +46,17 @@ typedef struct {
     struct iio_context *ctx;
     struct iio_device *phy, *rxd, *txd;
     struct iio_channel *rx_ch, *tx_ch, *rx_lo, *tx_lo, *rx_i, *rx_q, *tx_i, *tx_q;
+    struct iio_channel *rx2_ch, *rx2_i, *rx2_q; /* the second receive port (two-receiver mode), or NULL */
+    int raw_from;                               /* the port a raw capture takes: 2, else the receiver's */
+    bool was2;                                  /* the second port's gain control and gain, as raw_port found them */
+    char was2_mode[32];
+    double was2_gain;
     struct iio_buffer *rxb, *txb;
     size_t len;          /* samples a DMA buffer */
     size_t rx_len;       /* a receive buffer's: len, or words for the FPGA channelizer */
+    size_t words_len;    /* the FPGA channelizer's (rx_len while it runs), for rx_dual */
+    size_t len_plain;    /* a receive buffer of plain samples' */
+    bool dual;           /* both ports' channels on, plain samples: read2 (rx_streams 2, or rx_dual's) */
     const int16_t *rp;   /* the receive buffer's next sample, r_left of them */
     size_t r_left;
     int16_t *wp;         /* the transmit buffer's next free sample, w_left of them */
@@ -53,6 +64,7 @@ typedef struct {
     bool rx_only;
     bool tuned;                                 /* a raw capture's rate or LO in place of these */
     long long was_rate, was_rx_bw, was_tx_bw, was_lo;
+    long long cur_rate, cur_lo; /* tuned: as raw_tune last set them (a plan's captures skip what's unchanged) */
 } iio_t;
 
 static void fail(rdofradio_dev_t *d, const char *what, int err)
@@ -109,6 +121,26 @@ static double rx_gain(rdofradio_dev_t *d)
     return g;
 }
 
+/* port 2's gain (ad9361-phy voltage1): fixed, or its own AGC */
+static int set_rx_gain2(rdofradio_dev_t *d, double db)
+{
+    iio_t *s = (iio_t *)d;
+    int r = (int)iio_channel_attr_write(s->rx2_ch, "gain_control_mode", isnan(db) ? "slow_attack" : "manual");
+    if (r < 0 || (!isnan(db) && (r = iio_channel_attr_write_double(s->rx2_ch, "hardwaregain", db)) < 0)) {
+        fail(d, "port 2's gain", r);
+        return -1;
+    }
+    return 0;
+}
+
+static double rx_gain2(rdofradio_dev_t *d)
+{
+    double g = NAN;
+    if (iio_channel_attr_read_double(((iio_t *)d)->rx2_ch, "hardwaregain", &g) < 0)
+        return NAN;
+    return g;
+}
+
 static double bandwidth(rdofradio_dev_t *d)
 {
     long long bw = 0;
@@ -116,6 +148,8 @@ static double bandwidth(rdofradio_dev_t *d)
         return NAN;
     return (double)bw;
 }
+
+static int dual_check(rdofradio_dev_t *d);
 
 static int start(rdofradio_dev_t *d)
 {
@@ -131,6 +165,8 @@ static int start(rdofradio_dev_t *d)
         fail(d, "receive buffer", errno);
         return -1;
     }
+    if (s->dual && dual_check(d))
+        return -1;
     if (s->rx_only)
         return 0;
     iio_device_set_kernel_buffers_count(s->txd, TX_BUFFERS);
@@ -178,6 +214,57 @@ static int rd(rdofradio_dev_t *d, rdof_cf_t *x, int n, long timeout_us)
     return k;
 }
 
+/* Both ports at once: a DMA sample is voltage0..3, port 1's I and Q then port 2's (dual_check) */
+static int rd2(rdofradio_dev_t *d, rdof_cf_t *x1, rdof_cf_t *x2, int n, long timeout_us)
+{
+    iio_t *s = (iio_t *)d;
+    if (!s->rxb)
+        return RDOF_DEV_ERROR;
+    if (!s->r_left) {
+        const ssize_t r = iio_buffer_refill(s->rxb);
+        if (r < 0) {
+            if (r == -ETIMEDOUT || r == -EAGAIN)
+                return RDOF_DEV_TIMEOUT;
+            fail(d, "read", (int)r);
+            return RDOF_DEV_ERROR;
+        }
+        s->rp = iio_buffer_start(s->rxb);
+        s->r_left = (size_t)((const char *)iio_buffer_end(s->rxb) - (const char *)s->rp) / (4 * sizeof(int16_t));
+    }
+    const int k = (size_t)n < s->r_left ? n : (int)s->r_left;
+    const float scale = 1.0f / 2048.0f;
+    enum { STAGE = 4096 }; /* one wide copy, then the conversion (rd's) */
+    static int16_t stage[4 * STAGE];
+    for (int done = 0; done < k;) {
+        const int m = k - done < STAGE ? k - done : STAGE;
+        memcpy(stage, s->rp + 4 * done, (size_t)m * 4 * sizeof(int16_t));
+        for (int i = 0; i < m; i++) {
+            x1[done + i].re = (float)stage[4 * i] * scale;
+            x1[done + i].im = (float)stage[4 * i + 1] * scale;
+            x2[done + i].re = (float)stage[4 * i + 2] * scale;
+            x2[done + i].im = (float)stage[4 * i + 3] * scale;
+        }
+        done += m;
+    }
+    s->rp += 4 * k;
+    s->r_left -= (size_t)k;
+    return k;
+}
+
+/* The receive buffer laid out as rd2 reads it: 8-byte samples, voltage0..3 in order. 0, or -1 with why in d->error. */
+static int dual_check(rdofradio_dev_t *d)
+{
+    iio_t *s = (iio_t *)d;
+    struct iio_channel *const ch[4] = {s->rx_i, s->rx_q, s->rx2_i, s->rx2_q};
+    const char *const at0 = iio_buffer_start(s->rxb);
+    bool ok = iio_buffer_step(s->rxb) == 4 * (ptrdiff_t)sizeof(int16_t);
+    for (int i = 0; ok && i < 4; i++)
+        ok = (const char *)iio_buffer_first(s->rxb, ch[i]) - at0 == i * (ptrdiff_t)sizeof(int16_t);
+    if (!ok)
+        snprintf(d->error, sizeof d->error, "the receive DMA's samples aren't both ports' I and Q in a row");
+    return ok ? 0 : -1;
+}
+
 /* the FPGA channelizer's frames: a DMA buffer's words as they are */
 static int rd_words(rdofradio_dev_t *d, const uint64_t **w, long timeout_us)
 {
@@ -201,50 +288,102 @@ static void rx_pause(rdofradio_dev_t *d)
     if (s->rxb)
         iio_buffer_destroy(s->rxb);
     s->rxb = NULL;
+    s->r_left = 0;
 }
 
-#define RAW_BLOCK (8L << 20) /* samples a DMA block at most (32 MB): one block stops at 64 MB */
+/* The next rx_resume's samples: both ports' plain (on), or the FPGA channelizer's words again; the caller stopped
+ * or starts the block between rx_pause and rx_resume. The same scan elements either way (all four), so the same
+ * 8-byte samples. */
+static int rx_dual(rdofradio_dev_t *d, bool on)
+{
+    iio_t *s = (iio_t *)d;
+    if (!s->rx2_ch) {
+        snprintf(d->error, sizeof d->error, "this device has one receive port");
+        return -1;
+    }
+    s->dual = on;
+    s->rx_len = on ? s->len_plain : s->words_len;
+    return 0;
+}
+
+#define RAW_BLOCK (8L << 20) /* 4-byte samples a DMA block at most (32 MB): one block stops at 64 MB */
 #define ADC_DMA_STATUS 0x80000088u /* the ADC core's DMA status (debugfs register access): bit 2 overflow, write 1 to clear */
 
+/* k samples of one port out of a DMA block whose samples are step bytes each, that port's I and Q at at_i and at_q
+ * bytes into each: int16 I, Q in a row. */
+static void raw_pick(const void *in, size_t step, size_t at_i, size_t at_q, long k, int16_t *out)
+{
+    const char *p = in;
+    if (step == 2 * sizeof(int16_t) && at_i == 0 && at_q == sizeof(int16_t)) { /* that port's alone: as they are */
+        memcpy(out, p, (size_t)k * step);
+        return;
+    }
+    for (long i = 0; i < k; i++, p += step) {
+        memcpy(out + 2 * i, p + at_i, sizeof(int16_t));
+        memcpy(out + 2 * i + 1, p + at_q, sizeof(int16_t));
+    }
+}
+
 /* DMA blocks all queued before the first sample, so the DMA fills them one after the other with nothing between: its
- * samples are in a row (the ADC core's overflow flag says if not). With only the first two channels on, a sample is 4
- * bytes (cpack sits ahead of the block's mux, so this is the stock path as on a stock board). */
+ * samples are in a row (the ADC core's overflow flag says if not). With only one port's two channels on, a sample is 4
+ * bytes (cpack sits ahead of the block's mux, so this is the stock path as on a stock board): the receiver's port's
+ * voltage0 and voltage1, or the second port's voltage2 and voltage3 (raw_port), at the same rates either way. A design
+ * that keeps other channels on gives wider samples: the port's two are picked out of each (raw_pick). */
 static int raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, long *after, char *err, size_t cap)
 {
     iio_t *s = (iio_t *)d;
+    struct iio_channel *const ci = s->raw_from == 2 ? s->rx2_i : s->rx_i, *const cq = s->raw_from == 2 ? s->rx2_q : s->rx_q;
     for (unsigned i = 0; i < iio_device_get_channels_count(s->rxd); i++) {
         struct iio_channel *c = iio_device_get_channel(s->rxd, i);
         if (iio_channel_is_scan_element(c))
             iio_channel_disable(c);
     }
-    iio_channel_enable(s->rx_i);
-    iio_channel_enable(s->rx_q);
+    iio_channel_enable(ci);
+    iio_channel_enable(cq);
+    const ssize_t size = iio_device_get_sample_size(s->rxd);
+    if (size < (ssize_t)(2 * sizeof(int16_t))) {
+        snprintf(err, cap, "the receive DMA's samples are %zd bytes with one port's channels on", size);
+        return -1;
+    }
+    const long step = (long)size;
     /* two blocks at least: a refill hands the block before back to the DMA, so it never runs dry before the last
      * block's read and the flag means a gap; with one, nothing's queued once it's full and the flag goes up at once */
-    const long all = n + RAW_GUARD, blocks = (all + RAW_BLOCK - 1) / RAW_BLOCK < 2 ? 2 : (all + RAW_BLOCK - 1) / RAW_BLOCK, len = ((all + blocks - 1) / blocks + 1023) & ~1023L; /* whole DMA bursts */
+    const long most = RAW_BLOCK * 4 / step; /* the same bytes a block when its samples are wider */
+    const long all = n + RAW_GUARD, blocks = (all + most - 1) / most < 2 ? 2 : (all + most - 1) / most, len = ((all + blocks - 1) / blocks + 1023) & ~1023L; /* whole DMA bursts */
     iio_device_set_kernel_buffers_count(s->rxd, (unsigned)blocks);
     s->rxb = iio_device_create_buffer(s->rxd, (size_t)len, false);
     if (!s->rxb) {
         char e[100];
         iio_strerror(errno, e, sizeof e);
-        snprintf(err, cap, "%ld DMA blocks of %.0f MB: %s", blocks, (double)len * 4 / 1e6, e);
+        snprintf(err, cap, "%ld DMA blocks of %.0f MB: %s", blocks, (double)len * (double)step / 1e6, e);
+        return -1;
+    }
+    /* where the port's I and Q are in a sample, as libiio lays this buffer out */
+    const ptrdiff_t at_i = (const char *)iio_buffer_first(s->rxb, ci) - (const char *)iio_buffer_start(s->rxb),
+                    at_q = (const char *)iio_buffer_first(s->rxb, cq) - (const char *)iio_buffer_start(s->rxb);
+    if (iio_buffer_step(s->rxb) != (ptrdiff_t)step || at_i < 0 || at_q < 0 || at_i + 2 > step || at_q + 2 > step) {
+        snprintf(err, cap, "the receive DMA's samples aren't laid out as their %ld bytes say", step);
+        rx_pause(d);
         return -1;
     }
     const bool status = iio_device_reg_write(s->rxd, ADC_DMA_STATUS, 4) == 0; /* clear it */
+    if (d->raw_flowing) /* the buffer's made: the DMA runs, the guard's samples first */
+        d->raw_flowing((double)RAW_GUARD / rate);
     iio_context_set_timeout(s->ctx, (unsigned)((double)len / rate * 1000) + 5000);
     long got = 0, skip = RAW_GUARD; /* the first samples: what the FIFOs held from before */
     int rc = 0;
     for (long b = 0; b < blocks && got < n; b++) {
         const ssize_t r = iio_buffer_refill(s->rxb);
-        if (r < (ssize_t)len * 4) {
-            snprintf(err, cap, "DMA block %ld of %ld gave %zd bytes of %ld", b + 1, blocks, r, len * 4);
+        if (r < (ssize_t)(len * step)) {
+            snprintf(err, cap, "DMA block %ld of %ld gave %zd bytes of %ld", b + 1, blocks, r, len * step);
             rc = -1;
             break;
         }
         long k = len - skip;
         if (k > n - got)
             k = n - got;
-        memcpy(out + 2 * got, (const int16_t *)iio_buffer_start(s->rxb) + 2 * skip, (size_t)k * 4);
+        raw_pick((const char *)iio_buffer_start(s->rxb) + skip * step, (size_t)step, (size_t)at_i, (size_t)at_q, k,
+                 out + 2 * got);
         got += k, skip = 0;
         *after = len - k; /* in the last block, past those kept */
     }
@@ -256,6 +395,64 @@ static int raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, long 
     }
     rx_pause(d);
     return rc;
+}
+
+/* A raw capture's port (rdofradio_dev.h). The second port's gain is its own (ad9361-phy's voltage1); the receiver's
+ * port keeps its gain and its gain control through it. */
+static int raw_port(rdofradio_dev_t *d, int port, double gain_db, double *got_db, char *err, size_t cap)
+{
+    iio_t *s = (iio_t *)d;
+    if (port != 2) { /* the receiver's again; the second port as it was found */
+        s->raw_from = 1;
+        if (!s->was2)
+            return 0;
+        s->was2 = false;
+        const bool manual = !strcmp(s->was2_mode, "manual");
+        ssize_t r = iio_channel_attr_write(s->rx2_ch, "gain_control_mode", s->was2_mode);
+        if (r >= 0 && manual && isfinite(s->was2_gain))
+            r = iio_channel_attr_write_double(s->rx2_ch, "hardwaregain", s->was2_gain);
+        if (r < 0) {
+            fail(d, "the second port's gain", (int)r);
+            snprintf(err, cap, "%s", d->error);
+            return -1;
+        }
+        return 0;
+    }
+    if (!s->rx2_ch || !s->rx2_i || !s->rx2_q) {
+        snprintf(err, cap, "this device has one receive port");
+        return -1;
+    }
+    if (!isfinite(gain_db)) {
+        snprintf(err, cap, "the second port needs a gain");
+        return -1;
+    }
+    if (!s->was2) {
+        const ssize_t m = iio_channel_attr_read(s->rx2_ch, "gain_control_mode", s->was2_mode, sizeof s->was2_mode);
+        if (m < 0) {
+            fail(d, "the second port's gain control", (int)m);
+            snprintf(err, cap, "%s", d->error);
+            return -1;
+        }
+        s->was2_mode[strcspn(s->was2_mode, "\r\n")] = 0;
+        if (iio_channel_attr_read_double(s->rx2_ch, "hardwaregain", &s->was2_gain) < 0)
+            s->was2_gain = NAN;
+        s->was2 = true;
+    }
+    ssize_t r = iio_channel_attr_write(s->rx2_ch, "gain_control_mode", "manual");
+    if (r >= 0)
+        r = iio_channel_attr_write_double(s->rx2_ch, "hardwaregain", gain_db);
+    if (r < 0) {
+        fail(d, "the second port's gain", (int)r);
+        snprintf(err, cap, "%s", d->error);
+        return -1;
+    }
+    double g = NAN;
+    if (iio_channel_attr_read_double(s->rx2_ch, "hardwaregain", &g) < 0)
+        g = NAN;
+    if (got_db)
+        *got_db = g;
+    s->raw_from = 2;
+    return 0;
 }
 
 static void fpga_rate(struct iio_device *dev, bool output, long long rate);
@@ -287,15 +484,24 @@ static int raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got, 
             return -1;
         }
         s->tuned = true;
+        s->cur_rate = s->was_rate, s->cur_lo = s->was_lo;
     }
-    if (rate > 0 && llround(rate) != s->was_rate &&
-        (set_rate(d, llround(rate)) || put_ll(d, s->rx_ch, "rf_bandwidth", llround(rate)))) {
-        snprintf(err, cap, "rate %.0f: %s", rate, d->error);
-        return -1;
+    /* a rate change takes the AD9363 about 1.5 s: only when it changes */
+    if (rate > 0 && llround(rate) != s->cur_rate) {
+        s->cur_rate = 0; /* not known if it fails half way */
+        if (set_rate(d, llround(rate)) || put_ll(d, s->rx_ch, "rf_bandwidth", llround(rate))) {
+            snprintf(err, cap, "rate %.0f: %s", rate, d->error);
+            return -1;
+        }
+        s->cur_rate = llround(rate);
     }
-    if (lo_hz > 0 && put_ll(d, s->rx_lo, "frequency", llround(lo_hz))) {
-        snprintf(err, cap, "RX LO %.0f: %s", lo_hz, d->error);
-        return -1;
+    if (lo_hz > 0 && llround(lo_hz) != s->cur_lo) {
+        s->cur_lo = 0;
+        if (put_ll(d, s->rx_lo, "frequency", llround(lo_hz))) {
+            snprintf(err, cap, "RX LO %.0f: %s", lo_hz, d->error);
+            return -1;
+        }
+        s->cur_lo = llround(lo_hz);
     }
     long long g = 0;
     *got = iio_channel_attr_read_longlong(s->rx_ch, "sampling_frequency", &g) < 0 ? rate : (double)g;
@@ -348,7 +554,8 @@ static int rx_resume(rdofradio_dev_t *d)
         fail(d, "receive buffer", errno);
         return -1;
     }
-    return 0;
+    s->r_left = 0;
+    return s->dual ? dual_check(d) : 0;
 }
 
 static double mono_s(void)
@@ -490,6 +697,25 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         s->rx_i = iio_device_find_channel(s->rxd, "voltage0", false);
         s->rx_q = iio_device_find_channel(s->rxd, "voltage1", false);
     }
+    /* the second receive port: there when the chip runs in its two-receiver mode and the design has its channels */
+    if (s->phy && s->rxd) {
+        s->rx2_ch = iio_device_find_channel(s->phy, "voltage1", false);
+        s->rx2_i = iio_device_find_channel(s->rxd, "voltage2", false);
+        s->rx2_q = iio_device_find_channel(s->rxd, "voltage3", false);
+        if (!s->rx2_ch || !s->rx2_i || !s->rx2_q || !iio_channel_is_scan_element(s->rx2_i) ||
+            !iio_channel_is_scan_element(s->rx2_q) || !iio_channel_find_attr(s->rx2_ch, "hardwaregain") ||
+            !iio_channel_find_attr(s->rx2_ch, "gain_control_mode"))
+            s->rx2_ch = s->rx2_i = s->rx2_q = NULL;
+    }
+    s->raw_from = 1;
+    d->rx_ports = 1;
+    if (s->rx_lo) { /* "[70000000 1 6000000000]": the driver's LO range (an AD9363 set up as an AD9364 goes to 70 MHz) */
+        char fa[64];
+        double lo, st, hi;
+        if (iio_channel_attr_read(s->rx_lo, "frequency_available", fa, sizeof fa) > 0 &&
+            sscanf(fa, " [%lf %lf %lf]", &lo, &st, &hi) == 3)
+            d->lo_min_hz = lo, d->lo_max_hz = hi;
+    }
     if (s->txd) {
         s->tx_i = iio_device_find_channel(s->txd, "voltage0", true);
         s->tx_q = iio_device_find_channel(s->txd, "voltage1", true);
@@ -562,7 +788,19 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         d->read_words = rd_words;
         d->rx_pause = rx_pause, d->raw_fill = raw_fill, d->rx_resume = rx_resume, d->raw_tune = raw_tune,
         d->raw_untune = raw_untune, d->tx_restart = tx_restart;
+        if (s->rx2_ch) /* port 2: a raw capture's, or both ports streaming with the block off (rx_dual) */
+            d->rx_ports = 2, d->raw_port = raw_port, d->rx_dual = rx_dual, d->read2 = rd2, d->rx_gain2 = rx_gain2,
+            d->set_rx_gain2 = set_rx_gain2;
+    } else if (su->rx_ports >= 2 && s->rx2_ch) { /* both ports from the start */
+        iio_channel_enable(s->rx_i);
+        iio_channel_enable(s->rx_q);
+        iio_channel_enable(s->rx2_i);
+        iio_channel_enable(s->rx2_q);
+        s->dual = true;
+        d->rx_streams = 2, d->read2 = rd2, d->rx_gain2 = rx_gain2, d->set_rx_gain2 = set_rx_gain2;
     } else {
+        if (su->rx_ports >= 2)
+            fprintf(stderr, "iio: one receive port here (not the chip's two-receiver mode): port 1 alone\n");
         iio_channel_enable(s->rx_i);
         iio_channel_enable(s->rx_q);
     }
@@ -571,7 +809,7 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         iio_channel_enable(s->tx_i);
         iio_channel_enable(s->tx_q);
     }
-    s->len = s->rx_len = stream_len(su->stream, d->rate);
+    s->len = s->rx_len = s->len_plain = stream_len(su->stream, d->rate);
     d->tx_rate = d->rate;
     if (su->tx_interp > 1) {
         /* the transmit stream at rate / tx_interp, in buffers of about 5 ms: the queue (two), the one being filled,
@@ -585,7 +823,7 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
     if (su->words_rate > 0) {
         /* 10 ms of the channelizer's words a receive buffer */
         const size_t n = (size_t)(su->words_rate / 100);
-        s->rx_len = n < 512 ? 512 : (n + 63) / 64 * 64;
+        s->rx_len = s->words_len = n < 512 ? 512 : (n + 63) / 64 * 64;
     }
     if (!s->rx_only)
         d->tx_block = (int)s->len, d->tx_nbuf = TX_BUFFERS - 1, d->tx_room = tx_room; /* the one being filled */

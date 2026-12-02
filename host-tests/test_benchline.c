@@ -28,6 +28,18 @@
 #include "rdof/mmdvm.h"
 #include "rdof/pdu.h"
 
+/* D-STAR's header CRC (CRC-16/X-25), for a test header */
+static uint16_t dstar_crc(const uint8_t *p, size_t n)
+{
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= p[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0x8408) : (uint16_t)(crc >> 1);
+    }
+    return (uint16_t)~crc;
+}
+
 static int checks, failures;
 
 #define CHECK(cond, ...)                                                                                     \
@@ -68,9 +80,28 @@ static struct {
     bool trusted;          /* the window says so, with a die temperature (test_track) */
     bool unsettled;        /* the die temperature hasn't settled yet (test_track) */
     int holds;             /* ticks that asked for the correction to be held */
+    rdof_bl_t *probe;      /* test_burst_lock: a burst handed in from another thread during a window read */
+    volatile int probe_done;
 } ft = {.center = NAN, .gain = NAN};
+static void *probe_burst(void *arg)
+{
+    const rdof_bl_burst_t b = {.ch = 1, .t = 1.8e9, .dt = RDOF_BL_VOICE_SYNC, .slot = 1, .family = 1, .cc = 1};
+    rdof_bl_burst(arg, &b);
+    ft.probe_done = 1;
+    return NULL;
+}
 static void f_window(void *ctx, rdof_bl_window_t *w)
 {
+    if (ft.probe) { /* the engine's lock is held here: the DSP's burst mustn't wait for it */
+        rdof_bl_t *pb = ft.probe;
+        ft.probe = NULL;
+        pthread_t th;
+        pthread_create(&th, NULL, probe_burst, pb);
+        for (int i = 0; i < 1000 && !ft.probe_done; i++)
+            usleep(1000);
+        CHECK(ft.probe_done, "a burst handed in while the engine's lock is held went in at once");
+        pthread_detach(th); /* stuck until the lock goes, when it does wait: test_burst_lock waits for it after */
+    }
     const double c = isnan(ft.center) ? 438.225e6 : ft.center;
     const bool running = ft.down <= 0;
     if (!running)
@@ -110,11 +141,15 @@ static int f_tx_bands(void *ctx, double (*out)[2], int max)
     out[0][0] = 144e6, out[0][1] = 148e6;
     return 1;
 }
-static long f_iq_read(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
+static rdof_bl_ring_t ring2; /* port 2's history (test_dual) */
+static long f_iq_read(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
-    return rdof_bl_ring_read(&ring, sc, out, n, oldest, next);
+    return rdof_bl_ring_read(rx_port == 2 ? &ring2 : &ring, sc, out, n, oldest, next);
 }
-static long f_iq_filled(void *ctx, uint64_t sc, long n) { return rdof_bl_ring_filled(&ring, sc, n); }
+static long f_iq_filled(void *ctx, int rx_port, uint64_t sc, long n)
+{
+    return rdof_bl_ring_filled(rx_port == 2 ? &ring2 : &ring, sc, n);
+}
 static double f_utc(void *ctx) { return 1.8e9; }
 static const char *f_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap)
 {
@@ -130,7 +165,7 @@ static const char *f_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, c
     snprintf(ft.who, sizeof ft.who, "%s", who);
     return NULL;
 }
-static int f_tune_state(void *ctx, char *why, size_t cap)
+static int f_tune_state(void *ctx, int rx_port, char *why, size_t cap)
 {
     if (ft.polls > 0) {
         ft.polls--;
@@ -157,7 +192,7 @@ static int f_tune_state(void *ctx, char *why, size_t cap)
     ft.kind = 0;
     return 1;
 }
-static void f_untune(void *ctx) { ft.kind = 2, ft.polls = 1, ft.untunes++; }
+static void f_untune(void *ctx, int rx_port) { ft.kind = 2, ft.polls = 1, ft.untunes++; }
 static double f_sc_utc(void *ctx, uint64_t sc) { return 1.8e9 + (double)sc / 768000; }
 static const char *f_can_tx(void *ctx) { return can_tx ? NULL : "no bench.tx"; }
 
@@ -417,6 +452,29 @@ static rdof_bl_platform_t plat_offset(void)
     return p;
 }
 
+#if defined(RDOF_RUST) && RDOF_RUST
+/* The same bench, one whose transmitter sends a lead before a voice call */
+static struct {
+    int n, at[8], kind[8], symbols[8];
+    const char *refuse;
+} leads;
+static const char *f_tx_lead(void *ctx, const rdof_keylead_t *l, double *ks)
+{
+    if (leads.refuse)
+        return leads.refuse;
+    if (leads.n < 8)
+        leads.at[leads.n] = offs.pushes, leads.kind[leads.n] = l->kind, leads.symbols[leads.n++] = l->symbols;
+    *ks = rdof_keylead_key_to_sync_s(l, 4.0);
+    return NULL;
+}
+static rdof_bl_platform_t plat_lead(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.tx_lead = f_tx_lead;
+    return p;
+}
+#endif
+
 /* ── helpers ── */
 
 /* Everything c has to send, as text (binary payloads kept, NULs and all). */
@@ -492,7 +550,7 @@ static void test_ops(void)
               strstr(out, "\"tx\":null,\"tx_bands\":[[144.000000,148.000000]]"),
           "info: %s", out);
     CHECK(strstr(out, "{\"freq\":438.112500,\"ch\":1,\"id\":\"CH2\",\"in_window\":true,\"listed\":true,"
-                      "\"caps\":[\"rx\",\"dmr\",\"iq\",\"mmdvm_tx\",\"sdr_tx\"],\"claimed_by\":null}") &&
+                      "\"caps\":[\"rx\",\"dmr\",\"iq\",\"mmdvm_tx\",\"sdr_tx\"],\"claimed_by\":null,\"rx_port\":1}") &&
               strstr(out, "{\"freq\":438.600000,\"ch\":null,\"id\":\"\",\"in_window\":false"),
           "info's channels: %s", out);
     CHECK(strstr(out, "\"name\":\"bench \\\"one\\\"\"") && strstr(out, "\"kind\":\"sdrmodem\"") &&
@@ -517,7 +575,7 @@ static void test_ops(void)
     c = ask(bl, req, now);
     rdof_bl_tick(bl, now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "{\"claimed\":[438.112500],\"window\":{\"enabled\":true") && rdof_bl_finished(bl, c),
+    CHECK(strstr(out, "{\"claimed\":[438.112500],\"rx_port\":1,\"window\":{\"enabled\":true") && rdof_bl_finished(bl, c),
           "claim: %s", out);
     rdof_bl_closed(bl, c, now);
     snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125], \"wait_max\": 5}", id2);
@@ -665,7 +723,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true}"), "info names the features: %.300s", out);
+    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.6}", now);
     drain(bl, c, out, sizeof out);
@@ -1141,12 +1199,14 @@ static void test_chan(bool run)
 
 /* ── a bursts stream's envelope: segments with their edges, tied to their bursts ── */
 
+static int env_tick_ms = 10; /* a tick every this many ms of signal */
 static size_t env_run(rdof_bl_t *bl, int c, double *now, double ms, float amp, char *all, size_t total, size_t cap)
 {
+    static long put_ms; /* across calls: a tick interval longer than a call's signal spans calls */
     for (double t = 0; t < ms - 0.5; t += 1) {
         put_tone(1, -112500, amp);
-        if (((long)t + 1) % 10 == 0) {
-            *now += 0.01;
+        if (++put_ms % env_tick_ms == 0) {
+            *now += env_tick_ms / 1000.0;
             rdof_bl_tick(bl, *now);
             total += drain(bl, c, all + total, cap - total);
         }
@@ -1160,6 +1220,78 @@ static void env_burst_at(rdof_bl_t *bl, uint64_t start_sc, double t)
     rdof_bl_burst_t b = {.ch = 1, .t = t, .pos48 = (int64_t)(start_sc / 16), .level_dbfs = -10, .dt = 1, .family = 1,
                          .cc = 2};
     rdof_bl_burst(bl, &b);
+}
+
+/* A W12's envelope: a 2 s history, the floor from 1 s back, a 1.5 s key-up of bursts with --ramp, a tick every
+ * tick_ms. It keeps up: no gap in its outputs. A W12's line ticks came up to 0.6 s apart, and at 0.5 s of input a
+ * tick its envelope fell behind the history 0.8 s into a key-up (2026-11-30) */
+static void test_envelope_keyup(int tick_ms)
+{
+    const uint32_t rng0 = rng; /* the noise after it as without it: a later test's thresholds were set on that */
+    env_tick_ms = tick_ms;
+    rdof_bl_t *bl = rdof_bl_new(&PLAT);
+    double now = 2600;
+    static char all[1 << 20];
+    rdof_bl_ring_init(&ring, 2 * 768000);
+    put_tone(2000, 0, 0);
+    int c = ask(bl, "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":5,\"envelope\":true,\"ramp\":true}", now);
+    size_t total = drain(bl, c, all, sizeof all);
+    total = env_run(bl, c, &now, 1700, 0, all, total, sizeof all);
+    for (int k = 0; k < 25; k++) {
+        const uint64_t s = ring.w;
+        total = env_run(bl, c, &now, 28, 0.3f, all, total, sizeof all);
+        env_burst_at(bl, s, 1.8e9 + 0.06 * k);
+        total = env_run(bl, c, &now, 32, 0, all, total, sizeof all);
+    }
+    total = env_run(bl, c, &now, 1000, 0, all, total, sizeof all);
+    for (int i = 0; i < 400 && !strstr(all, "{\"done\""); i++) {
+        now += 0.01;
+        put_tone(10, 0, 0);
+        rdof_bl_tick(bl, now);
+        total += drain(bl, c, all + total, sizeof all - total);
+    }
+    const char *done = strstr(all, "{\"done\"");
+    char v[64];
+    CHECK(done && field(done, "gap_samples", v, sizeof v) && atol(v) == 0, "no gap: %.1500s", done ? done : all);
+    CHECK(done && strstr(done, "\"reader\":{\"out_waits\":0,") && field(done, "slack_min_ms", v, sizeof v) &&
+              atof(v) > 100, "ticks %d ms apart: the reader kept ahead: %.1500s", tick_ms, done ? done : all);
+    int n = 0;
+    for (const char *p = all; (p = strstr(p, "{\"segment\"")); p++)
+        n += !!strstr(p, "\"open_start\":false") && strstr(p, "\"open_start\":false") < strchr(p, '\n');
+    CHECK(n == 25, "ticks %d ms apart: 25 whole segments, got %d", tick_ms, n);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_ring_free(&ring);
+    rdof_bl_free(bl);
+    env_tick_ms = 10;
+    rng = rng0;
+}
+
+/* A burst from the DSP doesn't wait for a tick: a tick holds the engine's lock through a trigger's work (an
+ * envelope's 0.5 s of input on a W12, its DSP stalled and its input ring overflowed) */
+static void test_burst_lock(void)
+{
+    rdof_bl_t *bl = rdof_bl_new(&PLAT);
+    const double now = 1000;
+    int c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.1125, \"seconds\": 10}", now);
+    /* a burst queued: the tick reads the window for it under the lock, and another comes in from the probe then */
+    const rdof_bl_burst_t b = {.ch = 1, .t = 1.8e9 - 0.06, .dt = RDOF_BL_VOICE_SYNC, .slot = 1, .family = 1, .cc = 1};
+    rdof_bl_burst(bl, &b);
+    ft.probe_done = 0;
+    ft.probe = bl;
+    rdof_bl_tick(bl, now);
+    for (int i = 0; i < 1000 && !ft.probe_done; i++)
+        usleep(1000);
+    CHECK(!ft.probe && ft.probe_done, "the probe ran");
+    ft.probe = NULL;
+    rdof_bl_tick(bl, now + 0.1);
+    static char out[1 << 14];
+    drain(bl, c, out, sizeof out);
+    int n = 0;
+    for (const char *q = out; (q = strstr(q, "\"sync\":\"MS_VOICE\"")); q++)
+        n++;
+    CHECK(n == 2, "both bursts came out: %s", out);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_free(bl);
 }
 
 static void test_envelope(void)
@@ -1245,14 +1377,48 @@ static void put_fsk_burst(const uint8_t raw[33], double off_hz, float amp, doubl
     }
 }
 
-static void test_ramp(void)
+/* A record's "trace" or "tail": its t0_ms, dt_ms and points; false when it isn't an object */
+static bool trace_of(const char *rec, const char *name, double *t0, double *dt, float *db, int cap, int *n)
+{
+    char pat[32], v[64];
+    snprintf(pat, sizeof pat, "\"%s\":{", name);
+    const char *p = strstr(rec, pat);
+    if (!p || !field(p, "t0_ms", v, sizeof v))
+        return false;
+    *t0 = atof(v);
+    *dt = field(p, "dt_ms", v, sizeof v) ? atof(v) : 0;
+    p = strstr(p, "\"db\":[");
+    if (!p)
+        return false;
+    p += 6;
+    for (*n = 0; *p && *p != ']' && *n < cap; (*n)++) {
+        char *e;
+        db[*n] = strtof(p, &e);
+        if (e == p)
+            return false;
+        p = *e == ',' ? e + 1 : e;
+    }
+    return *p == ']';
+}
+
+/* Where a trace first (up) or last (down: first going under) crosses level, in ms; NAN none */
+static double trace_cross(double t0, double dt, const float *db, int n, double level, bool up)
+{
+    for (int i = 0; i + 1 < n; i++)
+        if (up ? db[i] < level && db[i + 1] >= level : db[i] >= level && db[i + 1] < level)
+            return t0 + dt * (i + (level - db[i]) / (db[i + 1] - db[i]));
+    return NAN;
+}
+
+static void test_ramp(bool trace)
 {
     rdof_bl_t *bl = rdof_bl_new(&PLAT);
     double now = 2600;
     static char all[1 << 18];
     rdof_bl_ring_init(&ring, 768000);
     put_tone(300, 0, 0);
-    int c = ask(bl, "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":2,\"ramp\":true,\"floor_s\":0.2,\"env_bw\":20000}", now);
+    int c = ask(bl, trace ? "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":2,\"ramp\":true,\"trace\":true,\"floor_s\":0.2,\"env_bw\":20000}"
+                          : "{\"op\":\"bursts\",\"freq\":438.1125,\"seconds\":2,\"ramp\":true,\"floor_s\":0.2,\"env_bw\":20000}", now);
     size_t total = drain(bl, c, all, sizeof all);
     CHECK(strstr(all, "{\"ready\""), "ready: %s", all);
     total = env_run(bl, c, &now, 100, 0, all, total, sizeof all);
@@ -1288,6 +1454,33 @@ static void test_ramp(void)
                   fabs(dev - 1944) < 200 && strstr(p, "\"slot\":1") && strstr(p, "\"pre_db\":["),
               "burst %d: settled %.2f overshoot %.2f -3 dB at %.3f align %.3f dev %.0f: %s", n, settled, over, r3, align, dev, p);
         CHECK(strstr(p, n ? "\"first\":false" : "\"first\":true"), "the first of the run: %s", p);
+        if (trace) { /* the envelope about each edge, on the figures' own clock: 768 kS/s over 16 is 48 kS/s */
+            static float db[400];
+            double t0 = 0, dt = 0;
+            int m = 0;
+            const double f3 = field(strstr(p, "\"fall_ms\""), "-3", v, sizeof v) ? atof(v) : 99;
+            CHECK(trace_of(p, "trace", &t0, &dt, db, 400, &m), "a trace: %.300s", p);
+            CHECK(fabs(dt - 1 / 48.0) < 1e-6 && t0 >= -4.0 && t0 < -4.0 + dt + 1e-4 && m >= 288 && m <= 289 &&
+                      t0 + dt * (m - 1) <= 2.0 + 1e-4 && t0 + dt * m > 2.0,
+                  "burst %d trace: -4 to +2 ms at 48 kS/s: t0 %.4f dt %.6f n %d", n, t0, dt, m);
+            float lo = 0, pk = -99;
+            for (int i = 0; i < m; i++) {
+                lo = db[i] < lo ? db[i] : lo;
+                pk = db[i] > pk ? db[i] : pk;
+            }
+            const double x3 = trace_cross(t0, dt, db, m, -3, true);
+            CHECK(db[0] < -25 && lo >= -60 && fabs(pk - over) < 0.11 && fabs(x3 - r3) < 0.06,
+                  "burst %d trace: quiet before (%.1f, least %.1f), the overshoot's peak (%.1f, %.2f), -3 dB where rise_ms has it (%.3f, %.3f)",
+                  n, (double)db[0], (double)lo, (double)pk, over, x3, r3);
+            CHECK(trace_of(p, "tail", &t0, &dt, db, 400, &m), "a tail: %.300s", p);
+            const double y3 = trace_cross(t0, dt, db, m, -3, false);
+            CHECK(fabs(dt - 1 / 48.0) < 1e-6 && t0 >= -2.0 && t0 < -2.0 + dt + 1e-4 && m >= 288 && m <= 289 &&
+                      fabs(db[0]) < 1.5 && db[m - 1] < -25 && fabs(y3 - f3) < 0.06,
+                  "burst %d tail: -2 to +4 ms: t0 %.4f dt %.6f n %d, on %.1f, off %.1f, -3 dB at %.3f (fall_ms %.3f)", n, t0, dt, m,
+                  (double)db[0], (double)db[m - 1], y3, f3);
+        } else {
+            CHECK(!strstr(p, "\"trace\"") && !strstr(p, "\"tail\""), "no trace unless asked: %.300s", p);
+        }
         if (e)
             *e = '\n';
     }
@@ -1301,15 +1494,23 @@ static void test_ramp(void)
 
 /* ── a raw capture: the ADC's own samples, made in the background, one at a time ── */
 
-static struct { int starts, polls, closes, ready_after, fail, tone; long n; } raw_f;
+static struct { int starts, polls, closes, ready_after, fail, tone, flow; long n; } raw_f;
 
 static double raw_f_fs, raw_f_center;
 
 static double raw_f_gain;
 
-static int f_raw_start(void *ctx, double seconds, double fs, double center, double gain, char *err, size_t cap)
+/* the fake's receive ports, the port the last capture asked, and what it says back (0 and NAN: nothing) */
+static int raw_f_ports = 1, raw_f_port, raw_f_port_back;
+static double raw_f_gain_back = NAN;
+static long raw_f_peak;
+
+static int f_raw_ports(void *ctx) { return raw_f_ports; }
+
+static int f_raw_start(void *ctx, double seconds, double fs, double center, double gain, int rx_port, char *err,
+                       size_t cap)
 {
-    raw_f_gain = gain;
+    raw_f_gain = gain, raw_f_port = rx_port;
     if (raw_f.fail) {
         snprintf(err, cap, "no room");
         return -1;
@@ -1321,16 +1522,27 @@ static int f_raw_start(void *ctx, double seconds, double fs, double center, doub
 
 static int f_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap)
 {
-    if (++raw_f.polls < raw_f.ready_after)
+    if (++raw_f.polls < raw_f.ready_after) {
+        if (raw_f.flow && raw_f.polls >= raw_f.flow) /* its samples being taken */
+            *o = (rdof_bl_raw_t){.fs = raw_f_fs > 0 ? raw_f_fs : 19872000, .t0 = 1.8e9 - 0.5, .full_scale = 2048,
+                                  .center_hz = isfinite(raw_f_center) ? raw_f_center : 438e6, .gain_db = NAN};
         return 0;
+    }
     *o = (rdof_bl_raw_t){.n = raw_f.n ? raw_f.n : 50000, .clipped = 1000, .fs = raw_f_fs > 0 ? raw_f_fs : 19872000, .t0 = 1.8e9, .full_scale = 2048, .bits = 12,
-                          .center_hz = isfinite(raw_f_center) ? raw_f_center : 438e6};
+                          .center_hz = isfinite(raw_f_center) ? raw_f_center : 438e6,
+                          .rx_port = raw_f_port_back, .gain_db = raw_f_gain_back, .peak = raw_f_peak};
     return 1;
 }
 
 /* tone: a carrier at 445.0 MHz (the capture tuned to 445.24) keyed 1 s in, 1000 counts; a count of noise before */
+static void f_raw_fsk(long at, int16_t *out, long n);
+
 static void f_raw_read(void *ctx, long at, int16_t *out, long n)
 {
+    if (raw_f.tone == 2) {
+        f_raw_fsk(at, out, n);
+        return;
+    }
     if (raw_f.tone) {
         for (long i = 0; i < n; i++) {
             const long j = at + i;
@@ -1350,6 +1562,59 @@ static void f_raw_close(void *ctx) { raw_f.closes++; }
 /* the raw bursts stream's decoder: what it was fed, and one burst 100 ms after the key-up */
 static struct { int resets, flushes; long fed, on_n; double on_sum, off_max; bool sent; } dm;
 
+/* tone 2: two 4FSK bursts on 445.0 MHz in a capture at raw_f_fs, their first symbols' leading edges FSK_AT48[] outputs
+ * (48 kS/s) in, 1000 counts, keyed over 0.5 ms (linear in dB from -60) ending 0.25 ms before the first symbol and off
+ * the same way from 0.25 ms after the last; a count of noise elsewhere */
+static const long FSK_AT48[2] = {14400, 17280};
+static uint8_t fsk_raw[33];
+static int fsk_sent;
+
+static void f_raw_fsk(long at, int16_t *out, long n)
+{
+    static double cum[133];
+    static bool made;
+    const double sps = raw_f_fs / 4800, off = 445.0e6 - raw_f_center;
+    if (!made) {
+        made = true;
+        for (int i = 0; i < 33; i++)
+            fsk_raw[i] = (uint8_t)(i * 37 + 11);
+        for (int k = 0; k < 132; k++) {
+            const int dib = (fsk_raw[k / 4] >> (6 - 2 * (k % 4))) & 3;
+            cum[k + 1] = cum[k] + 2 * M_PI * (dib == 1 ? 3 : dib == 0 ? 1 : dib == 2 ? -1 : -3) * 648.0 / 4800;
+        }
+    }
+    for (long i = 0; i < n; i++) {
+        const long j = at + i;
+        double a = 0, ph = 2 * M_PI * off * (double)j / raw_f_fs;
+        for (int b = 0; b < 2; b++) {
+            const double u = ((double)j - (double)FSK_AT48[b] * raw_f_fs / 48000) / sps; /* in symbols */
+            const double ms = u / 4.8, end = 132 / 4.8;
+            if (ms < -0.75 || ms >= end + 0.75)
+                continue;
+            const double db = ms < -0.25 ? -60 * (-0.25 - ms) / 0.5 : ms > end + 0.25 ? -60 * (ms - end - 0.25) / 0.5 : 0;
+            const int k = u < 0 ? 0 : u >= 132 ? 131 : (int)u;
+            a = 1000 * pow(10, db / 20);
+            ph += u < 0 ? 0 : u >= 132 ? cum[132] : cum[k] + (cum[k + 1] - cum[k]) * (u - k);
+        }
+        out[2 * i] = (int16_t)(lround(a * cos(ph)) + (j & 1) * 2 - 1);
+        out[2 * i + 1] = (int16_t)(lround(a * sin(ph)) + (j & 2) - 1);
+    }
+}
+
+/* and its decoder: each burst once its samples are in, at its first symbol's center */
+static int f_fsk_demod(int n, rdof_bl_burst_t *out, int cap)
+{
+    int nb = 0;
+    dm.fed += n;
+    while (fsk_sent < 2 && nb < cap && dm.fed > FSK_AT48[fsk_sent] + 1320 + 100) {
+        out[nb] = (rdof_bl_burst_t){.pos48 = FSK_AT48[fsk_sent] + 5, .dt = 1, .n = 0, .slot = 1 + fsk_sent, .family = 0,
+                                    .cc = 1, .level_dbfs = -6.3f};
+        memcpy(out[nb].raw, fsk_raw, 33);
+        nb++, fsk_sent++;
+    }
+    return nb;
+}
+
 static int f_raw_demod(void *ctx, bool reset, int cc, const float *iq, int n, rdof_bl_burst_t *out, int cap)
 {
     if (reset)
@@ -1358,6 +1623,8 @@ static int f_raw_demod(void *ctx, bool reset, int cc, const float *iq, int n, rd
         dm.flushes++;
         return 0;
     }
+    if (raw_f.tone == 2)
+        return f_fsk_demod(n, out, cap);
     for (int i = 0; i < n; i++) {
         const long k = dm.fed + i;
         const double m = hypot(iq[2 * i], iq[2 * i + 1]);
@@ -1405,6 +1672,10 @@ static void test_raw_bursts(void)
         all[total] = 0;
     }
     CHECK(raw_f_gain == 40, "its gain to the receiver: %.1f", raw_f_gain);
+    CHECK(raw_f_port == 1, "the receiver's own port when none is asked: %d", raw_f_port);
+    CHECK(strstr(all, "\"seconds\":2.000,\"rx_port\":1,\"gain\":40.0}"), "the ready names the port and gain: %.300s", all);
+    CHECK(strstr(all, "\"bits\":12,\"rx_port\":1,\"gain\":40.0,\"peak_dbfs\":null}}"),
+          "captured: the port and gain asked where the receiver says nothing, no peak: %.400s", all);
     CHECK(raw_f.starts == 1 && raw_f_fs == 2400000 && fabs(raw_f_center - 445.24e6) < 1,
           "a capture at 2.4 MS/s (a multiple of 48 kS/s) tuned above: %d %.0f %.0f", raw_f.starts, raw_f_fs, raw_f_center);
     CHECK(strstr(all, "\"ready\"") && strstr(all, "\"raw\":true,\"fs\":2400000.0,\"center\":445.240000"), "ready: %.300s", all);
@@ -1424,9 +1695,222 @@ static void test_raw_bursts(void)
     CHECK(done && strstr(done, "\"bursts\":1,\"reason\":\"time\"") && strstr(done, "\"complete\":true") &&
               strstr(done, "\"ramp\":{\"measured\":") && strstr(done, "\"rate\":48000.0"),
           "done: %s", done ? done : all);
+    CHECK(done && strstr(done, ",\"rx_port\":1,\"gain\":40.0"), "done names the port and gain: %s", done ? done : all);
     CHECK(raw_f.closes == 1, "the capture's memory back at once: %d", raw_f.closes);
     rdof_bl_closed(bl, c, now);
     CHECK(raw_f.closes == 1, "and not again: %d", raw_f.closes);
+    CHECK(!strstr(all, "\"trace\""), "no trace unless asked: %.300s", all);
+    rdof_bl_ring_free(&ring);
+    rdof_bl_free(bl);
+}
+
+/* "trace" on a raw capture at 1.2 MS/s: each ramp record carries the envelope about the burst's start and its end */
+static void test_raw_trace(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.raw_start = f_raw_start, p.raw_state = f_raw_state, p.raw_read = f_raw_read, p.raw_close = f_raw_close;
+    p.raw_demod = f_raw_demod;
+    rdof_bl_t *bl = rdof_bl_new(&p);
+    double now = 3000;
+    static char all[1 << 20];
+    rdof_bl_ring_init(&ring, 768000);
+    put_tone(10, 0, 0);
+    memset(&raw_f, 0, sizeof raw_f);
+    memset(&dm, 0, sizeof dm);
+    fsk_sent = 0;
+    raw_f.tone = 2, raw_f.n = 600000, raw_f.ready_after = 2;
+    int c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, all, sizeof all);
+    CHECK(strstr(all, "\"bursts_trace\":true"), "info names it: %.400s", all);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":0.5,\"raw\":true,\"ramp\":true,\"trace\":true,\"rate\":1200000,"
+                "\"floor_s\":0.2}", now);
+    size_t total = 0;
+    all[0] = 0;
+    for (int i = 0; i < 200 && !strstr(all, "{\"done\""); i++) {
+        rdof_bl_tick(bl, now += 0.01);
+        total += drain(bl, c, all + total, sizeof all - total - 1);
+        all[total] = 0;
+    }
+    CHECK(raw_f_fs == 1200000, "the capture's rate: %.0f", raw_f_fs);
+    CHECK(is_json_lines(all), "not JSON lines: %.2000s", all);
+    const char *done = strstr(all, "{\"done\"");
+    CHECK(done && strstr(done, "\"ramp\":{\"measured\":2,\"lost\":0,\"dropped\":0,"), "both measured: %.600s", done ? done : all);
+    int n = 0;
+    char v[64];
+    for (char *q = all; (q = strstr(q, "{\"ramp\"")); q++, n++) {
+        char *e = strchr(q, '\n');
+        if (e)
+            *e = 0;
+        static float db[400];
+        double t0 = 0, dt = 0;
+        int m = 0;
+        const size_t len = strlen(q);
+        const double r3 = field(q, "-3", v, sizeof v) ? atof(v) : 99, r30 = field(q, "-30", v, sizeof v) ? atof(v) : 99;
+        const double f3 = field(strstr(q, "\"fall_ms\""), "-3", v, sizeof v) ? atof(v) : 99;
+        CHECK(len > 3000 && len < 7168, "burst %d: a record of %zu bytes", n, len);
+        CHECK(trace_of(q, "trace", &t0, &dt, db, 400, &m) && strstr(q, "\"dt_ms\":0.020833,"), "a trace at 48 kS/s: %.300s", q);
+        CHECK(t0 >= -4.0 && t0 < -4.0 + dt + 1e-4 && m >= 288 && m <= 289, "burst %d trace: t0 %.4f n %d", n, t0, m);
+        const double x3 = trace_cross(t0, dt, db, m, -3, true), x30 = trace_cross(t0, dt, db, m, -30, true);
+        /* keyed over 0.5 ms to 0.25 ms before the first symbol: -3 dB 0.275 ms before it, -30 dB 0.5 ms */
+        CHECK(fabs(x3 + 0.275) < 0.08 && fabs(x3 - r3) < 0.06 && fabs(x30 + 0.5) < 0.08 && fabs(x30 - r30) < 0.06,
+              "burst %d trace: -3 dB at %.3f (rise_ms %.3f), -30 dB at %.3f (rise_ms %.3f)", n, x3, r3, x30, r30);
+        CHECK(db[0] < -40 && db[0] >= -60 && fabs(db[m - 1]) < 1.0, "burst %d trace: off %.1f, on %.1f", n, (double)db[0],
+              (double)db[m - 1]);
+        CHECK(trace_of(q, "tail", &t0, &dt, db, 400, &m), "a tail: %.300s", q);
+        const double y3 = trace_cross(t0, dt, db, m, -3, false);
+        CHECK(t0 >= -2.0 && t0 < -2.0 + dt + 1e-4 && m >= 288 && m <= 289 && fabs(y3 - 0.275) < 0.08 && fabs(y3 - f3) < 0.06 &&
+                  fabs(db[0]) < 1.0 && db[m - 1] < -40,
+              "burst %d tail: t0 %.4f n %d, -3 dB at %.3f (fall_ms %.3f), on %.1f, off %.1f", n, t0, m, y3, f3, (double)db[0],
+              (double)db[m - 1]);
+        if (e)
+            *e = '\n';
+    }
+    CHECK(n == 2, "%d ramp records: %.3000s", n, all);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_ring_free(&ring);
+    rdof_bl_free(bl);
+}
+
+/* A raw capture's ready waits until its samples are being taken (a rate change restarts the receiver first), with the
+ * first one's t0; a receiver that never says so: ready when it's in, ahead of the samples */
+static void test_raw_ready_late(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.raw_start = f_raw_start, p.raw_state = f_raw_state, p.raw_read = f_raw_read, p.raw_close = f_raw_close;
+    p.raw_demod = f_raw_demod;
+    rdof_bl_t *bl = rdof_bl_new(&p);
+    double now = 5000;
+    static char all[1 << 20];
+    for (int flow = 6; flow >= 0; flow -= 6) {
+        memset(&raw_f, 0, sizeof raw_f);
+        raw_f.n = 1000, raw_f.ready_after = 12, raw_f.flow = flow;
+        const int c = ask(bl, "{\"op\":\"capture\",\"freq\":445.0,\"seconds\":0.001,\"raw\":true,\"rate\":520834}", now);
+        size_t total = 0;
+        all[0] = 0;
+        int said = -1;
+        for (int i = 0; i < 100 && !strstr(all, "{\"done\""); i++) {
+            rdof_bl_tick(bl, now += 0.01);
+            total += drain(bl, c, all + total, sizeof all - total - 1);
+            all[total] = 0;
+            if (said < 0 && strstr(all, "\"ready\""))
+                said = raw_f.polls;
+        }
+        const char *r = strstr(all, "{\"ready\"");
+        if (flow) {
+            CHECK(said == flow, "ready at poll %d, the samples taken from %d: %.300s", said, flow, all);
+            CHECK(r && !strncmp(r, "{\"ready\":1799999999.500000,", 27) && strstr(r, "\"fs\":520834.000"), "its t0: %.200s", r);
+        } else {
+            CHECK(said == 12, "ready at poll %d: when it's in, 12", said);
+            CHECK(r && !strncmp(r, "{\"ready\":1800000000.000000,", 27), "the capture's t0: %.200s", r);
+        }
+        CHECK(r == all, "the ready first: %.200s", all);
+        rdof_bl_closed(bl, c, now);
+    }
+    rdof_bl_free(bl);
+}
+
+/* one request, ticked until it's done or refused: all it sent, text */
+static const char *raw_run(rdof_bl_t *bl, const char *req, double *now, char *all, size_t cap)
+{
+    const int c = ask(bl, req, *now);
+    size_t total = 0;
+    all[0] = 0;
+    for (int i = 0; i < 400 && !strstr(all, "{\"done\"") && !strstr(all, "\"error\""); i++) {
+        rdof_bl_tick(bl, *now += 0.01);
+        total += drain(bl, c, all + total, cap - total - 1);
+        all[total] = 0;
+        for (size_t k = 0; k < total; k++) /* a capture's samples hold zero bytes: text is looked for past them */
+            if (!all[k])
+                all[k] = ' ';
+    }
+    rdof_bl_closed(bl, c, *now);
+    return all;
+}
+
+/* "rx_port": a raw capture from the front end's second receive port, at a fixed gain */
+static void test_raw_rx_port(void)
+{
+    rdof_bl_platform_t p = PLAT;
+    p.raw_start = f_raw_start, p.raw_state = f_raw_state, p.raw_read = f_raw_read, p.raw_close = f_raw_close;
+    p.raw_demod = f_raw_demod;
+    double now = 3100;
+    static char all[1 << 20];
+    char info[4096];
+    rdof_bl_ring_init(&ring, 768000);
+    put_tone(10, 0, 0);
+    memset(&raw_f, 0, sizeof raw_f);
+    raw_f.ready_after = 2, raw_f.n = 4800;
+    /* a front end with one port (no raw_ports, or 1): port 1 is the receiver's own, port 2 isn't there */
+    rdof_bl_t *bl = rdof_bl_new(&p);
+    int c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, info, sizeof info);
+    CHECK(strstr(info, "\"capture_raw\":true,\"bursts_raw\":true,") && strstr(info, "\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false},\"rx_ports\":1,"),
+          "one port: %.300s",
+          strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
+    rdof_bl_closed(bl, c, now);
+    raw_run(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2,\"gain\":10}", &now, all,
+            sizeof all);
+    CHECK(strstr(all, "\"unsupported\"") && strstr(all, "one receive port") && raw_f.starts == 0,
+          "a capture from a port that isn't there: %.300s", all);
+    raw_run(bl, "{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":1,\"raw\":true,\"rx_port\":2,\"gain\":10}", &now, all,
+            sizeof all);
+    CHECK(strstr(all, "\"unsupported\"") && raw_f.starts == 0, "a bursts stream from one: %.300s", all);
+    raw_run(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":1}", &now, all, sizeof all);
+    CHECK(raw_f.starts == 1 && raw_f_port == 1 && strstr(all, "\"raw\":true,\"rx_port\":1,\"gain\":"),
+          "port 1 is the receiver's own: %d %d %.300s", raw_f.starts, raw_f_port, all);
+    rdof_bl_free(bl);
+    /* two ports */
+    p.raw_ports = f_raw_ports, raw_f_ports = 2;
+    bl = rdof_bl_new(&p);
+    c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, info, sizeof info);
+    CHECK(strstr(info, "\"bursts_raw\":true,") && strstr(info, "\"rx_port\":true,\"rx_port_stream\":false,\"measure\":false},\"rx_ports\":2,"), "two ports: %.300s",
+          strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
+    rdof_bl_closed(bl, c, now);
+    raw_f.starts = 0;
+    static const char *const bad[][2] = {
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":3,\"gain\":10}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":0,\"gain\":10}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":1.5,\"gain\":10}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":\"2\",\"gain\":10}", "bad_request"},
+        /* the second port runs at a fixed gain: none given, or the settings' "auto", is refused */
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2}", "bad_request"},
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2,\"gain\":\"auto\"}", "bad_request"},
+        {"{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":1,\"raw\":true,\"rx_port\":2}", "bad_request"},
+        /* the receiver's own stream is its own port's */
+        {"{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"rx_port\":2,\"gain\":10}", "unsupported"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        raw_run(bl, bad[i][0], &now, all, sizeof all);
+        CHECK(strstr(all, "\"error\"") && strstr(all, bad[i][1]) && raw_f.starts == 0, "%s: %s, not %.200s", bad[i][0],
+              bad[i][1], all);
+    }
+    /* a capture from port 2: the port and gain to the receiver, and back as the receiver says it made it */
+    raw_f_port_back = 2, raw_f_gain_back = 9.0, raw_f_peak = 1024;
+    raw_run(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":0.001,\"raw\":true,\"rx_port\":2,\"gain\":10}", &now, all,
+            sizeof all);
+    CHECK(raw_f.starts == 1 && raw_f_port == 2 && raw_f_gain == 10, "port 2 at 10 dB to the receiver: %d %d %.1f",
+          raw_f.starts, raw_f_port, raw_f_gain);
+    CHECK(strstr(all, "\"raw\":true,\"rx_port\":2,\"gain\":9.0}"), "the ready: the gain the chip took: %.300s", all);
+    const char *done = strstr(all, "{\"done\"");
+    char v[64];
+    CHECK(done && field(done, "rx_port", v, sizeof v) && atoi(v) == 2 && field(done, "gain", v, sizeof v) &&
+              fabs(atof(v) - 9.0) < 0.01 && field(done, "peak_dbfs", v, sizeof v) && fabs(atof(v) + 6.02) < 0.01 &&
+              field(done, "clip_pct", v, sizeof v),
+          "done: the port, the gain the chip took and the peak (half scale): %s", done ? done : all);
+    /* the same for a bursts stream: ready, captured and done */
+    memset(&dm, 0, sizeof dm);
+    raw_f.tone = 1, raw_f.n = 2400000;
+    raw_run(bl, "{\"op\":\"bursts\",\"freq\":445.0,\"seconds\":1,\"raw\":true,\"rx_port\":2,\"gain\":12.5}", &now, all,
+            sizeof all);
+    CHECK(raw_f.starts == 2 && raw_f_port == 2 && raw_f_gain == 12.5, "bursts: port 2 at 12.5 dB: %d %d %.1f", raw_f.starts,
+          raw_f_port, raw_f_gain);
+    CHECK(strstr(all, "\"seconds\":1.000,\"rx_port\":2,\"gain\":9.0}"), "its ready: %.300s", all);
+    CHECK(strstr(all, "\"bits\":12,\"rx_port\":2,\"gain\":9.0,\"peak_dbfs\":-6.02}}"), "its captured: %.500s", all);
+    done = strstr(all, "{\"done\"");
+    CHECK(done && strstr(done, ",\"rx_port\":2,\"gain\":9.0"), "its done: %s", done ? done : all);
+    raw_f_ports = 1, raw_f_port_back = 0, raw_f_gain_back = NAN, raw_f_peak = 0;
     rdof_bl_ring_free(&ring);
     rdof_bl_free(bl);
 }
@@ -2383,6 +2867,90 @@ static int run_ob(rdof_bl_t *bl, const char *req, double *now, char *out, size_t
 
 /* bench_tx --offset-hz and --offset-sweep: refused where the carrier can't move or the job's wrong; a sweep's steps
  * set before their first burst, each with a step record; a constant offset for every call. */
+#if defined(RDOF_RUST) && RDOF_RUST
+/* A voice job's lead (bench-api.md 14.3): unsupported without the hook, its refusals, each call's before its first
+ * burst, its records. */
+static void test_lead(void)
+{
+    static char out[1 << 18];
+    double now = 7000;
+    memset(&tx, 0, sizeof tx);
+    memset(&offs, 0, sizeof offs);
+    memset(&leads, 0, sizeof leads);
+    rdof_bl_t *bl = rdof_bl_new(&PLAT);
+    int c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"voice\",\"freq\":438.1125,"
+                    "\"lead_ms\":100}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "sends no lead"), "no tx_lead: %s", out);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_free(bl);
+
+    const rdof_bl_platform_t pl = plat_lead();
+    bl = rdof_bl_new(&pl);
+    c = ask(bl, "{\"op\":\"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"noise\":false,\"lead\":true,"), "info: features.lead: %.200s", strstr(out, "features"));
+    rdof_bl_closed(bl, c, now);
+    static const char *const BAD[][3] = {
+        {"voice", "\"lead_ms\":2001", "0-2000"},
+        {"voice", "\"lead_ms\":-1", "0-2000"},
+        {"voice", "\"lead_ms\":\"100\"", "0-2000"},
+        {"voice", "\"lead\":\"idle\"", "needs lead_ms"},
+        {"voice", "\"lead\":\"tone\",\"lead_ms\":100", "carrier or idle"},
+        {"csbk", "\"lead_ms\":100", "voice jobs only"},
+    };
+    for (size_t k = 0; k < sizeof BAD / sizeof BAD[0]; k++) {
+        char req[300];
+        snprintf(req, sizeof req,
+                 "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"%s\",\"freq\":438.1125,%s}}", BAD[k][0],
+                 BAD[k][1]);
+        c = ask(bl, req, now);
+        drain(bl, c, out, sizeof out);
+        CHECK(strstr(out, "\"code\":\"bad_request\"") && strstr(out, BAD[k][2]), "%s: %s", BAD[k][1], out);
+        rdof_bl_closed(bl, c, now);
+    }
+
+    /* two calls, an idle lead of 600 ms each (MS: ten bursts a slot apart), handed over before each first burst */
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"voice\",\"freq\":438.1125,\"superframes\":1,"
+                "\"calls\":2,\"lead\":\"idle\",\"lead_ms\":600}}", now);
+    size_t no = 0;
+    for (int i = 0; i < 900 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        tx_air(bl, now, -1);
+        no = drain_all(bl, c, out, sizeof out, no);
+    }
+    CHECK(strstr(out, "\"exit\":0") && leads.n == 2 && leads.at[0] == 0 && leads.at[1] > 0 &&
+              leads.kind[0] == RDOF_LEAD_IDLE && leads.symbols[0] == 2880 && leads.symbols[1] == 2880,
+          "two calls, each with its lead (%d at %d, %d): %.600s", leads.n, leads.at[0], leads.at[1], out);
+    CHECK(strstr(out, "voice on 438.1125 MHz cc 2, an idle lead 600.0 ms") &&
+              strstr(out, "lead: idle for 600.0 ms before the first header, the key-up 614.6 ms before its sync"),
+          "the log names it: %.800s", out);
+    CHECK(count(out, "\\\"type\\\":\\\"lead\\\"") == 2 &&
+              strstr(out, "\\\"call\\\":2,\\\"lead\\\":\\\"idle\\\",\\\"lead_ms\\\":600.0,") &&
+              strstr(out, "\\\"key_to_sync_ms\\\":614.58}"),
+          "a lead record a call: %.1500s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* refused by the transmitter: the job fails before anything keys */
+    leads.refuse = "busy with another";
+    const int pushed = offs.pushes;
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"voice\",\"freq\":438.1125,\"superframes\":1,"
+                "\"lead_ms\":10}}", now);
+    no = 0;
+    for (int i = 0; i < 300 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        tx_air(bl, now, -1);
+        no = drain_all(bl, c, out, sizeof out, no);
+    }
+    CHECK(strstr(out, "\"exit\":1") && strstr(out, "can't send the lead: busy with another") && offs.pushes == pushed,
+          "refused: %.600s", out);
+    rdof_bl_closed(bl, c, now);
+    rdof_bl_free(bl);
+}
+#endif
+
 static void test_offset(void)
 {
     static char out[1 << 18];
@@ -2860,9 +3428,20 @@ static void test_repeater(void)
     CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "--mode p25"), "no P25 here: %s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
+                "\"mode\":\"m17\"}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "dmr, p25, nxdn, dstar or ysf"), "an unknown mode: %s", out);
+    rdof_bl_closed(bl, c, now);
+    /* one frequency: D-STAR's parrot only */
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.5,\"tx\":438.5,"
+                "\"mode\":\"p25\"}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "separate RX and TX frequencies"), "P25 on one frequency: %s", out);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.5,\"tx\":438.5,"
                 "\"mode\":\"dstar\"}}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "dmr, p25 or nxdn"), "an unknown mode: %s", out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "--mode dstar"), "no D-STAR here: %s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
                 "\"mode\":\"nxdn\",\"beacon\":2}}", now);
@@ -2873,12 +3452,13 @@ static void test_repeater(void)
 
     /* a platform whose modem runs them (rdofradio --mmdvm): info lists them, and a P25 job reports its frames */
     rdof_bl_platform_t pm = PLAT;
-    pm.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN);
+    pm.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
     bl = rdof_bl_new(&pm);
     memset(&rp, 0, sizeof rp);
     c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"repeater_modes\":[\"dmr\",\"p25\",\"nxdn\"]"), "info: %.400s", strstr(out, "repeater_modes"));
+    CHECK(strstr(out, "\"repeater_modes\":[\"dmr\",\"p25\",\"nxdn\",\"dstar\",\"ysf\"]"), "info: %.400s",
+          strstr(out, "repeater_modes"));
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.0625,\"tx\":438.1125,"
                 "\"mode\":\"p25\",\"seconds\":1,\"json\":true}}", now);
@@ -2908,6 +3488,93 @@ static void test_repeater(void)
     CHECK(sum && strstr(sum, "\\\"ldu1\\\": 2") && strstr(sum, "\\\"ldu2\\\": 2") &&
               strstr(sum, "\\\"hdu\\\": 1") && strstr(sum, "\\\"tdu\\\": 1") && strstr(sum, "\\\"lost\\\": 1"),
           "the P25 summary: %s", sum ? sum : "(none)");
+    rdof_bl_closed(bl, c, now);
+
+    /* a D-STAR parrot on one frequency: the header's fields, each voice frame's AMBE and slow data, the EOT. The
+       modem hears the input itself (rdofradio --mmdvm): no receiver channel there. */
+    rdof_bl_free(bl);
+    pm.rpt_own_rx = true;
+    bl = rdof_bl_new(&pm);
+    memset(&rp, 0, sizeof rp);
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.1125,\"tx\":438.1125,"
+                "\"mode\":\"dstar\",\"seconds\":1,\"json\":true}}", now);
+    rdof_bl_rpt_ev_t hd = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 77,
+                           .cmd = RDOF_MMDVM_DSTAR_HEADER, .frame_len = 41};
+    memcpy(hd.frame, "\0\0\0DIRECT  DIRECT  CQCQCQ  N4NQV   DM32", 39);
+    const uint16_t crc = dstar_crc(hd.frame, 39);
+    hd.frame[39] = (uint8_t)crc, hd.frame[40] = (uint8_t)(crc >> 8);
+    n = 0;
+    sent = false;
+    for (int i = 0; i < 300 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        if (rp.open && rp.polls > 2 && !sent) {
+            sent = true;
+            rp.ev[rp.nev++] = hd;
+            hd.frame[30] ^= 1; /* a second header, its CRC failing */
+            rp.ev[rp.nev++] = hd;
+            for (int k = 0; k < 3; k++) {
+                rdof_bl_rpt_ev_t f = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 70 + k,
+                                      .cmd = RDOF_MMDVM_DSTAR_DATA, .frame_len = 12};
+                for (int b = 0; b < 12; b++)
+                    f.frame[b] = (uint8_t)(0x10 * k + b);
+                rp.ev[rp.nev++] = f;
+            }
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = -1,
+                                                 .cmd = RDOF_MMDVM_DSTAR_EOT};
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_KEY, .keyed = true};
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_KEY, .keyed = false};
+        }
+        n = drain_all(bl, c, out, sizeof out, n);
+    }
+    CHECK(rp.cfg.mode == RDOF_MODE_DSTAR && rp.cfg.rx_hz == 438112500 && rp.cfg.tx_hz == 438112500 &&
+              strstr(out, "\"exit\":0"), "the D-STAR job: mode %d %.300s", rp.cfg.mode, out);
+    CHECK(strstr(out, "rfg D-STAR parrot 438.1125 MHz"), "its log: %.600s", out);
+#if defined(RDOF_RUST) && RDOF_RUST
+    CHECK(strstr(out, "\\\"my\\\": \\\"N4NQV   \\\", \\\"sfx\\\": \\\"DM32\\\", \\\"ur\\\": \\\"CQCQCQ  \\\"") &&
+              strstr(out, "\\\"crc_ok\\\": true") && strstr(out, "\\\"crc_ok\\\": false"),
+          "the headers: %.2000s", out);
+#endif
+    CHECK(strstr(out, "\\\"ambe\\\": \\\"101112131415161718\\\", \\\"sd\\\": \\\"191a1b\\\", \\\"rssi\\\": 71") &&
+              strstr(out, "\\\"eot\\\": true"), "the voice frames: %.2000s", out);
+    sum = strstr(out, "\\\"summary\\\"");
+    CHECK(sum && strstr(sum, "\\\"mode\\\": \\\"dstar\\\", \\\"headers\\\": 2, \\\"frames\\\": 3, \\\"eot\\\": 1"),
+          "the D-STAR summary: %s", sum ? sum : "(none)");
+#if defined(RDOF_RUST) && RDOF_RUST
+    CHECK(sum && strstr(sum, "\\\"crc_bad\\\": 1"), "a bad CRC counted: %s", sum ? sum : "(none)");
+#endif
+    rdof_bl_closed(bl, c, now);
+    /* a YSF parrot: each frame as hex, the summary's frame count */
+    memset(&rp, 0, sizeof rp);
+    c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.1125,\"tx\":438.1125,"
+                "\"mode\":\"ysf\",\"seconds\":1,\"json\":true}}", now);
+    n = 0;
+    sent = false;
+    for (int i = 0; i < 300 && !rdof_bl_finished(bl, c); i++) {
+        now += 0.01;
+        rdof_bl_tick(bl, now);
+        if (rp.open && rp.polls > 2 && !sent) {
+            sent = true;
+            for (int k = 0; k < 3; k++) {
+                rdof_bl_rpt_ev_t f = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 50 + k,
+                                      .cmd = RDOF_MMDVM_YSF_DATA, .frame_len = 121};
+                f.frame[0] = 1;
+                for (int b = 1; b < 121; b++)
+                    f.frame[b] = (uint8_t)(k + b);
+                rp.ev[rp.nev++] = f;
+            }
+            rp.ev[rp.nev++] = (rdof_bl_rpt_ev_t){.kind = RDOF_BL_RPT_LOST};
+        }
+        n = drain_all(bl, c, out, sizeof out, n);
+    }
+    CHECK(rp.cfg.mode == RDOF_MODE_YSF && rp.cfg.rx_hz == 438112500 && strstr(out, "\"exit\":0"),
+          "the YSF job: mode %d %.300s", rp.cfg.mode, out);
+    CHECK(strstr(out, "rfg YSF parrot 438.1125 MHz"), "its log: %.600s", out);
+    CHECK(strstr(out, "\\\"mode\\\": \\\"ysf\\\", \\\"hex\\\": \\\"030405") &&
+              strstr(out, "797a\\\", \\\"rssi\\\": 52"), "the YSF frames: %.3000s", out);
+    sum = strstr(out, "\\\"summary\\\"");
+    CHECK(sum && strstr(sum, "\\\"mode\\\": \\\"ysf\\\", \\\"frames\\\": 3, \\\"lost\\\": 1"),
+          "the YSF summary: %s", sum ? sum : "(none)");
     rdof_bl_closed(bl, c, now);
     rdof_bl_free(bl);
 }
@@ -3504,6 +4171,249 @@ static const char *f_cannot_all(void *ctx, const char *what)
 
 /* A bench with a modem in place of the SDR's transmitter: the station and what it can't do, in info and each job's
  * refusal */
+/* ── two receive ports (test_dual): port 1 the fake's 4 channels, port 2 a tune's taps alone ── */
+
+static struct {
+    double center, gain2, taps2[RDOF_BL_TAPS];
+    int ntaps2, ntaps1;
+    rdof_bl_tune_t asked[3]; /* the last asked on each port */
+    int kind[3], polls[3];   /* 1 a tune, 2 an untune, on each port */
+    int tunes[3], untunes[3];
+} fd;
+static void d_window(void *ctx, rdof_bl_window_t *w)
+{
+    f_window(ctx, w);
+    w->center_hz = fd.center, w->lo_hz = fd.center - 0.3e6, w->hi_hz = fd.center + 0.3e6;
+    w->ports = 2, w->gain2_db = fd.gain2, w->agc2 = false, w->mode = "software";
+    w->taps_known = true, w->taps_free = 4 - fd.ntaps1, w->taps2_free = RDOF_BL_TAPS - fd.ntaps2;
+}
+static int d_freqs(void *ctx, rdof_bl_freq_t *out, int max)
+{
+    int n = f_freqs(ctx, out, max);
+    for (int i = 0; i < fd.ntaps2 && n < max; i++, n++) {
+        out[n] = (rdof_bl_freq_t){.freq_hz = fd.taps2[i], .ch = 100 + i, .rx_port = 2,
+                                  .caps = RDOF_BL_CAP_RX | RDOF_BL_CAP_DMR | RDOF_BL_CAP_IQ};
+        snprintf(out[n].id, sizeof out[n].id, "P2T%d", i + 1);
+    }
+    return n;
+}
+static const char *d_tune(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap)
+{
+    const int p = t->rx_port == 2 ? 2 : 1;
+    fd.asked[p] = *t;
+    if (p == 1 && t->keep_center && isfinite(t->center_hz) && fabs(t->center_hz - fd.center) > 1) {
+        snprintf(why, cap, "port 2 is in use: the center stays at %.4f MHz", fd.center / 1e6);
+        return "busy";
+    }
+    fd.kind[p] = 1, fd.polls[p] = 1, fd.tunes[p]++;
+    return NULL;
+}
+static int d_tune_state(void *ctx, int rx_port, char *why, size_t cap)
+{
+    const int p = rx_port == 2 ? 2 : 1;
+    if (fd.polls[p] > 0) {
+        fd.polls[p]--;
+        return 0;
+    }
+    const rdof_bl_tune_t *t = &fd.asked[p];
+    if (fd.kind[p] == 1 && p == 2) {
+        fd.ntaps2 = t->ntaps < 0 ? fd.ntaps2 : t->ntaps;
+        memcpy(fd.taps2, t->taps_hz, sizeof fd.taps2);
+        if (isfinite(t->gain_db))
+            fd.gain2 = t->gain_db;
+    } else if (fd.kind[p] == 1) {
+        if (t->center_hz > 0)
+            fd.center = t->center_hz;
+        fd.ntaps1 = t->ntaps < 0 ? fd.ntaps1 : t->ntaps;
+    } else if (fd.kind[p] == 2 && p == 2) {
+        fd.ntaps2 = 0, fd.gain2 = 35;
+    } else if (fd.kind[p] == 2) {
+        fd.center = 438.225e6, fd.ntaps1 = 0;
+    }
+    fd.kind[p] = 0;
+    return 1;
+}
+static void d_untune(void *ctx, int rx_port)
+{
+    const int p = rx_port == 2 ? 2 : 1;
+    fd.kind[p] = 2, fd.polls[p] = 1, fd.untunes[p]++;
+}
+
+static void test_dual(void)
+{
+    /* one port: rx_port 2 is refused on a receive op */
+    rdof_bl_t *one = rdof_bl_new(&PLAT);
+    char out[65536], req[512], ida[16] = "", idb[16] = "";
+    double now = 100;
+    int c = ask(one, "{\"op\": \"bursts\", \"freq\": 438.1125, \"rx_port\": 2}", now);
+    drain(one, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "one receive port"), "one port: %s", out);
+    rdof_bl_closed(one, c, now);
+    rdof_bl_free(one);
+
+    memset(&fd, 0, sizeof fd);
+    fd.center = 438.225e6, fd.gain2 = 35;
+    rdof_bl_platform_t pd = PLAT;
+    pd.window = d_window, pd.freqs = d_freqs, pd.tune = d_tune, pd.tune_state = d_tune_state, pd.untune = d_untune;
+    rdof_bl_t *bl = rdof_bl_new(&pd);
+    rdof_bl_ring_init(&ring, 768000);
+    rdof_bl_ring_init(&ring2, 768000);
+    float iq[2000];
+    for (int i = 0; i < 2000; i++)
+        iq[i] = 0.25f * (float)((i % 7) - 3) / 3;
+    long clipped = 0;
+    for (int k = 0; k < 4; k++)
+        rdof_bl_ring_put(&ring, iq, 1000, &clipped), rdof_bl_ring_put(&ring2, iq, 1000, &clipped);
+
+    /* info: both ports, each its gain and spare channels */
+    c = ask(bl, "{\"op\": \"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"port_mode\":\"software\",\"ports_max\":2,\"ports\":[{\"rx_port\":1,\"gain\":20.0,\"agc\":false,\"tune\":null,"
+                      "\"taps_free\":4,\"requests\":0},{\"rx_port\":2,\"gain\":35.0,\"agc\":false,\"tune\":null,"
+                      "\"taps_free\":8,\"requests\":0}]") &&
+              strstr(out, "\"rx_port\":true,\"rx_port_stream\":true,\"measure\":false}"),
+          "info's ports: %s", out);
+    rdof_bl_closed(bl, c, now);
+    const int sa = ask(bl, "{\"op\": \"session\", \"label\": \"rx1\"}", now);
+    drain(bl, sa, out, sizeof out);
+    field(out, "session", ida, sizeof ida);
+    const int sb = ask(bl, "{\"op\": \"session\", \"label\": \"rx2\"}", now);
+    drain(bl, sb, out, sizeof out);
+    field(out, "session", idb, sizeof idb);
+
+    /* claims by (port, frequency): a on port 1 and b on port 2 at once, on the same frequency */
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125]}", ida);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"claimed\":[438.112500],\"rx_port\":1,"), "a's claim: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125], \"rx_port\": 2}", idb);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"claimed\":[438.112500],\"rx_port\":2,\"window\":{\"enabled\":true") &&
+              strstr(out, "\"gain\":35.0"),
+          "b's claim on port 2, at port 2's gain: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [438.1125], \"rx_port\": 2, "
+             "\"wait_max\": 0.05}", ida);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(!strstr(out, "\"claimed\""), "a's claim on port 2 waits for b's: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"claim\", \"session\": \"%s\", \"freqs\": [439.5], \"rx_port\": 2}", idb);
+    c = ask(bl, req, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"refused\""), "port 2 outside its window: %s", out);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\": \"status\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"freq\":438.112500,\"rx_port\":1,") && strstr(out, "\"freq\":438.112500,\"rx_port\":2,"),
+          "status names each claim's port: %s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* port 2's tune: taps and gain, never the center */
+    snprintf(req, sizeof req, "{\"op\": \"tune\", \"session\": \"%s\", \"rx_port\": 2, \"center\": 438.0}", idb);
+    c = ask(bl, req, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"bad_request\"") && strstr(out, "shares port 1's center"), "port 2's center: %s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* a's bursts on port 1; b's on port 2 where it has no channel: a tap of its own there, port 1 untouched */
+    snprintf(req, sizeof req, "{\"op\": \"bursts\", \"session\": \"%s\", \"freq\": 438.1125, \"seconds\": 30}", ida);
+    const int ba = ask(bl, req, now);
+    drain(bl, ba, out, sizeof out);
+    CHECK(strstr(out, "{\"ready\":") && !strstr(out, "rx_port"), "a's bursts: %s", out);
+    snprintf(req, sizeof req,
+             "{\"op\": \"bursts\", \"session\": \"%s\", \"freq\": 438.3, \"seconds\": 30, \"rx_port\": 2}", idb);
+    const int bb = ask(bl, req, now);
+    drain(bl, bb, out, sizeof out);
+    CHECK(strstr(out, "tuning the receiver (rx_port 2) to 438.3000 MHz") && fd.tunes[2] == 1 &&
+              fd.asked[2].rx_port == 2 && isnan(fd.asked[2].center_hz) && fd.asked[2].ntaps == 1 &&
+              fabs(fd.asked[2].taps_hz[0] - 438.3e6) < 1 && fd.tunes[1] == 0,
+          "b's tap on port 2: %s", out);
+    tick_for(bl, bb, &now, 10, out, sizeof out);
+    CHECK(strstr(out, "{\"ready\":") && strstr(out, "\"rx_port\":2}"), "b's bursts start on its tap: %s", out);
+    drain(bl, ba, out, sizeof out);
+    CHECK(!rdof_bl_finished(bl, ba), "a's bursts on port 1 run on: %s", out);
+    for (int i = 0; i < 4; i++) {
+        rdof_bl_burst_t b = {.ch = i % 2 ? 100 : 1, .t = 1.8e9 + 0.06 * i, .pos48 = 2880 * i + 40, .lag48 = 40,
+                             .level_dbfs = -40, .dt = 1, .slot = 1, .family = 1, .cc = 2};
+        b.raw[0] = (uint8_t)i;
+        rdof_bl_burst(bl, &b);
+    }
+    rdof_bl_tick(bl, now);
+    char ob[65536];
+    drain(bl, ba, out, sizeof out);
+    drain(bl, bb, ob, sizeof ob);
+    CHECK(strstr(out, "\"t_rel_ms\":0.000") && strstr(out, "\"t_rel_ms\":120.000") && !strstr(out, "\"t_rel_ms\":60") &&
+              strstr(ob, "\"t_rel_ms\":0.000") && strstr(ob, "\"t_rel_ms\":120.000"),
+          "each its own port's bursts: a %s\nb %s", out, ob);
+
+    /* a capture on port 2: its history, at its gain */
+    snprintf(req, sizeof req,
+             "{\"op\": \"capture\", \"session\": \"%s\", \"freq\": 438.3, \"seconds\": 0.001, \"pre_s\": 0.001, "
+             "\"rx_port\": 2}", idb);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"ready\":") && strstr(out, "\"rx_port\":2}"), "port 2's capture: %.300s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* a listen job on port 2's tap; a repeater job on port 2 refused */
+    snprintf(req, sizeof req, "{\"op\":\"run\",\"session\":\"%s\",\"rx_port\":2,\"job\":{\"tool\":\"bench_tx\","
+             "\"cmd\":\"listen\",\"freq\":438.3,\"seconds\":5}}", idb);
+    c = ask(bl, req, now);
+    rdof_bl_tick(bl, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"started\"") && strstr(out, "listening on 438.3000 MHz"), "a listen job on port 2: %.300s", out);
+    rdof_bl_closed(bl, c, now);
+    c = ask(bl, "{\"op\":\"run\",\"rx_port\":2,\"job\":{\"tool\":\"bench_repeater\",\"rx\":438.3,\"tx\":438.6,"
+                "\"cc\":1,\"seconds\":5}}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"unsupported\"") && strstr(out, "rx_port 2"), "a repeater on port 2: %.300s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* a moves port 1's center while b uses port 2: busy; a's taps alone keep it, and b's stream runs on */
+    snprintf(req, sizeof req, "{\"op\": \"tune\", \"session\": \"%s\", \"center\": 438.0}", ida);
+    c = ask(bl, req, now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"code\":\"busy\"") && strstr(out, "port 2 is in use") && fd.asked[1].keep_center,
+          "a's center: %s", out);
+    rdof_bl_closed(bl, c, now);
+    snprintf(req, sizeof req, "{\"op\": \"tune\", \"session\": \"%s\", \"taps\": [438.4]}", ida);
+    c = ask(bl, req, now);
+    tick_for(bl, c, &now, 10, out, sizeof out);
+    CHECK(strstr(out, "{\"tuned\":{\"session\":") && strstr(out, "\"rx_port\":1,") && !strstr(out, "P2T1"),
+          "a's taps: %s", out);
+    rdof_bl_closed(bl, c, now);
+    drain(bl, bb, ob, sizeof ob);
+    CHECK(!rdof_bl_finished(bl, bb), "b's bursts on port 2 run on through a's port 1 tune: %s", ob);
+    c = ask(bl, "{\"op\": \"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "{\"freq\":438.300000,\"ch\":100,\"id\":\"P2T1\"") && strstr(out, "\"rx_port\":2}") &&
+              strstr(out, "{\"rx_port\":2,\"gain\":35.0,\"agc\":false,\"tune\":{\"session\":null") == NULL &&
+              strstr(out, "\"for\":\"request\""),
+          "info: port 2's tap, and its tune the request's: %s", out);
+    rdof_bl_closed(bl, c, now);
+
+    /* b's request ends: port 2's tune goes back; port 1's stays a's */
+    rdof_bl_closed(bl, bb, now);
+    for (int i = 0; i < 5; i++)
+        rdof_bl_tick(bl, now += 0.02);
+    CHECK(fd.untunes[2] == 1 && fd.ntaps2 == 0 && fd.untunes[1] == 0, "port 2 untuned: %d %d", fd.untunes[2],
+          fd.untunes[1]);
+    rdof_bl_closed(bl, ba, now);
+    rdof_bl_closed(bl, sa, now);
+    for (int i = 0; i < 5; i++)
+        rdof_bl_tick(bl, now += 0.02);
+    CHECK(fd.untunes[1] == 1, "a's session ends: port 1 untuned");
+    rdof_bl_closed(bl, sb, now);
+    rdof_bl_free(bl);
+}
+
 static void test_modem_station(void)
 {
     static char out[1 << 16];
@@ -3989,10 +4899,17 @@ int main(int argc, char **argv)
         return serve(atoi(argv[2]), atof(argv[3]));
     test_ops();
     test_trigger();
+    test_burst_lock();
     test_envelope();
-    test_ramp();
+    test_envelope_keyup(10);
+    test_envelope_keyup(600);
+    test_ramp(false);
+    test_ramp(true);
     test_raw_capture();
     test_raw_bursts();
+    test_raw_trace();
+    test_raw_rx_port();
+    test_raw_ready_late();
     test_chan(false);
     test_chan(true);
     test_xtal();
@@ -4005,10 +4922,14 @@ int main(int argc, char **argv)
     test_late();
     test_run();
     test_offset();
+#if defined(RDOF_RUST) && RDOF_RUST
+    test_lead();
+#endif
     test_repeater();
     test_outbound();
     test_outbound_voice();
     test_tune();
+    test_dual();
     test_ipgw_op();
     test_zero_floor();
     test_ring_scale();
