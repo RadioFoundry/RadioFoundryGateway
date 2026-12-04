@@ -14,13 +14,16 @@
  *  - c4fm: the raised cosine (roll-off 0.2) times the shaping filter pi f T / sin(pi f T) (P25 phase 1's C4FM
  *    modulator): behind a one-symbol integrate-and-dump the response is the raised cosine, so the levels are exact at
  *    the symbol centers;
- *  - rrc: the square-root raised cosine (roll-off 0.2), for a receiver's matched RRC (DMR, NXDN);
+ *  - rrc: the square-root raised cosine (roll-off 0.2), for a receiver's matched RRC (DMR, dPMR, M17);
+ *  - nxdn: the square-root raised cosine times sin(pi f T) / (pi f T) (NXDN TS 1-A 3.4's transmit filter), for the
+ *    receive filter of its 3.5, the square-root raised cosine times (pi f T) / sin(pi f T): the two make the raised
+ *    cosine, so the levels are exact at the symbol centers behind it;
  *  - rc: the raised cosine itself, exact at the centers with no receive filter;
  *  - nrz: a rectangle one symbol long.
- * The pulse is a table over 16 symbols either side (RRC; 12 for c4fm and rc, whose tails fall faster), 64 points a
- * symbol, from the shape's spectrum (a numerical inverse Fourier transform), scaled so that its response at the
- * center behind the receive filter is exactly 1. Cut at 8 symbols, an RRC's tails put about 45 Hz of intersymbol
- * interference on DMR's levels.
+ * The pulse is a table over 16 symbols either side (rrc, nxdn; 12 for c4fm and rc, whose tails fall faster), 64
+ * points a symbol, from the shape's spectrum (a numerical inverse Fourier transform), scaled so that its response at
+ * the center behind the receive filter is exactly 1. Cut at 8 symbols, an RRC's tails put about 45 Hz of intersymbol
+ * interference on DMR's levels; nxdn's tails are as long (cut at 12, twice the ISI of 16).
  *
  * Peaks: C4FM at 1800 Hz reaches about 4400 Hz on random symbols (the raised cosine's overshoot times the shaping
  * filter's lift), over a W12's 4064 Hz. clip_hz limits the deviation (the report counts the samples cut); symbols
@@ -49,8 +52,10 @@ _Static_assert(PH == 64, "the render takes the phase row from the fraction's top
 #define MAX_BYTES (256u * 1024u) /* a million symbols: 218 s at 4800 */
 #define WAIT_S 2.0               /* for the symbols to come in before the first key-up */
 
-enum { SH_C4FM, SH_RRC, SH_RC, SH_NRZ, SH_GAUSS, SH_N };
-static const char *const shape_names[SH_N] = {"c4fm", "rrc", "rc", "nrz", "gauss"};
+enum { SH_C4FM, SH_RRC, SH_RC, SH_NRZ, SH_GAUSS, SH_NXDN, SH_N };
+static const char *const shape_names[SH_N] = {"c4fm", "rrc", "rc", "nrz", "gauss", "nxdn"};
+#define SH_NXDN_RX SH_N /* not a pulse: nxdn's receive filter (build_pulse's spectrum only) */
+#define SHAPES "c4fm, rrc, rc, nrz, gauss or nxdn"
 
 /* The raised cosine's spectrum (T = 1, area 1), roll-off a, at f >= 0 */
 static double rc_spec(double f, double a)
@@ -69,29 +74,20 @@ static double spec(int shape, double f, double a)
     const double h = rc_spec(f, a);
     if (shape == SH_RRC)
         return sqrt(h);
+    if (shape == SH_NXDN && f > 0)
+        return sqrt(h) * sin(RDOF_PI * f) / (RDOF_PI * f);
+    if (shape == SH_NXDN_RX && f > 0)
+        return sqrt(h) * (RDOF_PI * f) / sin(RDOF_PI * f);
+    if (shape == SH_NXDN || shape == SH_NXDN_RX)
+        return sqrt(h);
     if (shape == SH_C4FM && f > 0)
         return h * (RDOF_PI * f) / sin(RDOF_PI * f);
     return h;
 }
 
-/* g at t = i / PH, i = 0 .. TAB-1, scaled to 1 behind the shape's receive filter; a: the roll-off (c4fm, rrc, rc),
- * bt: the Gaussian's bandwidth-time product (gauss) */
-static void build_pulse(int shape, double a, double bt, float *g)
+/* g(t) = 2 * integral over 0 .. (1 + a) / 2 of spec(f) cos(2 pi f t) df, by Simpson's rule, at t = i / PH */
+static void ift(int shape, double a, float *g)
 {
-    if (shape == SH_NRZ) {
-        for (int i = 0; i < TAB; i++)
-            g[i] = i < PH / 2 ? 1.0f : i == PH / 2 ? 0.5f : 0.0f;
-        return;
-    }
-    if (shape == SH_GAUSS) { /* a one-symbol rectangle through the Gaussian (GMSK's): a long run reaches exactly 1 */
-        const double k = RDOF_PI * bt * sqrt(2 / log(2.0));
-        for (int i = 0; i < TAB; i++) {
-            const double t = (double)i / PH;
-            g[i] = (float)(0.5 * (erf(k * (t + 0.5)) - erf(k * (t - 0.5))));
-        }
-        return;
-    }
-    /* g(t) = 2 * integral over 0 .. (1 + a) / 2 of spec(f) cos(2 pi f t) df, by Simpson's rule */
     enum { NF = 240 };
     const double fmax = (1 + a) / 2, df = fmax / NF;
     float w[NF + 1];
@@ -104,10 +100,39 @@ static void build_pulse(int shape, double a, double bt, float *g)
             s += w[k] * cosf(2.0f * (float)RDOF_PI * (float)(k * df) * t);
         g[i] = s;
     }
+}
+
+/* g at t = i / PH, i = 0 .. TAB-1, scaled to 1 behind the shape's receive filter; a: the roll-off (c4fm, rrc, rc,
+ * nxdn), bt: the Gaussian's bandwidth-time product (gauss). False: no memory (nxdn's receive filter) */
+static bool build_pulse(int shape, double a, double bt, float *g)
+{
+    if (shape == SH_NRZ) {
+        for (int i = 0; i < TAB; i++)
+            g[i] = i < PH / 2 ? 1.0f : i == PH / 2 ? 0.5f : 0.0f;
+        return true;
+    }
+    if (shape == SH_GAUSS) { /* a one-symbol rectangle through the Gaussian (GMSK's): a long run reaches exactly 1 */
+        const double k = RDOF_PI * bt * sqrt(2 / log(2.0));
+        for (int i = 0; i < TAB; i++) {
+            const double t = (double)i / PH;
+            g[i] = (float)(0.5 * (erf(k * (t + 0.5)) - erf(k * (t - 0.5))));
+        }
+        return true;
+    }
+    ift(shape, a, g);
     /* the response at the center behind the receive filter: rc g(0); c4fm the mean over the middle symbol;
-     * rrc g convolved with itself at 0, the integral of g squared */
+     * rrc g convolved with itself at 0, the integral of g squared; nxdn g against its receive filter's pulse */
     double r = 0;
-    if (shape == SH_RC) {
+    if (shape == SH_NXDN) {
+        float *h = rdof_sdr_alloc(sizeof(float) * TAB);
+        if (!h)
+            return false;
+        ift(SH_NXDN_RX, a, h);
+        for (int i = -(TAB - 1); i < TAB; i++)
+            r += (double)g[abs(i)] * h[abs(i)];
+        r /= PH;
+        rdof_sdr_free(h);
+    } else if (shape == SH_RC) {
         r = g[0];
     } else if (shape == SH_C4FM) {
         for (int i = -PH / 2; i <= PH / 2; i++)
@@ -120,9 +145,13 @@ static void build_pulse(int shape, double a, double bt, float *g)
     }
     for (int i = 0; i < TAB; i++)
         g[i] = (float)(g[i] / r);
+    return true;
 }
 
-static int span_of(int shape) { return shape == SH_RRC ? 16 : shape == SH_NRZ ? 1 : shape == SH_GAUSS ? 4 : 12; }
+static int span_of(int shape)
+{
+    return shape == SH_RRC || shape == SH_NXDN ? 16 : shape == SH_NRZ ? 1 : shape == SH_GAUSS ? 4 : 12;
+}
 
 /* g(t), t in symbols, cut at span */
 static inline float pulse(const float *g, float t, int span)
@@ -254,7 +283,7 @@ static const char *fsk4_cfg(fsk4_tx_t *t, const rdof_jdoc_t *d, int job, char *w
         if (!strcmp(shape, shape_names[i]))
             t->shape = i;
     if (t->shape < 0)
-        return "fsk4 shape: c4fm, rrc, rc, nrz or gauss";
+        return "fsk4 shape: " SHAPES;
     t->rolloff = rdof_sig_num(d, job, "rolloff", ALPHA);
     t->bt = rdof_sig_num(d, job, "bt", 0.5);
     t->bits = (int)rdof_sig_num(d, job, "bits", t->shape == SH_GAUSS ? 1 : 2);
@@ -262,7 +291,8 @@ static const char *fsk4_cfg(fsk4_tx_t *t, const rdof_jdoc_t *d, int job, char *w
         return "fsk4 rolloff: 0.05-1; bt: 0.2-1; bits: 1 or 2";
     t->shb = t->bits == 1 ? 3 : 2;
     t->baud = rdof_sig_num(d, job, "baud", 4800);
-    t->dev_hz = rdof_sig_num(d, job, "dev_hz", t->shape == SH_RRC ? 1944 : t->shape == SH_GAUSS ? 1200 : 1800);
+    const double dev0 = t->shape == SH_RRC ? 1944 : t->shape == SH_NXDN ? 10 : t->shape == SH_GAUSS ? 1200 : 1800;
+    t->dev_hz = rdof_sig_num(d, job, "dev_hz", dev0);
     const double pct = rdof_sig_num(d, job, "dev_scale_pct", 100);
     if (!(pct > 0 && pct <= 200))
         return "fsk4 dev_hz: up to 5000; dev_scale_pct 1-200";
@@ -359,10 +389,10 @@ static void *fsk4_tx_new(const rdof_jdoc_t *d, int job, double fs, double *secon
     t->fs = fs;
     t->sps = fs / t->baud;
     t->span = span_of(t->shape);
-    build_pulse(t->shape, t->rolloff, t->bt, t->g);
     const int nt = 2 * t->span;
     t->rows = rdof_sdr_zalloc(sizeof(float) * (size_t)(PH + 1) * (size_t)nt);
-    if (!t->rows) {
+    if (!t->rows || !build_pulse(t->shape, t->rolloff, t->bt, t->g)) {
+        rdof_sdr_free(t->rows);
         snprintf(error, ecap, "no memory for a 4FSK transmitter");
         rdof_sdr_free(t->sym), rdof_sdr_free(t->ring), rdof_sdr_free(t->idle);
         rdof_sdr_free(t);
@@ -708,14 +738,15 @@ static size_t fsk4_tx_report(void *tx, char *out, size_t cap)
 
 /* ── receive ──
  *
- * The discriminator, then the receive filter (c4fm: a one-symbol integrate-and-dump; rrc: the matched RRC, cut at
- * RX_SPAN symbols; rc and nrz: none), a squelch on the power in 1 ms blocks, and a search for the client's sync
- * (Pearson correlation of symbol-spaced samples with the pattern) while the carrier is up. A sync sets the symbol
- * timing and the fit of the carrier offset and the level unit; each later one re-anchors both (P25 and NXDN repeat
- * theirs every frame, so the clocks' difference never builds up). Symbols are sliced from the sync's first on, until
- * the carrier drops; those after its last 1 ms block are dropped.
+ * The discriminator, then the receive filter (c4fm: a one-symbol integrate-and-dump; rrc: the matched RRC; nxdn:
+ * the RRC times (pi f T) / sin(pi f T), NXDN TS 1-A 3.5's; both cut at RX_SPAN symbols; rc and nrz: none), a
+ * squelch on the power in 1 ms blocks, and a search for the client's sync (Pearson correlation of symbol-spaced
+ * samples with the pattern) while the carrier is up. A sync sets the symbol timing and the fit of the carrier offset
+ * and the level unit; each later one re-anchors both (P25 and NXDN repeat theirs every frame, so the clocks'
+ * difference never builds up). Symbols are sliced from the sync's first on, until the carrier drops; those after its
+ * last 1 ms block are dropped.
  */
-#define RX_SPAN 4            /* RRC receive filter: symbols either side */
+#define RX_SPAN 4            /* RRC and nxdn receive filters: symbols either side */
 #define RX_HANG 3            /* 1 ms blocks under the squelch before the carrier is off */
 #define RX_CHUNK 1024        /* symbols a dibits record */
 #define RX_RING 4096         /* filtered samples kept (a power of 2) */
@@ -723,8 +754,8 @@ static size_t fsk4_tx_report(void *tx, char *out, size_t cap)
 #define SYNC_MAX 64
 #define RX_Q 32768           /* records waiting */
 
-enum { F_NONE, F_IAD, F_RRC };
-static const char *const filt_names[] = {"none", "iad", "rrc"};
+enum { F_NONE, F_IAD, F_RRC, F_NXDN, F_N };
+static const char *const filt_names[F_N] = {"none", "iad", "rrc", "nxdn"};
 enum { S_DISC = 1, S_FILT = 2 };
 
 typedef struct {
@@ -766,8 +797,8 @@ typedef struct {
     double tail_s, tail_ss, tail_lv[4]; /* trailing symbols near 0 (bare carrier): out of the stats if it ends so */
     double tail_v[4];
     int tail_n;
-    rx_sym_t post[4];            /* after 8 or more near 0: the carrier's death, as likely as not */
-    int npost;
+    rx_sym_t post[2 * RX_SPAN + 2]; /* after 8 or more near 0: the carrier's death, as likely as not */
+    int npost, post_max;            /* post_max: the filter's reach (4; rrc and nxdn the FIR's, its spike rings on) */
     uint64_t first_k;
     float cfo, unit;
     rx_sym_t pend[RX_PEND];
@@ -847,7 +878,7 @@ static void rx_commit(fsk4_rx_t *r, const rx_sym_t *s)
     r->chunk[r->nchunk / 4] |= (uint8_t)(bits[li] << (6 - 2 * (r->nchunk % 4)));
     if (fabsf(a) < 0.5f && !r->npost) { /* bare carrier, as likely as not: held until a symbol that isn't */
         r->tail_lv[li]++, r->tail_v[li] += s->y, r->tail_ss += (double)s->y * s->y, r->tail_n++;
-    } else if (r->tail_n >= 8 && r->npost < 4) { /* the end of the carrier, or data again: held a few */
+    } else if (r->tail_n >= 8 && r->npost < r->post_max) { /* the end of the carrier, or data again: held a few */
         r->post[r->npost++] = (rx_sym_t){s->t, s->y};
     } else {
         rx_untail(r, true);
@@ -887,7 +918,8 @@ static void rx_keying_end(fsk4_rx_t *r)
     const double t_off = (double)r->on_end / r->fs, t_on = (double)r->on_at / r->fs;
     rx_settle(r, t_off, true);
     rx_flush(r);
-    /* 8 or more near 0 at the end, then up to 4 others: the carrier's bare tail and its death, out of the stats */
+    /* 8 or more near 0 at the end, then up to post_max others: the carrier's bare tail and its death, out of the
+     * stats */
     const bool keep = r->tail_n < 8;
     for (int i = 0; keep && i < r->npost; i++)
         rx_stat(r, r->post[i].y);
@@ -1083,15 +1115,15 @@ static void *fsk4_rx_new(const rdof_jdoc_t *d, int req, double fs, double squelc
     for (int i = 0; i < SH_N; i++)
         if (!strcmp(shape, shape_names[i]))
             sh = i;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < F_N; i++)
         if (!strcmp(filt, filt_names[i]))
             fl = i;
     if (sh < 0 || (filt[0] && fl < 0) || !(rolloff >= 0.05 && rolloff <= 1)) {
-        snprintf(error, ecap, "fsk4 shape: c4fm, rrc, rc, nrz or gauss; filter: none, iad or rrc; rolloff 0.05-1");
+        snprintf(error, ecap, "fsk4 shape: " SHAPES "; filter: none, iad, rrc or nxdn; rolloff 0.05-1");
         return NULL;
     }
     if (fl < 0)
-        fl = sh == SH_C4FM ? F_IAD : sh == SH_RRC ? F_RRC : F_NONE;
+        fl = sh == SH_C4FM ? F_IAD : sh == SH_RRC ? F_RRC : sh == SH_NXDN ? F_NXDN : F_NONE;
     if (!(baud >= 600 && baud <= 9600) || !(fs >= 8 * baud) || !(smin > 0 && smin <= 1)) {
         snprintf(error, ecap, "fsk4: baud 600-9600 (8 samples a symbol at %.0f S/s); sync_min to 1", fs);
         return NULL;
@@ -1117,6 +1149,7 @@ static void *fsk4_rx_new(const rdof_jdoc_t *d, int req, double fs, double squelc
         return NULL;
     }
     r->fs = fs, r->baud = baud, r->sps = sps, r->filter = fl;
+    r->post_max = fl == F_RRC || fl == F_NXDN ? 2 * RX_SPAN + 2 : 4;
     r->sq_lin = (float)pow(10, sq / 10), r->sync_min = (float)smin;
     r->scale = (float)(fs / (2 * RDOF_PI));
     r->blk_len = (int)lround(fs * 0.001);
@@ -1149,24 +1182,31 @@ static void *fsk4_rx_new(const rdof_jdoc_t *d, int req, double fs, double squelc
         r->nh = (int)lround(sps);
         r->delay = (r->nh - 1) / 2.0;
         r->hist = rdof_sdr_zalloc(sizeof(float) * (size_t)r->nh);
-    } else if (fl == F_RRC) {
+    } else if (fl == F_RRC || fl == F_NXDN) {
         const int M = (int)ceil(RX_SPAN * sps);
         r->nh = 2 * M + 1, r->delay = M;
         r->hist = rdof_sdr_zalloc(sizeof(float) * 2 * (size_t)r->nh);
-        r->h = rdof_sdr_alloc(sizeof(float) * (size_t)r->nh);
-        float *g = rdof_sdr_alloc(sizeof(float) * TAB);
-        if (g && r->h) {
-            build_pulse(SH_RRC, rolloff, 0, g);
-            /* the matched filter, scaled so that the transmitter's RRC pulse comes out at exactly 1 */
+        float *h = rdof_sdr_alloc(sizeof(float) * (size_t)r->nh);
+        float *g = rdof_sdr_alloc(sizeof(float) * TAB), *p = fl == F_NXDN ? rdof_sdr_alloc(sizeof(float) * TAB) : g;
+        if (g && p && h && build_pulse(fl == F_RRC ? SH_RRC : SH_NXDN, rolloff, 0, g)) {
+            /* the filter's own pulse (rrc: the transmitter's), scaled so that the transmitter's pulse comes out at
+             * exactly 1 */
+            if (fl == F_NXDN)
+                ift(SH_NXDN_RX, rolloff, p);
             double e = 0;
+            for (int i = 0; i < r->nh; i++) {
+                const float t = (float)((i - M) / sps);
+                h[i] = pulse(p, t, 16), e += (double)h[i] * pulse(g, t, 16);
+            }
             for (int i = 0; i < r->nh; i++)
-                r->h[i] = pulse(g, (float)((i - M) / sps), 16), e += (double)r->h[i] * r->h[i];
-            for (int i = 0; i < r->nh; i++)
-                r->h[i] = (float)(r->h[i] / e);
+                h[i] = (float)(h[i] / e);
+            r->h = h, h = NULL;
         }
-        rdof_sdr_free(g);
+        if (p != g)
+            rdof_sdr_free(p);
+        rdof_sdr_free(g), rdof_sdr_free(h);
     }
-    if ((fl != F_NONE && !r->hist) || (fl == F_RRC && !r->h)) {
+    if ((fl != F_NONE && !r->hist) || ((fl == F_RRC || fl == F_NXDN) && !r->h)) {
         rdof_sdr_free(r->hist), rdof_sdr_free(r->h), rdof_sdr_free(r->q), rdof_sdr_free(r);
         snprintf(error, ecap, "no memory for a 4FSK receiver");
         return NULL;
@@ -1254,7 +1294,8 @@ static size_t fsk4_rx_summary(void *rx, char *out, size_t cap)
 
 const rdof_sig_mode_t rdof_mode_fsk4 = {
     .name = "fsk4",
-    .about = "4-level FSK as raw dibits (P25 C4FM, DMR, NXDN): c4fm, rrc, rc, nrz or gauss pulses; measured on receive",
+    .about = "4-level FSK as raw dibits (P25 C4FM, DMR, NXDN): c4fm, rrc, rc, nrz, gauss or nxdn pulses; measured on "
+             "receive",
     .tx_new = fsk4_tx_new,
     .tx_free = fsk4_tx_free,
     .tx_src = fsk4_tx_src,

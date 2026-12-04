@@ -1070,12 +1070,13 @@ mapping P25 and DMR share), a symbol `a` being `a dev_hz / 3` of deviation at it
 | shape | pulse | exact at the symbol centers behind |
 |---|---|---|
 | `c4fm` | raised cosine (roll-off 0.2) times `pi f T / sin(pi f T)`: P25 phase 1's C4FM modulator | a one-symbol integrate-and-dump |
-| `rrc` | square-root raised cosine, roll-off 0.2 | the matched RRC (DMR, NXDN) |
+| `rrc` | square-root raised cosine, roll-off 0.2 | the matched RRC (DMR, dPMR, M17) |
 | `rc` | raised cosine, roll-off 0.2 | nothing (the discriminator itself) |
 | `nrz` | a rectangle one symbol long | nothing |
 | `gauss` | a one-symbol rectangle through a Gaussian of bandwidth-time `bt` (GMSK's) | nothing (not exact: Gaussian ISI) |
+| `nxdn` | square-root raised cosine (roll-off 0.2) times `sin(pi f T) / (pi f T)`: NXDN's transmit filter (TS 1-A 3.4) | the RRC times `pi f T / sin(pi f T)`, NXDN's receive filter (TS 1-A 3.5) |
 
-`rolloff` (0.2; 0.05-1) is the raised cosine's in `c4fm`, `rrc` and `rc`; `bt` (0.5; 0.2-1) the Gaussian's. `bits`
+`rolloff` (0.2; 0.05-1) is the raised cosine's in `c4fm`, `rrc`, `rc` and `nxdn`; `bt` (0.5; 0.2-1) the Gaussian's. `bits`
 (2; 1 by default with `gauss`) is the bits a symbol: 2 are the dibits above; 1 is two levels, 8 symbols a byte, the
 first in bit 7, 1 being +`dev_hz` and 0 -`dev_hz`. `invert` flips the deviation's sign. The air interfaces the
 bench's radios may run, as `fsk4` fields:
@@ -1084,21 +1085,25 @@ bench's radios may run, as `fsk4` fields:
 |---|---|
 | P25 phase 1 (C4FM) | `shape` `c4fm`, `dev_hz` 1800 (the defaults) |
 | DMR | `shape` `rrc`, `dev_hz` 1944 |
-| NXDN (4800 baud) | `shape` `rrc`, `dev_hz` 2400 |
-| NXDN (2400 baud) | `shape` `rrc`, `baud` 2400, `dev_hz` 1050 |
+| NXDN (4800 baud) | `shape` `nxdn`, `dev_hz` 2400 |
+| NXDN (2400 baud) | `shape` `nxdn`, `baud` 2400, `dev_hz` 1050 |
 | M17 | `shape` `rrc`, `rolloff` 0.5, `dev_hz` 2400 |
 | D-STAR (GMSK) | `shape` `gauss`, `bt` 0.5, `bits` 1, `dev_hz` 1200 (the `gauss` defaults) |
 | dPMR | `shape` `rrc`, `baud` 2400, `dev_hz` 1050 |
 | YSF | 4800 baud 4FSK: `shape` and `dev_hz` from its spec (not yet checked on the bench) |
 
-The pulse is a table over 16 symbols either side for `rrc`, 12 for `c4fm` and `rc`, 4 for `gauss` (cut at 8, an
+NXDN sent as `rrc` (the unshaped pulse) still works, but behind NXDN's receive filter it carries intersymbol
+interference (about 11% EVM, against 1.5% for `nxdn`): a stress test, not what a radio sends.
+
+The pulse is a table over 16 symbols either side for `rrc` and `nxdn`, 12 for `c4fm` and `rc`, 4 for `gauss` (cut at 8, an
 RRC's tails put about 45 Hz of intersymbol interference on DMR's levels), from the shape's spectrum, scaled to exactly 1 at the center
 behind its receive filter. Rendered at 48 kS/s, the levels behind that filter come out within 1 Hz (`c4fm`, `rc`,
-`nrz`) and 6 Hz (`rrc`, the 16-symbol cut).
+`nrz`), 6 Hz (`rrc`, the 16-symbol cut) and 8 Hz (`nxdn` at 2400 Hz, the same cut; its tails are as long as the
+RRC's).
 
 `fsk4` `tx` fields: the symbols, either `hex` (the bytes in the request) or `symbols` (how many) with the bytes after
 the request line (`ceil(symbols / 4)`; `symbols` also trims `hex`), `baud` (4800; 600-9600), `shape` (`c4fm`),
-`dev_hz` (1800; 1944 with `rrc`, 1200 with `gauss`), `rolloff`, `bt`, `bits`, `invert` (above), `dev_scale_pct` (100), `offset_hz` (0: the carrier from `freq`), `clip_hz` (0: none;
+`dev_hz` (1800; 1944 with `rrc`, 2400 with `nxdn`, 1200 with `gauss`), `rolloff`, `bt`, `bits`, `invert` (above), `dev_scale_pct` (100), `offset_hz` (0: the carrier from `freq`), `clip_hz` (0: none;
 the deviation's limit), `repeat` (1), `gap_s` (0: the plays back to back in one keying; else each play its own keying,
 this far apart, carrier off between), `lead_s` and `tail_s` (bare carrier before and after, 0.01; each with a 2 ms
 raised-cosine ramp of the envelope ahead of it). Symbols that haven't come in by key-up hold the carrier off (keyed)
@@ -1129,8 +1134,9 @@ A W12 loses about the first 30 ms of each keying (measured 2026-11-16 on a Pluto
 40-50 ms `lead_s`), so a burst whose sync is at its start needs `lead_s` 0.04 or more there.
 
 `fsk4` `rx` measures a radio's 4FSK and gives back its symbols. The discriminator goes through a receive filter
-(`filter`: `iad`, a one-symbol integrate-and-dump; `rrc`, the matched RRC of `rolloff` (0.2), cut at 4 symbols either
-side; `none`; by default the one `shape` (`c4fm`) is exact behind: `c4fm` `iad`, `rrc` `rrc`, else `none`). It
+(`filter`: `iad`, a one-symbol integrate-and-dump; `rrc`, the matched RRC of `rolloff` (0.2); `nxdn`, NXDN's, the RRC
+times `pi f T / sin(pi f T)`; both cut at 4 symbols either side; `none`; by default the one `shape` (`c4fm`) is exact
+behind: `c4fm` `iad`, `rrc` `rrc`, `nxdn` `nxdn`, else `none`). It
 slices four levels: two-level (`bits` 1) signals aren't sliced. A squelch on the power in
 1 ms blocks finds each keying (it ends after 3 blocks under). While the carrier is up the receiver looks for `sync`
 (the client's dibits as hex, packed as for `tx`; `sync_len` symbols of it, 8-64, all by default): the Pearson
@@ -1215,14 +1221,15 @@ takes the same fields as options (`--dibits FILE`, `--shape`, `--dev`, `--rollof
 ```json
 {"op":"tx","mode":"fsk4","freq":438.5,"hex":"5575f5ff77ff..."}
 {"op":"tx","mode":"fsk4","freq":438.5,"shape":"rrc","dev_hz":1944,"lead_s":0.04,"hex":"..."}
-{"op":"tx","mode":"fsk4","freq":438.5,"shape":"rrc","dev_hz":2400,"hex":"..."}
+{"op":"tx","mode":"fsk4","freq":438.5,"shape":"nxdn","dev_hz":2400,"hex":"..."}
+{"op":"tx","mode":"fsk4","freq":438.5,"shape":"nxdn","baud":2400,"dev_hz":1050,"hex":"..."}
 {"op":"tx","mode":"fsk4","freq":438.5,"shape":"rrc","baud":2400,"dev_hz":1050,"hex":"..."}
 {"op":"tx","mode":"fsk4","freq":438.5,"shape":"rrc","rolloff":0.5,"dev_hz":2400,"hex":"..."}
 {"op":"tx","mode":"fsk4","freq":438.5,"shape":"gauss","hex":"..."}
 ```
 
 In order: P25 phase 1 (C4FM: the defaults), DMR (a burst's sync near its start: `lead_s` for a W12's key-up), NXDN
-at 4800 baud, NXDN or dPMR at 2400 baud, M17, D-STAR (GMSK: `gauss` sends one bit a symbol at 1200 Hz). A DMR
+at 4800 baud, NXDN at 2400 baud, dPMR, M17, D-STAR (GMSK: `gauss` sends one bit a symbol at 1200 Hz). A DMR
 burst the gateway can build itself goes through the `dmr` mode instead; `fsk4` is for frames it doesn't know.
 
 The matching `rx`, the radio's frames back as dibits from each `sync` (the air interface's sync pattern, as hex):
@@ -1230,11 +1237,11 @@ The matching `rx`, the radio's frames back as dibits from each `sync` (the air i
 ```json
 {"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"sync":"5575f5ff77ff"}
 {"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"rrc","sync":"<the DMR sync, 48 bits>"}
-{"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"rrc","baud":2400,"sync":"cdf59","sync_len":10}
+{"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"nxdn","baud":2400,"sync":"cdf59","sync_len":10}
 {"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"rrc","rolloff":0.5,"sync":"<the M17 sync>"}
 ```
 
-P25, DMR, NXDN at 2400 baud and M17. NXDN at 4800 baud is DMR's line with its own sync. D-STAR's two levels
+P25, DMR, NXDN at 2400 baud and M17. NXDN at 4800 baud is the 2400 baud line without `baud`, with its own sync. D-STAR's two levels
 aren't sliced (no `rx` for it).
 
 Several carriers in one keying (a Pluto): a trunked site's control channel with a voice channel keyed on a grant.

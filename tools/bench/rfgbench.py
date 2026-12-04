@@ -26,7 +26,7 @@ the daemon's client only changes the command it runs.
     rfgbench.py ... tx fm --freq MHz [SEGMENT...] [--pcm FILE] [--ctcss HZ | --dcs 023N] [--dev HZ] [--sub-dev HZ] ...
     rfgbench.py ... rx fm --freq MHz --seconds S [--audio FILE.wav] [--disc FILE.wav] [--records FILE] [--dtmf] [--tones] [--aprs] ...
     rfgbench.py ... tx am --freq MHz [SEGMENT...] [--pcm FILE] [--depth 0-1] [--offset HZ] ...
-    rfgbench.py ... tx fsk4 --freq MHz --dibits FILE|--hex HEX [--shape c4fm|rrc|rc|nrz|gauss] [--rolloff A] ...
+    rfgbench.py ... tx fsk4 --freq MHz --dibits FILE|--hex HEX [--shape c4fm|rrc|rc|nrz|gauss|nxdn] [--rolloff A] ...
     rfgbench.py ... tx fsk4 --freq MHz --carrier MHz:FILE[:start_s=S:level=L...] --carrier ...   several at once
     rfgbench.py ... tx iq --freq MHz --rate S/s --iq FILE.cs16|- [--carriers MHz...] [--ahead S] [--seconds S]
     rfgbench.py ... tx noise --freq MHz --noise-bw HZ --seconds S --power-dbm DBM [--noise-offset HZ]
@@ -1958,15 +1958,16 @@ def main(argv=None) -> int:
                            help="--stream: bytes played whole while it runs dry (default: level 0)")
             s.add_argument("--symbols", type=int, default=None, help="how many of the bytes' dibits (all)")
             s.add_argument("--baud", type=float, default=None, help="symbols a second (4800)")
-            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz", "gauss"), default=None,
+            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz", "gauss", "nxdn"), default=None,
                            help="pulse shape (c4fm); gauss: GMSK's, one bit a symbol by default")
-            s.add_argument("--rolloff", type=float, default=None, help="c4fm, rrc, rc: the roll-off (0.2; M17 0.5)")
+            s.add_argument("--rolloff", type=float, default=None,
+                           help="c4fm, rrc, rc, nxdn: the roll-off (0.2; M17 0.5)")
             s.add_argument("--bt", type=float, default=None, help="gauss: bandwidth-time (0.5)")
             s.add_argument("--bits", type=int, choices=(1, 2), default=None,
                            help="bits a symbol: 2 (dibits) or 1 (two levels, 8 a byte, 1 = +dev)")
             s.add_argument("--invert", action="store_true", help="the deviation's sign flipped")
             s.add_argument("--dev", type=float, default=None,
-                           help="the outer level's deviation, Hz (1800; 1944 with rrc)")
+                           help="the outer level's deviation, Hz (1800; 1944 with rrc, 2400 with nxdn)")
             s.add_argument("--dev-scale", type=float, default=None, help="percent of --dev (100)")
             s.add_argument("--offset", type=float, default=None, help="carrier offset, Hz")
             s.add_argument("--clip", type=float, default=None,
@@ -2022,9 +2023,9 @@ def main(argv=None) -> int:
             s.add_argument("--sync-len", type=int, default=None, help="its symbols (all the hex's)")
             s.add_argument("--sync-min", type=float, default=None, help="the correlation a sync needs (0.9)")
             s.add_argument("--baud", type=float, default=None, help="symbols a second (4800)")
-            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz"), default=None,
-                           help="what's sent: picks the filter (c4fm: iad, rrc: rrc, else none)")
-            s.add_argument("--filter", choices=("none", "iad", "rrc"), default=None, help="the receive filter")
+            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz", "nxdn"), default=None,
+                           help="what's sent: picks the filter (c4fm: iad, rrc: rrc, nxdn: nxdn, else none)")
+            s.add_argument("--filter", choices=("none", "iad", "rrc", "nxdn"), default=None, help="the receive filter")
             s.add_argument("--disc", default=None, help="write the raw discriminator to this WAV")
             s.add_argument("--filt", default=None, help="write the filtered discriminator to this WAV")
             s.add_argument("--records", default=None, help="write every line (records, gaps, done) to this file")

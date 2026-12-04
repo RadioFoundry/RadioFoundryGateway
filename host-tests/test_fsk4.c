@@ -102,6 +102,21 @@ static double rrc(double t)
     return (sin(M_PI * t * (1 - a)) + 4 * a * t * cos(M_PI * t * (1 + a))) / (M_PI * t * (1 - 16 * a * a * t * t));
 }
 
+/* NXDN TS 1-A 3.5's receive filter, the RRC (roll-off 0.2) times (pi f T) / sin(pi f T), unit gain at DC: its impulse
+ * response at t (symbols) by the midpoint rule over its spectrum, in double */
+static double nxdn_rx(double t)
+{
+    const double a = 0.2, f1 = (1 - a) / 2, f2 = (1 + a) / 2;
+    enum { N = 6000 };
+    double s = 0;
+    for (int k = 0; k < N; k++) {
+        const double f = (k + 0.5) * f2 / N;
+        const double h = f <= f1 ? 1 : 0.5 * (1 + cos(M_PI / a * (f - f1)));
+        s += sqrt(h) * (M_PI * f) / sin(M_PI * f) * cos(2 * M_PI * f * t);
+    }
+    return 2 * s * f2 / N;
+}
+
 /* The levels at each symbol's center behind the shape's receive filter, against those sent: the worst error (Hz) */
 static double worst_error(const char *shape, double dev, long first, double sps, long n)
 {
@@ -119,6 +134,14 @@ static double worst_error(const char *shape, double dev, long first, double sps,
             const int span = (int)(16 * sps);
             for (int i = -span; i <= span; i++)
                 v += hz[c + i] * rrc(i / sps) / sps;
+        } else if (!strcmp(shape, "nxdn")) { /* NXDN's receive filter, 16 symbols each side */
+            static double h[321];
+            const int span = (int)(16 * sps);
+            if (h[160] == 0)
+                for (int i = -span; i <= span; i++)
+                    h[i + 160] = nxdn_rx(i / sps);
+            for (int i = -span; i <= span; i++)
+                v += hz[c + i] * h[i + 160] / sps;
         } else {
             v = hz[c];
         }
@@ -252,7 +275,7 @@ int main(void)
     const struct {
         const char *shape;
         double dev, tol;
-    } shapes[] = {{"c4fm", 1800, 3}, {"rc", 1800, 1}, {"rrc", 1944, 6}, {"nrz", 1800, 0.5}};
+    } shapes[] = {{"c4fm", 1800, 3}, {"rc", 1800, 1}, {"rrc", 1944, 6}, {"nrz", 1800, 0.5}, {"nxdn", 2400, 8}};
     for (size_t s = 0; s < sizeof shapes / sizeof shapes[0]; s++) {
         char text[2048];
         snprintf(text, sizeof text, "{\"shape\":\"%s\",\"baud\":4800,\"dev_hz\":%.0f,\"lead_s\":0.01,\"tail_s\":0.01,"
@@ -576,8 +599,9 @@ int main(void)
         } air[] = {
             {"p25", "", "", 1800},
             {"dmr", "\"shape\":\"rrc\",\"dev_hz\":1944,", "\"shape\":\"rrc\",", 1944},
-            {"nxdn96", "\"shape\":\"rrc\",\"dev_hz\":2400,", "\"shape\":\"rrc\",", 2400},
-            {"nxdn48", "\"shape\":\"rrc\",\"baud\":2400,\"dev_hz\":1050,", "\"shape\":\"rrc\",\"baud\":2400,", 1050},
+            {"nxdn96", "\"shape\":\"nxdn\",\"dev_hz\":2400,", "\"shape\":\"nxdn\",", 2400},
+            {"nxdn48", "\"shape\":\"nxdn\",\"baud\":2400,\"dev_hz\":1050,", "\"shape\":\"nxdn\",\"baud\":2400,", 1050},
+            {"nxdn96 rrc", "\"shape\":\"rrc\",\"dev_hz\":2400,", "\"shape\":\"rrc\",", 2400}, /* unshaped, as before */
             {"m17", "\"shape\":\"rrc\",\"rolloff\":0.5,\"dev_hz\":2400,", "\"shape\":\"rrc\",\"rolloff\":0.5,", 2400},
         };
         for (size_t i = 0; i < sizeof air / sizeof air[0]; i++) {
@@ -591,6 +615,18 @@ int main(void)
                       o.evm < 5,
                   "%s: %d keyings, %d syncs, %d errors, dev %.1f (%.0f), evm %.2f", air[i].name, o.keyings, o.syncs,
                   ea, o.dev, air[i].dev, o.evm);
+        }
+        /* NXDN's receive filter: its own pulse is exact behind it; the unshaped RRC isn't (intersymbol interference) */
+        {
+            double evm[2];
+            for (int k = 0; k < 2; k++) {
+                snprintf(text, sizeof text, "{\"shape\":\"%s\",\"dev_hz\":2400,\"repeat\":2,\"hex\":\"%s\"}",
+                         k ? "rrc" : "nxdn", hexf);
+                through(text, FS, "{\"filter\":\"nxdn\",\"sync\":\"5575f5ff77ff\"}", 60, &o, &end);
+                evm[k] = o.evm;
+            }
+            printf("behind nxdn's filter: evm nxdn %.2f%%, rrc %.2f%%\n", evm[0], evm[1]);
+            CHECK(evm[0] < 2 && evm[1] > 4 * evm[0], "nxdn filter: evm %.2f%% (nxdn), %.2f%% (rrc)", evm[0], evm[1]);
         }
         /* GMSK-like (D-STAR's): gauss, BT 0.5, one bit a symbol, +-1200 Hz; invert flips it */
         for (int inv = 0; inv < 2; inv++) {
