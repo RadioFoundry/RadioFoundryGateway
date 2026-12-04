@@ -583,6 +583,43 @@ int main(void)
         CHECK(o.keyings == 1 && o.syncs >= 1 && en == 0, "nxdn: %d keyings, %d syncs, %d errors", o.keyings, o.syncs,
               en);
         CHECK(fabs(o.dev - 1050) < 30, "nxdn: dev %.1f", o.dev);
+        /* NXDN 9600 frames (192 symbols, the 10-symbol sync CDF59 at each start) with data that matches the sync
+         * mid-frame: near it (one symbol off, 0.91) or exactly. Neither re-anchors: the near one is too weak against
+         * the frames' syncs, the exact one off the frame period when the client gives it */
+        {
+            enum { FR = 192, NF = 6 };
+            static uint8_t fb[FR * NF / 4];
+            static const int sd[10] = {3, 0, 3, 1, 3, 3, 1, 1, 2, 1};
+            for (int pass = 0; pass < 2; pass++) {
+                for (int k = 0; k < FR * NF; k++) {
+                    const int j = k % FR;
+                    int v = (int)(rnd() & 3);
+                    if (j < 10)
+                        v = sd[j];
+                    else if (k >= FR && (j - 77 < 10 && j >= 77)) /* the copy, frames 2 on */
+                        v = pass == 0 && j == 78 ? 3 : sd[j - 77];
+                    fb[k / 4] = (uint8_t)((k % 4 ? fb[k / 4] : 0) | v << (6 - 2 * (k % 4)));
+                }
+                static char hexx[2 * sizeof fb + 1];
+                for (size_t i = 0; i < sizeof fb; i++)
+                    snprintf(hexx + 2 * i, 3, "%02x", fb[i]);
+                snprintf(text, sizeof text, "{\"shape\":\"nxdn\",\"dev_hz\":2400,\"hex\":\"%s\"}", hexx);
+                for (int fr = 0; fr < 2; fr++) {
+                    char rq[160];
+                    snprintf(rq, sizeof rq, "{\"shape\":\"nxdn\",\"sync\":\"cdf59\",\"sync_len\":10,\"sync_min\":0.85%s}",
+                             fr ? ",\"frame\":192" : "");
+                    through(text, FS, rq, 30, &o, &end);
+                    const int ex = dibit_errors(&o, fb, FR * NF);
+                    printf("rx nxdn copies %s, frame %d: syncs %d errors %d\n%s\n", pass ? "exact" : "near",
+                           fr ? FR : 0, o.syncs, ex, o.keying);
+                    if (pass == 1 && !fr) /* exact copies without the period: taken, nothing to tell them apart */
+                        continue;
+                    const char *sk = strstr(o.keying, "\"syncs_skipped\":");
+                    CHECK(o.keyings == 1 && o.syncs == NF && ex == 0 && sk && atoi(sk + 16) >= NF - 1,
+                          "nxdn copies %d, frame %d: %d syncs, %d errors", pass, fr, o.syncs, ex);
+                }
+            }
+        }
         /* M17-like: RRC with roll-off 0.5, outer 2400 Hz, through the receiver's matched RRC of the same roll-off */
         snprintf(text, sizeof text, "{\"shape\":\"rrc\",\"rolloff\":0.5,\"dev_hz\":2400,\"repeat\":2,\"hex\":\"%s\"}",
                  hexf);

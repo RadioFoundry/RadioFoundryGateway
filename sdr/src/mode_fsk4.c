@@ -780,7 +780,10 @@ static size_t fsk4_tx_report(void *tx, char *out, size_t cap)
  * squelch on the power in 1 ms blocks, and a search for the client's sync (Pearson correlation of symbol-spaced
  * samples with the pattern) while the carrier is up. A sync sets the symbol timing and the fit of the carrier offset
  * and the level unit; each later one re-anchors both (P25 and NXDN repeat theirs every frame, so the clocks'
- * difference never builds up). Symbols are sliced from the sync's first on, until the carrier drops; those after its
+ * difference never builds up). Data can match a short sync (NXDN's 10 symbols near 0.9), and such a sync would
+ * re-anchor mid-frame on the wrong levels, so once locked a sync must earn it: with the client's frame period, it
+ * falls a whole number of frames (up to FRAME_MISS) after the last one, within FRAME_TOL symbols; without one (or
+ * after FRAME_MISS frames with none), its correlation is within CORR_DROP of the keying's recent ones. Symbols are sliced from the sync's first on, until the carrier drops; those after its
  * last 1 ms block are dropped.
  */
 #define RX_SPAN 4            /* RRC and nxdn receive filters: symbols either side */
@@ -790,6 +793,9 @@ static size_t fsk4_tx_report(void *tx, char *out, size_t cap)
 #define RX_PEND 512          /* symbols sliced, not yet known to be inside the carrier */
 #define SYNC_MAX 64
 #define RX_Q 32768           /* records waiting */
+#define FRAME_TOL 2.0        /* symbols a sync may land from its frame's place */
+#define FRAME_MISS 8         /* frames without a sync before one is taken anywhere */
+#define CORR_DROP 0.05f      /* a sync this far under the recent ones' correlation doesn't re-anchor */
 
 enum { F_NONE, F_IAD, F_RRC, F_NXDN, F_N };
 static const char *const filt_names[F_N] = {"none", "iad", "rrc", "nxdn"};
@@ -805,6 +811,7 @@ typedef struct {
     int filter, L;
     unsigned streams;
     float sq_lin, sync_min, scale;
+    double frame;                /* the sync's period, symbols (0: not given) */
     rdof_cf_t prev;
     float *h, *hist;             /* FIR taps, history (twice nh, for a straight dot product) */
     int nh, hi;
@@ -847,10 +854,11 @@ typedef struct {
     double chunk_t;
     /* this keying */
     double lv_n[4], lv_s[4], lv_ss[4]; /* by level -3 -1 +1 +3 */
-    unsigned syncs;
+    unsigned syncs, skipped;
     double sync_t;
+    float corr_ref;              /* the recent syncs' correlation, a running mean */
     /* all */
-    unsigned keyings, syncs_all, dropped;
+    unsigned keyings, syncs_all, skipped_all, dropped;
     uint64_t symbols_all;
     char *q;
     size_t qn;
@@ -944,7 +952,7 @@ static void rx_keying_start(fsk4_rx_t *r, uint64_t at)
 {
     r->on = true, r->on_at = at, r->below = 0;
     r->pw_sum = 0, r->pw_n = 0;
-    r->locked = false, r->npend = 0, r->nchunk = 0, r->ncommit = 0, r->syncs = 0, r->sync_t = -1;
+    r->locked = false, r->npend = 0, r->nchunk = 0, r->ncommit = 0, r->syncs = 0, r->skipped = 0, r->sync_t = -1;
     rx_untail(r, false);
     r->npost = 0;
     memset(r->lv_n, 0, sizeof r->lv_n), memset(r->lv_s, 0, sizeof r->lv_s), memset(r->lv_ss, 0, sizeof r->lv_ss);
@@ -977,8 +985,8 @@ static void rx_keying_end(fsk4_rx_t *r)
     if (r->syncs) {
         double e2 = 0, nn = 0;
         n += snprintf(s + n, sizeof s - (size_t)n, "\"sync_ms\":%.2f,\"syncs\":%u,\"symbols\":%llu,\"cfo_hz\":%.1f,"
-                      "\"dev_hz\":%.1f,\"levels_hz\":[", (r->sync_t - t_on) * 1000, r->syncs,
-                      (unsigned long long)r->ncommit, cfo, outer);
+                      "\"dev_hz\":%.1f,\"syncs_skipped\":%u,\"levels_hz\":[", (r->sync_t - t_on) * 1000,
+                      r->syncs, (unsigned long long)r->ncommit, cfo, outer, r->skipped);
         for (int i = 0; i < 4; i++) {
             const double m = r->lv_n[i] ? r->lv_s[i] / r->lv_n[i] : NAN;
             n += snprintf(s + n, sizeof s - (size_t)n, i ? ",%.1f" : "%.1f", r->lv_n[i] ? m - cfo : 0.0);
@@ -1015,9 +1023,30 @@ static float rx_at(const fsk4_rx_t *r, double p)
     return a + (b - a) * w;
 }
 
+/* Once locked, whether a sync at p0 may re-anchor: where the frame period puts one, else as strong as the recent */
+static bool rx_sync_ok(fsk4_rx_t *r, double p0, float corr)
+{
+    bool ok;
+    const double d = (p0 - r->anchor) / r->sps;
+    const double nf = r->frame > 0 ? floor(d / r->frame + 0.5) : 0;
+    if (r->frame > 0 && nf >= 1 && nf <= FRAME_MISS && fabs(d - nf * r->frame) <= FRAME_TOL)
+        ok = true;
+    else if (r->frame > 0 && d < (FRAME_MISS + 0.5) * r->frame)
+        return false;
+    else
+        ok = corr >= r->corr_ref - CORR_DROP;
+    /* a weak one moves the reference slowly: a fading signal's syncs are taken again after a few */
+    r->corr_ref += (corr - r->corr_ref) * (ok ? 0.25f : 0.0625f);
+    return ok;
+}
+
 /* A sync whose first symbol is at filtered sample p0 */
 static void rx_sync(fsk4_rx_t *r, double p0, float corr)
 {
+    if (r->locked && !rx_sync_ok(r, p0, corr)) {
+        r->skipped++, r->skipped_all++;
+        return;
+    }
     float y[SYNC_MAX], sy = 0;
     for (int i = 0; i < r->L; i++)
         y[i] = rx_at(r, p0 + i * r->sps), sy += y[i] * r->sc[i];
@@ -1034,6 +1063,7 @@ static void rx_sync(fsk4_rx_t *r, double p0, float corr)
         r->first_p = p0, r->first_k = 0;
         r->k = 0, r->next = p0;
         r->sync_t = rx_t(r, p0);
+        r->corr_ref = corr;
     } else {
         const double d = (p0 - r->anchor) / r->sps;
         kk = r->anchor_k + (uint64_t)llround(d > 0 ? d : 0);
@@ -1174,6 +1204,11 @@ static void *fsk4_rx_new(const rdof_jdoc_t *d, int req, double fs, double squelc
     const size_t hl = strlen(sync);
     const double sl = rdof_sig_num(d, req, "sync_len", (double)hl * 2);
     const double sps = fs / baud;
+    const double frame = rdof_sig_num(d, req, "frame", 0);
+    if (!(frame == 0 || (frame >= sl && frame <= 100000))) {
+        snprintf(error, ecap, "fsk4 frame: the sync's period in symbols, sync_len to 100000 (0: none)");
+        return NULL;
+    }
     if (!(sl >= 0 && sl <= 2.0 * (double)hl) || (hl && sl < 8) || sl * sps >= RX_RING - 64) {
         snprintf(error, ecap, "fsk4 sync_len: 8 to the hex's symbols (and %.0f at this baud)", (RX_RING - 64) / sps);
         return NULL;
@@ -1187,7 +1222,7 @@ static void *fsk4_rx_new(const rdof_jdoc_t *d, int req, double fs, double squelc
     }
     r->fs = fs, r->baud = baud, r->sps = sps, r->filter = fl;
     r->post_max = fl == F_RRC || fl == F_NXDN ? 2 * RX_SPAN + 2 : 4;
-    r->sq_lin = (float)pow(10, sq / 10), r->sync_min = (float)smin;
+    r->sq_lin = (float)pow(10, sq / 10), r->sync_min = (float)smin, r->frame = frame;
     r->scale = (float)(fs / (2 * RDOF_PI));
     r->blk_len = (int)lround(fs * 0.001);
     r->L = (int)sl;
@@ -1326,9 +1361,10 @@ static size_t fsk4_rx_summary(void *rx, char *out, size_t cap)
 {
     const fsk4_rx_t *r = rx;
     const int n = snprintf(out, cap, "{\"baud\":%.1f,\"filter\":\"%s\",\"sync_len\":%d,\"squelch_dbfs\":%.1f,"
-                           "\"keyings\":%u,\"syncs\":%u,\"symbols\":%llu,\"carrier\":%s,\"dropped\":%u}",
+                           "\"keyings\":%u,\"syncs\":%u,\"syncs_skipped\":%u,\"symbols\":%llu,\"carrier\":%s,"
+                           "\"dropped\":%u}",
                            r->baud, filt_names[r->filter], r->L, 10 * log10(r->sq_lin), r->keyings, r->syncs_all,
-                           (unsigned long long)r->symbols_all, r->on ? "true" : "false", r->dropped);
+                           r->skipped_all, (unsigned long long)r->symbols_all, r->on ? "true" : "false", r->dropped);
     return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
 

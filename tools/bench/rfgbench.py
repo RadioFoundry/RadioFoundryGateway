@@ -1382,7 +1382,7 @@ def cmd_rx_sig(a) -> int:
         fields += [("block_s", a.block_s), ("spectrum_hz", a.spectrum_hz)]
     if a.mode_name == "fsk4":
         fields += [("shape", a.shape), ("filter", a.filter), ("baud", a.baud), ("sync", a.sync),
-                   ("sync_len", a.sync_len), ("sync_min", a.sync_min)]
+                   ("sync_len", a.sync_len), ("sync_min", a.sync_min), ("frame", a.frame)]
     elif a.mode_name == "fm":
         fields += [("deemph_us", a.deemph_us), ("nominal_dev_hz", a.nominal_dev), ("audio_full_hz", a.audio_full_hz)]
         fields += [(k, True) for k in ("dtmf", "tones", "aprs") if getattr(a, k)]
@@ -2022,6 +2022,8 @@ def main(argv=None) -> int:
                            help="the sync's dibits as hex (P25 5575f5ff77ff; NXDN cdf59 with --sync-len 10)")
             s.add_argument("--sync-len", type=int, default=None, help="its symbols (all the hex's)")
             s.add_argument("--sync-min", type=float, default=None, help="the correlation a sync needs (0.9)")
+            s.add_argument("--frame", type=int, default=None,
+                           help="the sync's period, symbols (NXDN 192): a later sync only whole frames after the last")
             s.add_argument("--baud", type=float, default=None, help="symbols a second (4800)")
             s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz", "nxdn"), default=None,
                            help="what's sent: picks the filter (c4fm: iad, rrc: rrc, nxdn: nxdn, else none)")

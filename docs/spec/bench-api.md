@@ -1143,8 +1143,14 @@ slices four levels: two-level (`bits` 1) signals aren't sliced. A squelch on the
 correlation of symbol-spaced samples with the pattern, at least `sync_min` (0.9), its peak placed to a fraction of a
 sample. A sync sets the symbol timing and fits the carrier offset and the level unit from its own symbols; each later
 one re-anchors both, so a frame-repeated sync (P25, NXDN, DMR) keeps the clocks' difference from building up.
+Data can match a short sync (NXDN's 10 symbols near 0.9), and a sync found in the middle of a frame would re-anchor on
+the wrong symbols, so once a keying has one, a later sync must earn it. With `frame` (the sync's period in symbols:
+NXDN 192 at either baud; 0, the default, none) it falls a whole number of frames after the last one taken, up to 8,
+within 2 symbols; after 8 frames with none, anywhere. Otherwise its correlation is within 0.05 of the keying's recent
+syncs (a running mean that a weaker sync pulls down slowly, so a fading signal's syncs are taken again after a few). A
+sync not taken gives no record; the keying's `syncs_skipped` counts them.
 Without `sync` nothing is sliced: only the keying records come. Other fields: `baud` (4800; 600-9600), `shape`,
-`filter`, `squelch_dbfs`, `squelch_over_db`, `bw`, `streams` (`disc`, `filt`: the raw and filtered discriminator, Hz,
+`filter`, `sync_min`, `frame`, `squelch_dbfs`, `squelch_over_db`, `bw`, `streams` (`disc`, `filt`: the raw and filtered discriminator, Hz,
 full scale at half the rate).
 
 Records, `t` in seconds from the stream's start (the header's `t0` is its UTC):
@@ -1156,13 +1162,13 @@ Records, `t` in seconds from the stream's start (the header's `t0` is its UTC):
   dibits come in one record a few ms after its end (the squelch's 3 ms and a block). Symbols run to the end of the
   carrier, its bare tail included; the client knows its frames' lengths.
 - `{"keying": {...}}` when the carrier drops: `t_on`, `t_off`, `s`, `power_dbfs`, `sync_ms` (carrier to the first
-  sync; null without one), `syncs`, `symbols`, `cfo_hz`, `dev_hz` (half the outer levels' spread), `levels_hz` (each
+  sync; null without one), `syncs`, `syncs_skipped`, `symbols`, `cfo_hz`, `dev_hz` (half the outer levels' spread), `levels_hz` (each
   level's mean from the carrier, -3 -1 +1 +3), `sd_hz`, `counts`, `evm_pct` (RMS error from the ideal levels, of the
   outer level), `baud_err_ppm` (the radio's symbol clock against the receiver's, from the first and last sync; null
   with one), `filter`, `baud`. A bare carrier at the end (8 or more symbols within half a unit of the center, then up
   to 4 more as it dies) stays out of the level statistics. Blips under 5 ms with no sync give no record.
 
-The summary: `baud`, `filter`, `sync_len`, `squelch_dbfs`, `keyings`, `syncs`, `symbols`, `carrier` (up at the end),
+The summary: `baud`, `filter`, `sync_len`, `squelch_dbfs`, `keyings`, `syncs`, `syncs_skipped`, `symbols`, `carrier` (up at the end),
 `dropped` (records lost to a full queue).
 
 I/Q (`iq`, transmit only) sends the client's complex baseband: cs16 (int16 I, then Q, little-endian; full scale
@@ -1237,7 +1243,7 @@ The matching `rx`, the radio's frames back as dibits from each `sync` (the air i
 ```json
 {"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"sync":"5575f5ff77ff"}
 {"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"rrc","sync":"<the DMR sync, 48 bits>"}
-{"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"nxdn","baud":2400,"sync":"cdf59","sync_len":10}
+{"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"nxdn","baud":2400,"sync":"cdf59","sync_len":10,"frame":192}
 {"op":"rx","mode":"fsk4","freq":438.5,"seconds":10,"shape":"rrc","rolloff":0.5,"sync":"<the M17 sync>"}
 ```
 
