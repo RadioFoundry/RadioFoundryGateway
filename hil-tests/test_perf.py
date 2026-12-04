@@ -25,7 +25,8 @@ frequencies received are RDOF_PERF_FREQ (446.075) and 25 kHz above it.
 The 4FSK receiver (`fsk4` `rx`) keeps real time with each receive filter at 2400 and 4800 baud: its header within
 FSK4_HEADER_S, no gap, the job's end on time. `RDOF_PERF_FSK4_TX=<another board>` with `RDOF_PERF_TX` has that
 board send 4FSK during the job (at RDOF_PERF_TX_DBM): the keying's `t_on` and first sync must then sit within
-FSK4_LATE_S of the key-up and its record come within a second of the carrier's end.
+FSK4_LATE_S of the key-up and its record come within a second of the carrier's end. RDOF_PERF_FSK4_SQUELCH_DB (10)
+is the receiver's squelch over its floor. Not yet seen on air: W12-1 at full power went unheard by W12-3 (2026-12-03).
 """
 
 import json
@@ -285,7 +286,8 @@ def test_fsk4_rx_real_time(filt, baud):
     keyed = bool(FSK4_TX and TX_FREQ)
     secs = 6 if keyed else 4
     req = {"op": "rx", "mode": "fsk4", "freq": float(TX_FREQ) if keyed else FREQ, "seconds": secs, "baud": baud,
-           "filter": filt, "shape": FSK4_SHAPE[filt], "sync": FSK4_SYNC}
+           "filter": filt, "shape": FSK4_SHAPE[filt], "sync": FSK4_SYNC,
+           "squelch_over_db": float(os.environ.get("RDOF_PERF_FSK4_SQUELCH_DB", "10"))}
     seen, tx_seen, out = [], [], {}
     t_req = time.monotonic()
 
@@ -299,7 +301,8 @@ def test_fsk4_rx_real_time(filt, baud):
         body = os.urandom(baud * 3 // 2 // 4 - 6).hex()
         tx = {"op": "tx", "mode": "fsk4", "freq": float(TX_FREQ), "baud": baud, "shape": FSK4_SHAPE[filt],
               "dev_hz": 2400 if baud == 4800 else 1050, "lead_s": 0.05, "tail_s": 0.05,
-              "power_dbm": float(os.environ.get("RDOF_PERF_TX_DBM", "0")), "max_s": 10, "hex": FSK4_SYNC + body}
+              "power_dbm": float(os.environ.get("RDOF_PERF_TX_DBM", "0")), "max_s": 10, "clip_hz": 4064,
+              "hex": FSK4_SYNC + body}
         job(tx, timeout=30, seen=tx_seen, board=FSK4_TX)
     th.join()
     kinds, gaps, last, wall = out["r"]
@@ -316,6 +319,7 @@ def test_fsk4_rx_real_time(filt, baud):
     started = next((t for t, d in tx_seen if "started" in d), None)
     tx_done = next((t for t, d in tx_seen if "done" in d), None)
     keyings = [(t, d["keying"]) for t, d in seen if "keying" in d]
+    print("  tx:", [d for _, d in tx_seen if "tx" not in d][-2:])
     assert started and tx_done, tx_seen[-1:]
     assert keyings, f"no keying record: {last}"
     t_rec, k = keyings[0]
