@@ -369,6 +369,10 @@ static bool gateway(ctx_t *c, int o, rdof_ipgw_config_t *cfg)
         !number(c, o, "down_pps", 0, 1000, false, &cfg->down_pps) ||
         !number(c, o, "idle_s", 5, 86400, false, &cfg->idle_s))
         return false;
+    v = cfg->preambles;
+    if (!number(c, o, "preambles", 0, RDOF_IPGW_MAX_PREAMBLES, true, &v))
+        return false;
+    cfg->preambles = (int)v;
     v = cfg->max_flows;
     if (!number(c, o, "max_flows", 1, RDOF_IPGW_MAX_FLOWS, true, &v))
         return false;
@@ -516,6 +520,8 @@ size_t rdof_ipgw_describe(const rdof_ipgw_config_t *c, char *out, size_t cap)
     add(out, cap, &len, "id %lu, radios %s/%d, tx %s, ack %s, max %d B, up %g/s, down %g/s, idle %g s, flows %d",
         (unsigned long)c->id, a, prefix(c->radio_net.mask), c->tx[0] ? c->tx : "(first)", c->ack ? "on" : "off",
         c->max_bytes, c->up_pps, c->down_pps, c->idle_s, c->max_flows);
+    if (c->preambles)
+        add(out, cap, &len, ", preambles %d", c->preambles);
     for (int i = 0; i < c->nroutes; i++) {
         const rdof_ipgw_route_t *r = &c->routes[i];
         add(out, cap, &len, "; %s: ", r->name);

@@ -1479,6 +1479,8 @@ def cmd_ipgw(a) -> int:
             req["listen"] = a.listen
         if a.hosts:
             req["hosts"] = a.hosts
+        if a.preambles:
+            req["preambles"] = a.preambles
         if a.to:
             req["to"] = a.to
         if a.power_dbm is not None:
@@ -1854,6 +1856,8 @@ def main(argv=None) -> int:
     s.add_argument("--hosts", nargs="+", default=None, metavar="NET",
                    help="routed: the LAN hosts let in, a.b.c.d/n (default: the bench's own subnet)")
     s.add_argument("--listen", type=int, default=0, help="the bench's UDP port (0: any free one)")
+    s.add_argument("--preambles", type=int, default=0,
+                   help="data preamble CSBKs before each packet down, 0-16 (wake a radio, cover the key-up)")
     s.add_argument("--to", default=None, help="the host, IPv4[:port] (default: this client's address; the port the "
                    "first datagram came from)")
     s.add_argument("--power", type=int, default=None, help="0-255 on the transmitter's range")

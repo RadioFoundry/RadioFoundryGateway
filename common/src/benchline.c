@@ -4844,9 +4844,12 @@ static void ig_arm(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
     const int cc = (int)jnum(bl, root, "cc", 1);
     const double id = jnum(bl, root, "id", 0);
     const double listen = jnum(bl, root, "listen", 0);
+    const double pre = jnum(bl, root, "preambles", 0);
     if (!(seconds > 0 && seconds <= IG_MAX_S) || cc < 0 || cc > 15 || id < 0 || id > 16776415 ||
-        listen != (int)listen || listen < 0 || listen > 65535) {
-        fail(bl, c, "bad_request", "seconds 1 to %.0f, cc 0 to 15, id a DMR id, listen a port (0: any)", IG_MAX_S);
+        listen != (int)listen || listen < 0 || listen > 65535 || pre != (int)pre || pre < 0 ||
+        pre > RDOF_IPGW_MAX_PREAMBLES) {
+        fail(bl, c, "bad_request", "seconds 1 to %.0f, cc 0 to 15, id a DMR id, listen a port (0: any), preambles 0 to %d",
+             IG_MAX_S, RDOF_IPGW_MAX_PREAMBLES);
         return;
     }
     rdof_ipgw_config_t cfg;
@@ -4919,6 +4922,7 @@ static void ig_arm(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
     }
     cfg.on = true;
     cfg.id = (uint32_t)id;
+    cfg.preambles = (int)pre;
     cfg.routed = routed;
     cfg.nroutes = !routed;
     rdof_ipgw_route_t *r = &cfg.routes[0];

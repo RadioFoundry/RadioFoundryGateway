@@ -1572,7 +1572,9 @@ two modes (`mode`):
   Mode `routed`: the reply has `radio_net` and `hosts` in place of `listen` and `to`. One gateway at a time: a second
   `arm` is `busy` until `disarm`.
 - **Down:** each datagram, to a radio by its 12.x.y.z destination (`radio_net` 12.0.0.0/8), goes out as an
-  unconfirmed rate 1/2 packet (SAP 4, no preambles, MS data sync, TTL less one) from `id` (9999999 when 0), on
+  unconfirmed rate 1/2 packet (SAP 4, MS data sync, TTL less one), after `preambles` data preamble CSBKs (0, the
+  default, to 16: a radio saving its battery wakes on them, and a key-up's start loses them, not the header), from
+  `id` (9999999 when 0), on
   `freq` at `cc` and the arm's power, one key-up each (`tx_open` as built, as a `raw` job's), at most 2 a second
   (`down_pps`). A radio heard on `freq` lately gets its packet with the color code it was heard with. A packet
   waits for the modem behind any running or queued job (2 s at most: then dropped, `tx.waited_out`), and jobs wait
@@ -1587,7 +1589,7 @@ two modes (`mode`):
   object of `/api/status`).
 - **disarm** (the arming session only) gives the final status with `armed` false. The gateway also goes at
   `seconds` and with its session.
-- `rfgbench.py ipgw arm|disarm|status --freq MHZ [--cc N] [--id ID] [--mode routed [--hosts NET..]]
+- `rfgbench.py ipgw arm|disarm|status --freq MHZ [--cc N] [--id ID] [--preambles N] [--mode routed [--hosts NET..]]
   [--listen PORT] [--to IP[:PORT]]`.
 
 ### 14.11 Receive ports
