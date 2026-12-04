@@ -86,13 +86,21 @@ static double spec(int shape, double f, double a)
 }
 
 /* g(t) = 2 * integral over 0 .. (1 + a) / 2 of spec(f) cos(2 pi f t) df, by Simpson's rule, at t = i / PH */
-static void ift(int shape, double a, float *g)
+#define NF 240 /* the spectrum's steps over 0 .. (1 + a) / 2 */
+
+/* Simpson's weights times the spectrum, times 2 (both sides): g(t) = sum of w[k] cos(2 pi k df t). Returns df */
+static double ift_weights(int shape, double a, float *w)
 {
-    enum { NF = 240 };
     const double fmax = (1 + a) / 2, df = fmax / NF;
-    float w[NF + 1];
     for (int k = 0; k <= NF; k++)
         w[k] = (float)(spec(shape, k * df, a) * (k == 0 || k == NF ? 1 : k % 2 ? 4 : 2) * df / 3 * 2);
+    return df;
+}
+
+static void ift(int shape, double a, float *g)
+{
+    float w[NF + 1];
+    const double df = ift_weights(shape, a, w);
     for (int i = 0; i < TAB; i++) {
         const float t = (float)i / PH;
         float s = 0;
@@ -102,14 +110,48 @@ static void ift(int shape, double a, float *g)
     }
 }
 
+/* ift's sum at t = j dt, j = 0 .. n-1, with a rotating phasor in place of a cosf a term (re-seeded every 48 steps,
+ * so the rounding stays near 1e-6): 247 thousand cosf, a whole table, take about 2 s on a W12 */
+static void ift_fast(int shape, double a, double dt, int n, float *out)
+{
+    float w[NF + 1];
+    const double df = ift_weights(shape, a, w);
+    for (int j = 0; j < n; j++) {
+        const double x = 2 * RDOF_PI * df * dt * j; /* the angle a step of k */
+        const float cr = cosf((float)x), sr = sinf((float)x);
+        float c = 1, sn = 0, s = w[0];
+        for (int k = 1; k <= NF; k++) {
+            if (k % 48 == 0) {
+                c = cosf((float)fmod(x * k, 2 * RDOF_PI)), sn = sinf((float)fmod(x * k, 2 * RDOF_PI));
+            } else {
+                const float nc = c * cr - sn * sr;
+                sn = sn * cr + c * sr, c = nc;
+            }
+            s += w[k] * c;
+        }
+        out[j] = s;
+    }
+}
+
+/* nxdn's pulse behind its receive filter at the center: the integral of the two spectra (the raised cosine's, 1) */
+static double nxdn_center(double a)
+{
+    float w[NF + 1];
+    const double df = ift_weights(SH_NXDN, a, w);
+    double r = 0;
+    for (int k = 0; k <= NF; k++)
+        r += w[k] * spec(SH_NXDN_RX, k * df, a);
+    return r;
+}
+
 /* g at t = i / PH, i = 0 .. TAB-1, scaled to 1 behind the shape's receive filter; a: the roll-off (c4fm, rrc, rc,
- * nxdn), bt: the Gaussian's bandwidth-time product (gauss). False: no memory (nxdn's receive filter) */
-static bool build_pulse(int shape, double a, double bt, float *g)
+ * nxdn), bt: the Gaussian's bandwidth-time product (gauss) */
+static void build_pulse(int shape, double a, double bt, float *g)
 {
     if (shape == SH_NRZ) {
         for (int i = 0; i < TAB; i++)
             g[i] = i < PH / 2 ? 1.0f : i == PH / 2 ? 0.5f : 0.0f;
-        return true;
+        return;
     }
     if (shape == SH_GAUSS) { /* a one-symbol rectangle through the Gaussian (GMSK's): a long run reaches exactly 1 */
         const double k = RDOF_PI * bt * sqrt(2 / log(2.0));
@@ -117,21 +159,17 @@ static bool build_pulse(int shape, double a, double bt, float *g)
             const double t = (double)i / PH;
             g[i] = (float)(0.5 * (erf(k * (t + 0.5)) - erf(k * (t - 0.5))));
         }
-        return true;
+        return;
     }
-    ift(shape, a, g);
+    if (shape == SH_NXDN)
+        ift_fast(shape, a, 1.0 / PH, TAB, g);
+    else
+        ift(shape, a, g);
     /* the response at the center behind the receive filter: rc g(0); c4fm the mean over the middle symbol;
      * rrc g convolved with itself at 0, the integral of g squared; nxdn g against its receive filter's pulse */
     double r = 0;
     if (shape == SH_NXDN) {
-        float *h = rdof_sdr_alloc(sizeof(float) * TAB);
-        if (!h)
-            return false;
-        ift(SH_NXDN_RX, a, h);
-        for (int i = -(TAB - 1); i < TAB; i++)
-            r += (double)g[abs(i)] * h[abs(i)];
-        r /= PH;
-        rdof_sdr_free(h);
+        r = nxdn_center(a);
     } else if (shape == SH_RC) {
         r = g[0];
     } else if (shape == SH_C4FM) {
@@ -145,7 +183,6 @@ static bool build_pulse(int shape, double a, double bt, float *g)
     }
     for (int i = 0; i < TAB; i++)
         g[i] = (float)(g[i] / r);
-    return true;
 }
 
 static int span_of(int shape)
@@ -389,10 +426,10 @@ static void *fsk4_tx_new(const rdof_jdoc_t *d, int job, double fs, double *secon
     t->fs = fs;
     t->sps = fs / t->baud;
     t->span = span_of(t->shape);
+    build_pulse(t->shape, t->rolloff, t->bt, t->g);
     const int nt = 2 * t->span;
     t->rows = rdof_sdr_zalloc(sizeof(float) * (size_t)(PH + 1) * (size_t)nt);
-    if (!t->rows || !build_pulse(t->shape, t->rolloff, t->bt, t->g)) {
-        rdof_sdr_free(t->rows);
+    if (!t->rows) {
         snprintf(error, ecap, "no memory for a 4FSK transmitter");
         rdof_sdr_free(t->sym), rdof_sdr_free(t->ring), rdof_sdr_free(t->idle);
         rdof_sdr_free(t);
@@ -1187,24 +1224,27 @@ static void *fsk4_rx_new(const rdof_jdoc_t *d, int req, double fs, double squelc
         r->nh = 2 * M + 1, r->delay = M;
         r->hist = rdof_sdr_zalloc(sizeof(float) * 2 * (size_t)r->nh);
         float *h = rdof_sdr_alloc(sizeof(float) * (size_t)r->nh);
-        float *g = rdof_sdr_alloc(sizeof(float) * TAB), *p = fl == F_NXDN ? rdof_sdr_alloc(sizeof(float) * TAB) : g;
-        if (g && p && h && build_pulse(fl == F_RRC ? SH_RRC : SH_NXDN, rolloff, 0, g)) {
-            /* the filter's own pulse (rrc: the transmitter's), scaled so that the transmitter's pulse comes out at
-             * exactly 1 */
+        /* the taps straight from the spectra (no tables: a job's receiver starts at once; a whole table took about 2 s
+         * on a W12), scaled so that the transmitter's pulse comes out at exactly 1. rrc: the matched filter, g over
+         * the sum of g squared, whatever g's scale; nxdn: its receive filter p, against the transmitter's g */
+        const size_t half = sizeof(float) * (size_t)(M + 1);
+        float *p = rdof_sdr_alloc(half), *g = fl == F_NXDN ? rdof_sdr_alloc(half) : p;
+        if (p && g && h) {
+            ift_fast(fl == F_RRC ? SH_RRC : SH_NXDN_RX, rolloff, 1 / sps, M + 1, p);
+            const double c = fl == F_NXDN ? nxdn_center(rolloff) : 1;
             if (fl == F_NXDN)
-                ift(SH_NXDN_RX, rolloff, p);
+                ift_fast(SH_NXDN, rolloff, 1 / sps, M + 1, g);
             double e = 0;
-            for (int i = 0; i < r->nh; i++) {
-                const float t = (float)((i - M) / sps);
-                h[i] = pulse(p, t, 16), e += (double)h[i] * pulse(g, t, 16);
-            }
+            for (int i = -M; i <= M; i++)
+                h[i + M] = p[abs(i)], e += (double)p[abs(i)] * g[abs(i)] / c;
             for (int i = 0; i < r->nh; i++)
                 h[i] = (float)(h[i] / e);
             r->h = h, h = NULL;
         }
-        if (p != g)
-            rdof_sdr_free(p);
-        rdof_sdr_free(g), rdof_sdr_free(h);
+        if (g != p)
+            rdof_sdr_free(g);
+        rdof_sdr_free(p);
+        rdof_sdr_free(h);
     }
     if ((fl != F_NONE && !r->hist) || ((fl == F_RRC || fl == F_NXDN) && !r->h)) {
         rdof_sdr_free(r->hist), rdof_sdr_free(r->h), rdof_sdr_free(r->q), rdof_sdr_free(r);
