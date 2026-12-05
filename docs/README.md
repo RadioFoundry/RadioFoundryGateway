@@ -39,7 +39,6 @@ How each part works, in [spec/](spec/). Start with [overview.md](spec/fw/overvie
 | memory on the S3 | [memory.md](spec/fw/memory.md) |
 | the LR2021's raw I/Q; the RTL-SDR's registers | [lr2021-iq.md](spec/lr2021-iq.md), [rtlsdr.md](spec/rtlsdr.md) |
 | the end-to-end tests | [system-tests.md](spec/system-tests.md) |
-| what the RadioFoundry radio firmware is asked for | [radiofoundry-handoff.md](spec/fw/radiofoundry-handoff.md) |
 
 ## Components and modules
 

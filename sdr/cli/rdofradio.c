@@ -3232,7 +3232,7 @@ static void ob_clock(double now)
     BO.state = !m->keyed && m->key_k >= 0 ? 2 : keyed ? 1 : 0;
 }
 
-/* A bench job comes first: the modem's owner yields at once (the owner's rule: a bench command never waits on the
+/* A bench job comes first: the modem's owner yields at once (a bench command never waits on the
  * site's own traffic). Its transmission, a transceiver's call or a repeater's, is cut and what it queued dropped; a
  * full duplex repeater stops, the modem goes simplex on the repeater's RX channel, and the TX LO may move for the job
  * (io_tune). Only an MMDVM modem's call is waited for (10 s at most): its queue isn't the program's to drop.

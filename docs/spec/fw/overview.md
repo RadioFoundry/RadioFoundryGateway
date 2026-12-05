@@ -40,7 +40,6 @@ a board refuses.
 
 Other specs: [dmr-core.md](dmr-core.md) (burst layouts, FEC, PDUs), [rxtx-combinations.md](rxtx-combinations.md)
 (which receivers and transmitters go together), [sdr-device-api.md](sdr-device-api.md) (a planned front-end API),
-[radiofoundry-handoff.md](radiofoundry-handoff.md) (what the RadioFoundry radio firmware needs from the site),
 [../system-tests.md](../system-tests.md) (the system tests), [../lr2021-iq.md](../lr2021-iq.md) (LR2021 findings).
 
 The rest of this file is the ESP32 firmware. One image does every role; what runs follows from the settings
