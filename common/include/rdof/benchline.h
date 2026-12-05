@@ -146,6 +146,8 @@ typedef struct {
      * (iq_read answers nothing); the ops take a channel's own outputs (ch_open). */
     int ports_max;
     bool ports_tuned, no_wide;
+    /* tx_ports: the transmit ports a job's "tx_port" picks from (0 or 1: the transmitter's own alone) */
+    int tx_ports;
 } rdof_bl_window_t;
 
 /* The transmit stream's health since the platform started (tx_health): zeros the device sent in place of samples
@@ -341,6 +343,9 @@ typedef struct {
      * tx_close: the job is over (or cancelled): give the transmitter back. */
     bool (*tx_open)(void *ctx, uint32_t freq_hz, int cc, rdof_bench_power_t power, bool as_built, char *why,
                     size_t cap);
+    /* Optional: the transmit port (1, 2; the window's tx_ports) the next tx_open, sig_open or ob_open keys on, set
+     * just before each. NULL hook: port 1 alone. */
+    void (*tx_port)(void *ctx, int port);
     int (*tx_space)(void *ctx, char *why, size_t cap);
     void (*tx_push)(void *ctx, uint8_t control, const uint8_t burst[33]);
     void (*tx_unkey)(void *ctx);

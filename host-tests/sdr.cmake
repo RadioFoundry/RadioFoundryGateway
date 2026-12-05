@@ -345,6 +345,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME rx2_fx_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_fx_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(rx2_fx_bench_e2e PROPERTIES TIMEOUT 120)
+    # transmit port 2 on the DUC's TX2 lane (--sim-tx2): a job's tx_port, zeros on the other port, one-port refusal
+    add_test(NAME tx2_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx2_bench.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tx2_bench_e2e PROPERTIES TIMEOUT 120)
     # the measure op on the simulated Pluto's raw captures: a plan's records, keep_iq, the refusals
     add_test(NAME measure_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure.py
              $<TARGET_FILE:rdofradio>)

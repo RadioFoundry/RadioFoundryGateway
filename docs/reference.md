@@ -114,6 +114,8 @@ What runs:
 | `mmdvm_bench_tests` | the whole bench line on `fakemodem` (`host-tests/test_mmdvm_bench.py`) |
 | `rx2_bench_e2e` | receive port 2 beside port 1, no RF (`host-tests/test_rx2_bench.py`): a recording on each port, two clients at once, each port's bursts and captures its own, a center move refused while port 2 runs, `rfgbench.py --rx-port` |
 | `rx2_dual_bench_e2e` | the FPGA channelizer's switch to two ports, no RF (`host-tests/test_rx2_dual_bench.py`, the sim's `--fpga-chz` with `--sim-iq2`): `info`'s `ports_max`, a tune with `"ports": [1, 2]`, each port's bursts and captures its own, port 1's wideband ops, refusals (busy, raw), the switch back at the session's end |
+| `rx2_fx_bench_e2e` | receive port 2 on a two-input block, no RF (`host-tests/test_rx2_fx_bench.py`, `--sim-chz-ports`): both ports at once on the block's channels, each port hearing its own input, no switch |
+| `tx2_bench_e2e` | transmit port 2, no RF (`host-tests/test_tx2_bench.py`, `--sim-tx2`): `info`'s `tx_ports`, each job on its `tx_port` and zeros on the other, `tx_port` 3 refused, a one-port transmitter refusing port 2 |
 | `measure_e2e` | the bench's `measure` op on the simulated Pluto's raw captures, no RF (`host-tests/test_measure.py`): a keyed carrier and a spur 30 dB under it; each analysis's record (power, fm, acp, spurs, ramp, harmonics), a sweep in dBc with the carrier clear of its hops' DC guard and the LO's 70 MHz floor, capture lines against records, `keep_iq`, `repeat`, refusals (a bad plan, busy), `rfgbench.py measure` |
 | `dualport` | the Rust two-port helpers (`rust/src/dualport.rs`): NCO steps from the AFC, frames from the float channelizer's outputs, the port-2 FIFO |
 | `fpga_usb_tx_e2e` | the Pluto's FPGA channelizer with a USB radio transmitting, no Pluto (`host-tests/test_fpga_usb_tx.py`): `--sim-sdr`'s simulated block hears `e2e_288k.cu8`; `--listen`, a `--split-tx` repeater, two split repeaters from a `--config` (each radio repeats its own input's call), `--mmdvm` with the bench's taps and a raw capture, all with `--fpga-chz --fpga-duc` |
@@ -1460,6 +1462,10 @@ is read by a thread.
   (each one with `--sim-tx`, else the first 5; the total at the end). With `--fpga-duc` it's the TX interpolator's
   registers too (RTX1, a PlutoSDR's CAPS: R 17 to 4095), the stream at rate / R, a dry stream setting STATUS's
   `UNDERFLOW`; at the end, `--fpga-duc: STATUS 0x.. (on, it ran dry | never ran dry)`.
+  `--sim-chz-ports`: the block takes both receive ports' samples, a port bit a channel (CAPS2), so port 2's taps
+  run on its channels with no switch. `--sim-tx2 FILE` (with `--sim-tx`): a second transmit port, the DUC's TX2
+  lane (its CAPS2), what it sends kept in FILE and zeros in each file while the other port sends; a bench job's
+  `tx_port` picks the port (bench-api.md §14.11).
   `rdofradio_e2e_t3_composite_sim` (`host-tests/e2e_t3_composite_sim.py`) runs a composite TSCC this way and
   decodes what it sent with `rdofsdr`.
 

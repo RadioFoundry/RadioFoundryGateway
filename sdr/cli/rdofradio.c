@@ -176,6 +176,7 @@ static int no_sim(char *err, size_t cap)
 #define rdofradio_sim_source(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_source2(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_tx(path, err, cap) no_sim(err, cap)
+#define rdofradio_sim_tx2(path, err, cap) no_sim(err, cap)
 #define rdofradio_sim_tx_stall(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_open(setup, err, cap) (no_sim(err, cap), (rdofradio_dev_t *)NULL)
 #define rdofradio_sim_chz(io) ((void)(io)) /* never: FX.sim needs --sim-sdr */
@@ -431,6 +432,11 @@ static struct {
     rdof_cf_t buf[RING];
     int64_t head, tail;    /* samples put in, samples written to the device */
     int64_t pushed;        /* tail at the end of the last write: what a hold drops isn't in it */
+    /* the transmit port (dev->tx_ports 2): the samples from port_at on go out of port_next; port_cur is the device's.
+       One change waits at a time: a job shorter than the ring's delay that ends before its port took effect goes
+       out of the port it ends on. */
+    int port_cur, port_next;
+    int64_t port_at;
     bool quit;
     int errors;
     pthread_mutex_t mu;
@@ -446,6 +452,7 @@ static struct {
 } W = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
 
 static double now_s(void);
+static void writer_port(void);
 
 static void writer_init(void)
 {
@@ -458,6 +465,8 @@ static void writer_init(void)
     pthread_condattr_destroy(&a);
 #endif
     W.guarded = dev->tx_block > 0 && dev->tx_nbuf > 0 && dev->tx_room;
+    if (dev->tx_ports >= 2 && dev->set_tx_port)
+        W.port_cur = W.port_next = 1; /* 0: one port, nothing to route */
     if (W.guarded) {
         rdof_txguard_init(&W.guard, R.tx_rate, dev->tx_block, dev->tx_nbuf);
         dev->txguard = &W.guard;
@@ -505,6 +514,8 @@ static void *writer(void *arg)
     for (;;) {
         if (W.hold && !W.quit) { /* dropped as if sent: the stream's count keeps real time */
             W.tail = W.head;
+            if (W.port_cur)
+                writer_port();
             pthread_cond_broadcast(&W.cv);
             pthread_cond_wait(&W.cv, &W.mu);
             continue;
@@ -527,6 +538,14 @@ static void *writer(void *arg)
             n = RING - at;
         if (n > CHUNK)
             n = CHUNK;
+        if (W.port_cur && W.port_next != W.port_cur) { /* a write stops at a change of port */
+            if (W.tail >= W.port_at) {
+                writer_port();
+                continue;
+            }
+            if (n > W.port_at - W.tail)
+                n = (int)(W.port_at - W.tail);
+        }
         if (W.guarded && W.guard.skip > 0) { /* what the guard's zeros stood in for */
             W.tail += rdof_txguard_drop(&W.guard, n);
             W.pushed = W.tail; /* the zeros sent stood for them: the stream's position (pushed + skip) stays */
@@ -552,6 +571,35 @@ static void *writer(void *arg)
 }
 
 /* put n samples in the ring, waiting for room */
+/* The samples put from now on go out of transmit port `port` (1, 2), once the writer reaches them */
+static void tx_route(int port)
+{
+    if (!dev || !dev->set_tx_port || dev->tx_ports < 2)
+        return;
+    pthread_mutex_lock(&W.mu);
+    if (port != W.port_next) {
+        W.port_next = port, W.port_at = W.head;
+        pthread_cond_broadcast(&W.cv);
+    }
+    pthread_mutex_unlock(&W.mu);
+}
+
+/* the writer's: the device on the port its next sample goes out of. W.mu held; let go meanwhile. */
+static void writer_port(void)
+{
+    if (W.port_next == W.port_cur || W.tail < W.port_at)
+        return;
+    const int p = W.port_next;
+    W.writing = true;
+    pthread_mutex_unlock(&W.mu);
+    if (dev->set_tx_port(dev, p))
+        say("transmit: port %d: %s\n", p, dev->error);
+    pthread_mutex_lock(&W.mu);
+    W.writing = false;
+    W.port_cur = p;
+    pthread_cond_broadcast(&W.cv);
+}
+
 static void tx_put(const rdof_cf_t *x, int n)
 {
     pthread_mutex_lock(&W.mu);
@@ -602,7 +650,7 @@ static void usage(void)
             "                 [--sim-ext PATH [--sim-fast] [--sim-ext-loss P] [--sim-ext-err P]]\n"
             "                 [--state-dir DIR] [--seconds S] [-v] (a trunked site's air simulated, rdofradio_t3.h)\n"
             "--soapy takes --setting KEY=VALUE, repeated: the driver's own (an RTL-SDR's biastee=true)\n"
-            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-iq2 FILE:MHZ] [--sim-tx FILE] [--sim-tx-stall AT_S:MS]: for tests with no RF)\n",
+            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-iq2 FILE:MHZ] [--sim-tx FILE [--sim-tx2 FILE]] [--sim-tx-stall AT_S:MS]: for tests with no RF)\n",
 #if defined(RDOF_SOAPY) && defined(RDOF_IIO)
             "--soapy ARGS | --iio URI | --file RX[,TX]"
 #elif defined(RDOF_SOAPY)
@@ -2403,6 +2451,7 @@ static void bl_window(void *ctx, rdof_bl_window_t *w)
     w->ports = P2.on ? 2 : 1;
     w->mode = FX.on && !dm ? "fpga" : "software";
     w->ports_max = DM.can || P2.fx ? 2 : 0;
+    w->tx_ports = !R.mmdvm && dev && dev->tx_ports >= 2 && dev->set_tx_port ? 2 : 1;
     w->ports_tuned = dm && atomic_load(&DM.tuned);
     w->no_wide = FX.on && !dm;
     w->agc = !TU.gained && isnan(rx_gain_set) && dev && dev->set_rx_gain;
@@ -2638,8 +2687,22 @@ static void bench_dev_settle(void)
 }
 /* A job took the transmitter (its power applies from the next key-up, or at once if keyed; its deviation at once), or
  * let it go */
+static int bench_txport = 1; /* the next job's transmit port (bl_tx_port), set just before its open */
+static int bench_txport_job = 1; /* the port of the job that has the transmitter or will */
+
+static void bl_tx_port(void *ctx, int port)
+{
+    (void)ctx;
+    bench_txport = port == 2 ? 2 : 1;
+}
+
 static void bench_power_on(rdof_bench_power_t p)
 {
+    if (!R.mmdvm) {
+        tx_route(bench_txport_job);
+        if (bench_txport_job == 2)
+            say("bench: the job transmits on port 2\n");
+    }
     const double a = bench_atten_db(p), ds = rdof_bench_dev_scale(p), nd = bench_noise_db(p);
     atomic_store(&bench_atten_cdb, (int)lround(100 * a));
     if (a > 0 || nd > 0)
@@ -2659,6 +2722,9 @@ static void bench_power_on(rdof_bench_power_t p)
 }
 static void bench_power_off(void)
 {
+    if (!R.mmdvm)
+        tx_route(1); /* what the job queued still goes out of its port: the change is at its last sample */
+    bench_txport_job = 1; /* a job that doesn't set it (a repeater's) keys on port 1 */
     atomic_store(&bench_atten_cdb, -1);
 #if RDOF_SDRMODEM_NOISE
     if (R.m.mod_ok)
@@ -2904,6 +2970,7 @@ static bool bl_tx_open(void *ctx, uint32_t freq, int cc, rdof_bench_power_t powe
     const bool busy = BT.want || BT.active || BR.want || BR.active || BO.want || BO.active;
     if (!busy) {
         BT.want = 1, BT.freq = freq, BT.cc = cc, BT.asked = now_s();
+        bench_txport_job = bench_txport;
         BT.ready = BT.failed = BT.idle = false;
         BT.nin = BT.queued = 0;
         BT.pushed = 0, BT.noff = 0;
@@ -3082,6 +3149,7 @@ static int bl_sig_open(void *ctx, uint32_t freq, rdof_bench_power_t power, doubl
     pthread_mutex_unlock(&BT.mu);
     if (!busy) {
         BS.want = 1, BS.freq = freq, BS.src = *src, BS.pw = power, BS.asked = now_s();
+        bench_txport_job = bench_txport;
         BS.failed = false, BS.state = 0, BS.why[0] = 0;
     }
     pthread_mutex_unlock(&BS.mu);
@@ -3144,6 +3212,7 @@ static bool bl_ob_open(void *ctx, const rdof_bl_ob_cfg_t *cfg, char *why, size_t
     const bool busy = BO.want || BO.active || BT.want || BT.active || BR.want || BR.active || BS.want || BS.active;
     if (!busy) {
         BO.want = 1, BO.cfg = *cfg, BO.asked = now_s();
+        bench_txport_job = bench_txport;
         BO.unkeyed = BO.failed = false, BO.why[0] = 0;
         BO.s = (rdof_bl_ob_state_t){.first = -1, .next = -1};
         BO.state = 0, BO.mapped = false, BO.keyed_at = 0;
@@ -4413,7 +4482,7 @@ static void bench_start(void)
                                           .sig_rate = bl_sig_rate, .ob_open = bl_ob_open, .ob_state = bl_ob_state,
                                           .ob_unkey = bl_ob_unkey, .ob_close = bl_ob_close, .ob_can = bl_ob_can,
                                           .ob_push = bl_ob_push, .tune = bl_tune, .tune_state = bl_tune_state,
-                                          .untune = bl_untune};
+                                          .untune = bl_untune, .tx_port = bl_tx_port};
     rdof_bl_platform_t p = pf;
     p.tx_noise = RDOF_SDRMODEM_NOISE && dev && !R.mmdvm; /* I/Q to the SDR: noise on a job (rdof/signoise.h) */
     if (!p.tx_noise)
@@ -5888,7 +5957,7 @@ static int dx_start(double rate, char *err, size_t cap)
                            "a multiple of %ld kS/s", rate, DX.in_lo / 1000, DX.in_hi / 1000, lo, hi, DX.in_lo / 1000);
         return -1;
     }
-    if (rdof_chzhw_duc_start(&DX.d, (int)r, e, sizeof e)) {
+    if (rdof_chzhw_duc_start_lanes(&DX.d, (int)r, DX.d.tx2 ? 3u : 1u, e, sizeof e)) { /* both lanes when it has two */
         snprintf(err, cap, "%s", e);
         return -1;
     }
@@ -8181,6 +8250,14 @@ int main(int argc, char **argv)
                 return 2;
             }
             sim_tx = true;
+        } else if (!strcmp(a, "--sim-tx2")) {
+            NEXT();
+            char e[160];
+            if (rdofradio_sim_tx2(v, e, sizeof e)) {
+                fprintf(stderr, "%s\n", e);
+                return 2;
+            }
+            sim_tx = true;
         } else if (!strcmp(a, "--soapy")) {
             NEXT();
             soapy = v;
@@ -9018,7 +9095,7 @@ int main(int argc, char **argv)
 #endif
     const rdofradio_dev_setup_t su = {rate, R.rx.center_hz, tx_lo, gain, bw, stream_args, R.split || R.mmdvm || listen_only,
                                       FX.on ? 48000.0 * (double)rdof_chzfx_frame_words(FX.C) : 0, R.txr, settings,
-                                      n_settings};
+                                      n_settings, .tx_ports = !DX.on || DX.d.tx2 ? 2 : 1};
 #ifdef RDOF_IIO
     if (iio)
         dev = rdofradio_iio_open(iio, &su, derr, sizeof derr);
@@ -9036,6 +9113,10 @@ int main(int argc, char **argv)
         return 1;
     }
     dev->raw_flowing = raw_flowing;
+    if (DX.started && (DX.d.lanes & 2u) && dev->tx_ports < 2)
+        rdof_chzhw_duc_set_lanes(&DX.d, 1u); /* TX2's lane off: the DMA has no samples for it */
+    if (dev->tx_ports >= 2)
+        fprintf(stderr, "transmit: two ports; a bench job's tx_port picks one\n");
     WS.agc = isnan(gain);
     rx_gain_set = gain;
     WS.tx_gain = dev->tx_gain_min;

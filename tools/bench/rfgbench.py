@@ -60,6 +60,9 @@ A frequency past where the gateway can receive now (its window) or transmit (a W
 receiver's center; a Pluto's isn't) gets a warning on stderr first, with the session and tune commands that move the
 receiver there. So does a transmit frequency the gateway's settings don't allow (bench.tx's freqs_hz or bands_hz).
 
+--tx-port N on any tx command: the transmit port it keys on, where the gateway has two (info's tx_ports, a
+two-transmitter SDR); the other port sends nothing meanwhile.
+
 --rx-port N on any receive command (claim, release, tune, capture, capture-trigger, dmr-bursts, listen, track, rx,
 run): the receive port it hears on (info's ports; 1, the receiver's own, by default). Port 2 shares port 1's center
 and rate: its tune sets its taps and gain only. Two clients can work port 1 and port 2 at once; while port 2 is in use,
@@ -1192,12 +1195,14 @@ NOISE_FIELDS = (("noise_bw", "noise_bw"), ("cn_db", "cn_db"), ("noise_dbm", "noi
 
 
 def noise_fields(a) -> list:
-    """A tx command's noise options as the request's fields (bench-api.md 14.6)."""
-    return [(k, getattr(a, attr, None)) for k, attr in NOISE_FIELDS]
+    """A tx command's noise options and --tx-port as the request's fields (bench-api.md 14.6)."""
+    return [(k, getattr(a, attr, None)) for k, attr in NOISE_FIELDS] + [("tx_port", getattr(a, "tx_port", None))]
 
 
 def add_noise_args(s, alone: bool = False) -> None:
-    """The noise options on a tx command: under the carrier, or alone (tx noise)."""
+    """The noise options on a tx command (under the carrier, or alone: tx noise), and its --tx-port."""
+    s.add_argument("--tx-port", type=int, default=None, choices=(1, 2),
+                   help="the transmit port (info's tx_ports; 1 by default)")
     s.add_argument("--noise-bw", type=float, default=None, required=alone,
                    help="Hz: the band the noise fills, around the carrier (1000-50000)")
     if not alone:

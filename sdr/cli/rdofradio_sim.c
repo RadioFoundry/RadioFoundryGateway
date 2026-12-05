@@ -144,6 +144,8 @@ void rdofradio_sim_chz_ports(void) { B.two = true; }
 
 /* ── the TX interpolator ─────────── */
 
+static char tx2_path[512]; /* --sim-tx2: a second transmit port, and the interpolator's TX2 lane and NCOs (CAPS2) */
+
 static struct {
     bool made;
     uint32_t reg[RDOF_CHZHW_DUC_SPAN / 4];
@@ -158,6 +160,8 @@ static uint32_t x_rd(void *ctx, uint32_t off)
         return RDOF_CHZHW_DUC_ID_RTX1;
     if (off == RDOF_CHZHW_DUC_CAPS)
         return SIM_DUC_CAPS;
+    if (off == RDOF_CHZHW_DUC_CAPS2)
+        return tx2_path[0] ? RDOF_CHZHW_DUC_CAPS2_TX2 | RDOF_CHZHW_DUC_CAPS2_NCO : 0;
     if (off == RDOF_CHZHW_DUC_STATUS)
         return (X.reg[RDOF_CHZHW_DUC_CTRL / 4] & 1u ? RDOF_CHZHW_DUC_STATUS_ON : 0u) | X.status;
     return X.reg[off / 4];
@@ -169,7 +173,8 @@ static void x_wr(void *ctx, uint32_t off, uint32_t v)
     off &= RDOF_CHZHW_DUC_SPAN - 4;
     if (off == RDOF_CHZHW_DUC_CTRL && (v & 1u) && !(X.reg[off / 4] & 1u))
         X.status = 0; /* on: the flags anew */
-    if (off != RDOF_CHZHW_DUC_ID && off != RDOF_CHZHW_DUC_CAPS && off != RDOF_CHZHW_DUC_STATUS)
+    if (off != RDOF_CHZHW_DUC_ID && off != RDOF_CHZHW_DUC_CAPS && off != RDOF_CHZHW_DUC_CAPS2 &&
+        off != RDOF_CHZHW_DUC_STATUS)
         X.reg[off / 4] = v;
 }
 
@@ -191,6 +196,16 @@ int rdofradio_sim_tx(const char *path, char *err, size_t cap)
         return -1;
     }
     snprintf(tx_path, sizeof tx_path, "%s", path);
+    return 0;
+}
+
+int rdofradio_sim_tx2(const char *path, char *err, size_t cap)
+{
+    if (!*path || strlen(path) >= sizeof tx2_path) {
+        snprintf(err, cap, "--sim-tx2 FILE (what the simulated SDR's second transmit port sends, cf32)");
+        return -1;
+    }
+    snprintf(tx2_path, sizeof tx2_path, "%s", path);
     return 0;
 }
 
@@ -253,6 +268,8 @@ typedef struct {
     /* the transmit stream: d.tx_rate samples a second since t0 */
     bool tx;
     FILE *txf;          /* --sim-tx */
+    FILE *txf2;         /* --sim-tx2: a second transmit port, what it sends (zeros while port 1 has the samples) */
+    int txport;         /* the port the samples go out of (set_tx_port) */
     uint64_t tx_pos;    /* samples written, zeros for the gaps included */
     double tx_t0;       /* elapsed() its sample 0 is due at: the first write's (the stream starts with it) */
     bool tx_on;
@@ -348,6 +365,8 @@ static void tx_zeros(sim_t *s, uint64_t n)
         const size_t k = n < 1024 ? (size_t)n : 1024;
         if (s->txf)
             fwrite(zero, sizeof *zero, k, s->txf);
+        if (s->txf2)
+            fwrite(zero, sizeof *zero, k, s->txf2);
         s->tx_pos += k, n -= k;
     }
 }
@@ -377,10 +396,29 @@ static int s_write(rdofradio_dev_t *d, const rdof_cf_t *x, int n, long timeout_u
         s->dry_samples += (long)(due - s->tx_pos);
         tx_zeros(s, due - s->tx_pos);
     }
-    if (s->txf)
+    if (s->txf2) { /* the port's file the samples, the other's zeros */
+        static const rdof_cf_t zero[1024];
+        for (int at = 0; at < n; at += 1024) {
+            const size_t k = n - at < 1024 ? (size_t)(n - at) : 1024;
+            fwrite(s->txport == 2 ? zero : x + at, sizeof *x, k, s->txf);
+            fwrite(s->txport == 2 ? x + at : zero, sizeof *x, k, s->txf2);
+        }
+    } else if (s->txf) {
         fwrite(x, sizeof *x, (size_t)n, s->txf);
+    }
     s->tx_pos += (uint64_t)n;
     return n;
+}
+
+static int s_tx_port(rdofradio_dev_t *d, int port)
+{
+    sim_t *s = (sim_t *)d;
+    if (port != 1 && port != 2)
+        return -1;
+    if (port != s->txport)
+        fprintf(stderr, "sim: transmit port %d from %.3f s\n", port, (double)s->tx_pos / d->tx_rate);
+    s->txport = port;
+    return 0;
 }
 
 static int s_tx_freq(rdofradio_dev_t *d, double hz)
@@ -398,6 +436,8 @@ static void s_stop_tx(rdofradio_dev_t *d)
     sim_t *s = (sim_t *)d;
     if (s->txf)
         fflush(s->txf);
+    if (s->txf2)
+        fflush(s->txf2);
 }
 /* a raw capture's rate change: the transmit buffer anew, its stream from now */
 static int s_tx_restart(rdofradio_dev_t *d)
@@ -571,6 +611,8 @@ static void s_close(rdofradio_dev_t *d)
                 1e3 * (double)s->dry_samples / d->tx_rate);
     if (s->txf)
         fclose(s->txf);
+    if (s->txf2)
+        fclose(s->txf2);
     free(s->src[0].iq), free(s->src[1].iq), free(s->x), free(s->in), free(s->out), free(s->w);
     free(s->x2), free(s->in2);
     free(s);
@@ -643,6 +685,15 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *su, char *err, 
         s->d.write = s_write;
         s->d.stop_tx = s_stop_tx;
         s->d.tx_restart = s_tx_restart;
+        s->txport = 1;
+        if (tx2_path[0] && su->tx_ports >= 2) { /* --sim-tx2: two transmit ports */
+            if (!tx_path[0] || !(s->txf2 = fopen(tx2_path, "wb"))) {
+                snprintf(err, cap, "--sim-tx2 %s: %s", tx2_path, tx_path[0] ? "can't write it" : "needs --sim-tx too");
+                free(s);
+                return NULL;
+            }
+            s->d.tx_ports = 2, s->d.set_tx_port = s_tx_port;
+        }
         if (tx_path[0] && !(s->txf = fopen(tx_path, "wb"))) {
             snprintf(err, cap, "--sim-tx %s: can't write it", tx_path);
             free(s);
