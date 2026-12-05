@@ -131,6 +131,8 @@ int rdofradio_sim_source2(const char *spec, char *err, size_t cap);
 /* --sim-sdr --fpga-chz: the simulated FPGA channelizer's registers (rdof/sdr/chzhw.h); a device opened after with
  * words_rate hands over its DMA frames. */
 void rdofradio_sim_chz(rdof_chzhw_io_t *io);
+/* --sim-chz-ports (before the open): the block takes both ports' samples, a port bit per channel (CAPS2) */
+void rdofradio_sim_chz_ports(void);
 void rdofradio_sim_duc(rdof_chzhw_io_t *io);
 int rdofradio_sim_tx(const char *path, char *err, size_t cap);
 int rdofradio_sim_tx_stall(const char *spec, char *err, size_t cap);
