@@ -1098,10 +1098,13 @@ static float rx_filter(fsk4_rx_t *r, float x)
     r->hist[r->hi] = r->hist[r->hi + r->nh] = x;
     if (++r->hi == r->nh)
         r->hi = 0;
-    const float *a = r->hist + r->hi; /* the oldest first; h is even */
-    float s = 0;
-    for (int i = 0; i < r->nh; i++)
-        s += a[i] * r->h[i];
+    const float *a = r->hist + r->hi; /* the oldest first; h is even (nh = 2 M + 1), so folded: half the multiplies
+                                       * (161 taps at 2400 baud was more than a W12's core 0 kept up with) */
+    const int M = r->nh / 2;
+    const float *b = a + r->nh - 1;
+    float s = a[M] * r->h[M];
+    for (int i = 0; i < M; i++)
+        s += (a[i] + b[-i]) * r->h[i];
     return s;
 }
 
