@@ -473,7 +473,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 
 | op | request | replies |
 |---|---|---|
-| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
+| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `tx_ports` (the transmitter's ports a job's `tx_port` can pick, 1 or 2: section 14.11), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
 | `status` | | `sdr`, `receiver` (`seconds`, `overflows`, `clip_pct`, `dsp_skipped`, `decode_dropped`, `captures`), `transmitter` (below), `held`, `waiting`, `sessions`, `tx` (section 7's) |
 | `session` | `label`, `expect_s`, `max_s` | `{"session": ID, "label"}`, then nothing until the connection closes (the session ends with it) or the session's `max_s` runs out (`{"ended": "max_s"}`) |
 | `claim` | `session`, `freqs`, `caps`, `wait_max` | queued / granted, `{"claimed": [MHz], "window"}` |
@@ -1535,6 +1535,7 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `capture`, `bursts`: `raw` | no (`unsupported`) | with the FPGA channelizer (`--fpga-chz`) | no (`unsupported`) | no |
 | `rx_port` 2 on the receive ops (section 14.11) | no (`unsupported`) | rdofradio without `--fpga-chz` on a device that streams both ports; with `--fpga-chz`, after a tune with `"ports": [1, 2]` | no (`unsupported`) | no |
 | `raw` with `rx_port` 2 | no (`unsupported`) | with the FPGA channelizer, the chip in its two-receiver mode and a design whose receive DMA has the second port's channels (`info`'s `rx_ports` is 2); else `unsupported` | no (`unsupported`) | no |
+| `tx_port` 2 on the transmit jobs (section 14.11) | no (`unsupported`) | rdofradio on a device with two TX ports (with `--fpga-duc`, a DUC with its TX2 lane) | no (`unsupported`) | no |
 | `rx`: FM, AM | yes | yes | yes, on the SDR | no |
 | `tune`: center, taps | yes | yes | yes | no |
 | `tune`: gain | yes | yes | yes | no |
@@ -1653,13 +1654,35 @@ of its own, sample for sample with port 1's, and a receiver for its taps whose b
 `--sim-sdr` does this with `--sim-iq2 FILE:MHZ` (port 2's recording) for the host tests (`rx2_bench_e2e`). The page
 shows each port as an SDR card with its channels and its own spectrum. `rfgbench.py` takes `--rx-port N` on each
 receive command, and `tune --ports 2` (or 1) for the switch. With `--fpga-chz`, the switch reads both ports through
-the iio layer's two-receiver mode, and the sim does it with `--sim-iq2` (`rx2_dual_bench_e2e`).
+the iio layer's two-receiver mode, and the sim does it with `--sim-iq2` (`rx2_dual_bench_e2e`). A block that takes
+both ports' samples (its CAPS2 says so; the sim's `--sim-chz-ports`) needs no switch: a port-2 tap borrows one of its
+channels with that channel's port bit set, both ports run at once at the block's rate, and `ports_max` is 2 from the
+start (`rx2_fx_bench_e2e`).
+
+**Transmit ports.** A transmitter with two ports (an AD936x's TX1 and TX2, both streamed) says so in `info`'s
+`tx_ports` (2; 1 elsewhere) and `features.tx_port`. Every transmit job then takes `tx_port` (1 or 2; 1 when not
+given): `run` `bench_tx` (`voice`, `csbk`, `data`, `raw`, `outbound`) and `tx` (each signal mode). The job's samples go
+out of that port; the other port sends zeros with its attenuation all the way meanwhile, and the job's power goes with
+its port. After the job, the transmitter is port 1's again (the transceiver's and the repeater's). A `bench_repeater`
+and an `ipgw` key on port 1 alone. Both ports share one TX LO, so a port-2 job is placed in the window as a port-1 job
+is.
+
+| Case | Error |
+|---|---|
+| `tx_port` not 1 or 2 | `bad_request` |
+| `tx_port` 2 where `tx_ports` is 1 | `unsupported` |
+| `tx_port` 2 on a `bench_repeater` | `unsupported` |
+
+rdofradio streams both TX ports when the device has them and, with `--fpga-duc`, when the DUC has its TX2 lane (its
+CAPS2); the sim does it with `--sim-tx2 FILE` beside `--sim-tx` (`tx2_bench_e2e`). `rfgbench.py` takes `--tx-port N`
+on each `tx` command.
 
 ### 14.12 Measure: a plan measured on the board
 
 `measure` runs a plan of raw captures on the receiver and measures each one on the board, so only the results cross the
-network. The plan holds the receiver from its first capture to its last: the board retunes between steps, and nothing
-transmits from the bench until it ends. rdofradio has it on a receiver with raw captures (a Pluto, and `--sim-sdr
+network. The plan holds the receiver from its first raw capture to its last: the board retunes between steps, and
+nothing transmits from the bench until it ends. A channel step (below) takes a channel's samples instead, the receiver
+and the transmitter left running. rdofradio has it on a receiver with raw captures (a Pluto, and `--sim-sdr
 --fpga-chz` for the host tests); `info`'s `features.measure` lists the analyses this build has, or is `false`.
 
 Request: `{"op": "measure", "plan": PLAN}`. `rfgbench.py measure --plan FILE.json` sends one (the file is the plan,
@@ -1671,11 +1694,12 @@ or `{"plan": ...}`). PLAN:
 | `defaults` | any step field, for every step that doesn't give it |
 | `repeat` | the steps this many times (default 1; 0: until the client closes the connection) |
 | `keep_iq` | each capture's samples too, after its lines |
-| `cal` | `[[hz, dB], ...]`: C(f) for this plan, in place of the board's table |
+| `cal` | `[[hz, dB], ...]` (port 2's points `[hz, dB, 2]`): C(f) for this plan, in place of the board's table |
 
 A step: `freq_hz` (the carrier), `center_hz` (default `freq_hz` + 10 % of the rate), `rate` (520834-61440000 S/s,
 default 960000), `gain_db` (default the receiver's own; needed on port 2), `rx_port` (1 or 2), `seconds` (up to 10, and
-16777216 samples), `settle_s` (left out at the start, default 0.03), `analyses` (a list of names, or objects
+16777216 samples), `settle_s` (left out at the start, default 0.03), `source` (`"raw"`, the default, or `"channel"`:
+below), `analyses` (a list of names, or objects
 `{"type": name, field: value}`; an analysis's fields may also be in the step or the defaults):
 
 | Analysis | Fields | Record |
@@ -1695,6 +1719,18 @@ Every analysis but the sweep shares the step's capture. The spectral ones (`acp`
 `two_gain_db` lower): a harmonic the front end makes itself doesn't drop with the gain, one at the radio's port does, so
 `tracks` says whether `delta_db` is within `tol_db` of the gain's step. `ramp` is the envelope's: 10-90 % of each keyed
 part's flat top; `bursts` `ramp` (14.2) is a DMR burst's, against its symbols.
+
+A channel step (`"source": "channel"`) measures the FPGA channelizer's output for the channel at `freq_hz` on
+`rx_port`: a receiver channel on port 1, or a tap a `tune` points there (port 1 or 2; the nearest within 3.25 kHz). It takes the
+channel's next samples, 48 kS/s, as they come: nothing retunes, the receiver keeps its channels and a transmitter can
+stay keyed meanwhile (the conducted rig: TX2 keyed, RX2 measuring; rdofradio with `--fpga-chz`). So it takes no
+`rate`, `center_hz` or `gain_db` (the port's own gain stands), and only `power`, `fm`, `cal` and `ramp` (the others
+need a raw capture's span). Its levels are dBFS of the ADC's full scale, as a raw capture's, but `clip_pct` counts only
+the channel's own samples: a clipping ADC outside the channel doesn't show. `power`'s threshold sits halfway between the
+floor and the top; a carrier on for the whole capture has neither, so give `threshold_dbfs`. A duplex calibration moves
+the RX LO for about a second: a channel step waits it out, and starts again (a new `capture` line) when one comes
+during it. Refused: `no channel hears` the frequency, a tap moved during the capture, samples lost. The record's
+`source` says which (`"raw"` or `"channel"`); the host test is `measure_ch_e2e` (`host-tests/test_measure_ch.py`).
 
 A sweep is a step of its own. It hops `0.8 × rate` at a time across `start_hz`-`stop_hz` and measures each hop's
 spectrum, left out: the DC guard about each hop's LO, and the outer 10 % each side. With `freq_hz`, the hops move so
@@ -1732,10 +1768,11 @@ Replies, JSON lines:
   client has them.
 - `{"done": {"captures", "failed", "seconds", "stopped"}}`.
 
-dBm = dBFS − gain + C(f). C(f) comes from the plan's `cal`, else the board's table: rdofradio's `--meas-cal FILE`
-(`[[hz, dB], ...]`, read at start, interpolated in frequency; past its ends it holds the end's value within 1 %, and
-gives none beyond), which a `cal` analysis with `"store":
-true` adds to (from a reference of `ref_dbm` at the port) and rdofradio writes back when the plan ends. With no C at
+dBm = dBFS − gain + C(f). C(f) is per receive port, the step's `rx_port`'s. It comes from the plan's `cal`, else the
+board's table: rdofradio's `--meas-cal FILE` (`[[hz, dB], ...]`, a point `[hz, dB, 2]` being port 2's; read at start,
+interpolated in frequency; past its ends it holds the end's value within 1 %, and gives none beyond), which a `cal`
+analysis with `"store": true` adds to (from a reference of `ref_dbm` at the port, into its step's port's table) and
+rdofradio writes back when the plan ends. With no C at
 a frequency, its `dbm` fields are `null`; every dBc figure stands without it.
 
 Refused: a plan this can't read, or a field out of range (`bad_request`, naming it); a plan while another runs

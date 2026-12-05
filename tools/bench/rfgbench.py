@@ -60,6 +60,9 @@ A frequency past where the gateway can receive now (its window) or transmit (a W
 receiver's center; a Pluto's isn't) gets a warning on stderr first, with the session and tune commands that move the
 receiver there. So does a transmit frequency the gateway's settings don't allow (bench.tx's freqs_hz or bands_hz).
 
+--tx-port N on any tx command: the transmit port it keys on, where the gateway has two (info's tx_ports, a
+two-transmitter SDR); the other port sends nothing meanwhile.
+
 --rx-port N on any receive command (claim, release, tune, capture, capture-trigger, dmr-bursts, listen, track, rx,
 run): the receive port it hears on (info's ports; 1, the receiver's own, by default). Port 2 shares port 1's center
 and rate: its tune sets its taps and gain only. Two clients can work port 1 and port 2 at once; while port 2 is in use,
@@ -1000,15 +1003,22 @@ def cmd_measure(a) -> int:
         os.makedirs(a.iq_dir, exist_ok=True)
     out = open(a.out, "w") if a.out else sys.stdout
     cur = {"f": None, "name": None}
+    seen = set()
 
     def on_line(d, data):
         if "capture" in d:
             c = d["capture"]
+            # a channel step's line comes again when the duplex calibration started it over: the new t0 stands
+            k = (c["step"], c["pass"], c["sub"])
+            again = k in seen
+            seen.add(k)
             print(f"{NOTE} capture step {c['step']} pass {c['pass']} sub {c['sub']}: {c['center_hz'] / 1e6:.4f} MHz "
-                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s", file=sys.stderr, flush=True)
+                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s{' (again: started over)' if again else ''}",
+                  file=sys.stderr, flush=True)
             if a.on_capture:
                 import subprocess
-                subprocess.Popen(a.on_capture, shell=True, env=dict(os.environ, RDOF_CAPTURE=json.dumps(c)))
+                env = dict(os.environ, RDOF_CAPTURE=json.dumps(c), RDOF_CAPTURE_AGAIN="1" if again else "0")
+                subprocess.Popen(a.on_capture, shell=True, env=env)
             if cur["f"]:
                 cur["f"].close()
                 cur["f"] = None
@@ -1192,12 +1202,14 @@ NOISE_FIELDS = (("noise_bw", "noise_bw"), ("cn_db", "cn_db"), ("noise_dbm", "noi
 
 
 def noise_fields(a) -> list:
-    """A tx command's noise options as the request's fields (bench-api.md 14.6)."""
-    return [(k, getattr(a, attr, None)) for k, attr in NOISE_FIELDS]
+    """A tx command's noise options and --tx-port as the request's fields (bench-api.md 14.6)."""
+    return [(k, getattr(a, attr, None)) for k, attr in NOISE_FIELDS] + [("tx_port", getattr(a, "tx_port", None))]
 
 
 def add_noise_args(s, alone: bool = False) -> None:
-    """The noise options on a tx command: under the carrier, or alone (tx noise)."""
+    """The noise options on a tx command (under the carrier, or alone: tx noise), and its --tx-port."""
+    s.add_argument("--tx-port", type=int, default=None, choices=(1, 2),
+                   help="the transmit port (info's tx_ports; 1 by default)")
     s.add_argument("--noise-bw", type=float, default=None, required=alone,
                    help="Hz: the band the noise fills, around the carrier (1000-50000)")
     if not alone:
@@ -1880,7 +1892,8 @@ def main(argv=None) -> int:
     s.add_argument("--iq-dir", default=None,
                    help="each capture's samples (cs16, the ADC's counts) here as stepS_passP_subU.cs16 (keep_iq)")
     s.add_argument("--on-capture", default=None,
-                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter)")
+                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter); "
+                        "again when a channel step starts over ($RDOF_CAPTURE_AGAIN 1, the new t0 in the line)")
     s.add_argument("--captures", action="store_true", help="the capture lines on stdout too")
     s.add_argument("--hops", action="store_true", help="a sweep's hop lines on stdout too")
     s = p("capture-trigger", cmd_capture_trigger, port=True)

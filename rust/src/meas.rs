@@ -40,6 +40,7 @@ pub struct RdofMeasCap {
     pub step: c_int,
     pub pass: c_int,
     pub sub: c_int, // 0 the step's own; a harmonic's or a sweep hop's from 1
+    pub channel: c_int, // 1: from the channel at center_hz on rx_port (48 kS/s), not a raw capture
 }
 
 /// rdof_meas_got_t: the capture made
@@ -86,6 +87,7 @@ const MAX_NFFT: usize = 8192;
 const REC_CAP: usize = 262144;
 const MOST_SAMPLES: f64 = 16_777_216.0; // a capture's (64 MB of samples)
 const NODES: usize = 16384;
+const CH_RATE: f64 = 48000.0; // a channel step's samples
 
 #[derive(Clone, Copy)]
 struct Step {
@@ -94,6 +96,7 @@ struct Step {
     rate: f64,
     gain: f64,
     port: i32,
+    chan: bool, // "source": "channel": a channel's 48 kS/s, the receiver left running
     secs: f64,
     settle: f64,
     an: u32,
@@ -194,9 +197,43 @@ impl Cal {
     }
 }
 
-static mut BOARD_CAL: Cal = Cal::new();
+/// C(f) per receive port: a point [hz, dB] is port 1's, [hz, dB, 2] port 2's
+#[derive(Clone, Copy)]
+struct Cals {
+    p: [Cal; 2],
+}
 
-fn board_cal() -> &'static mut Cal {
+impl Cals {
+    const fn new() -> Cals {
+        Cals { p: [Cal::new(), Cal::new()] }
+    }
+    fn of(&mut self, port: i32) -> &mut Cal {
+        &mut self.p[(port == 2) as usize]
+    }
+    fn at(&self, port: i32, hz: f64) -> f64 {
+        self.p[(port == 2) as usize].at(hz)
+    }
+    /// a point from a JSON [hz, dB] or [hz, dB, port]; false: not one
+    unsafe fn put_node(&mut self, r: &Rd, d: &JDoc, p: c_int) -> bool {
+        let (f, c) = (r.node(rdof_jat(d, p, 0)), r.node(rdof_jat(d, p, 1)));
+        let port = match r.node(rdof_jat(d, p, 2)) {
+            None => 1,
+            Some(x) if x.type_ == RDOF_JNUM && (x.num == 1.0 || x.num == 2.0) => x.num as i32,
+            Some(_) => return false,
+        };
+        match (f, c) {
+            (Some(f), Some(c)) if f.type_ == RDOF_JNUM && c.type_ == RDOF_JNUM => {
+                self.of(port).put(f.num, c.num);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+static mut BOARD_CAL: Cals = Cals::new();
+
+fn board_cal() -> &'static mut Cals {
     // SAFETY: the platform calls the measure functions from one thread at a time
     unsafe { &mut *core::ptr::addr_of_mut!(BOARD_CAL) }
 }
@@ -404,7 +441,7 @@ pub struct Meas {
     n: usize,
     repeat: u32,
     keep_iq: bool,
-    cal: Cal,
+    cal: Cals,
     fft: RdofMeasFft,
     fft_ctx: *mut c_void,
     // where it is
@@ -501,7 +538,25 @@ unsafe fn parse_step(r: &Rd, so: c_int, def: c_int, st: &mut Step, err: *mut c_c
     st.port = r.num(&o, c"rx_port", 1.0) as i32;
     st.secs = r.num(&o, c"seconds", 1.0);
     st.settle = r.num(&o, c"settle_s", 0.03);
-    if !(st.rate >= 520834.0 && st.rate <= 61.44e6) {
+    let src = rdof_jget(r.d, so, c"source".as_ptr());
+    let src = if src < 0 { rdof_jget(r.d, def, c"source".as_ptr()) } else { src };
+    st.chan = src >= 0 && r.str_is(src, "channel");
+    if src >= 0 && !st.chan && !r.str_is(src, "raw") {
+        fail_msg(err, cap, "source: \"raw\" or \"channel\"", f64::NAN);
+        return false;
+    }
+    if st.chan {
+        // the channel's own rate and center, at its port's gain
+        if rdof_jget(r.d, so, c"rate".as_ptr()) >= 0 || rdof_jget(r.d, so, c"center_hz".as_ptr()) >= 0
+            || st.gain.is_finite()
+        {
+            fail_msg(err, cap, "a channel step takes no rate, center_hz or gain_db: the channel's own", f64::NAN);
+            return false;
+        }
+        st.rate = CH_RATE;
+        st.center = f64::NAN;
+    }
+    if !st.chan && !(st.rate >= 520834.0 && st.rate <= 61.44e6) {
         fail_msg(err, cap, "rate: 520834 to 61440000 S/s", f64::NAN);
         return false;
     }
@@ -509,7 +564,7 @@ unsafe fn parse_step(r: &Rd, so: c_int, def: c_int, st: &mut Step, err: *mut c_c
         fail_msg(err, cap, "rx_port: 1 or 2", f64::NAN);
         return false;
     }
-    if st.port == 2 && !st.gain.is_finite() {
+    if st.port == 2 && !st.chan && !st.gain.is_finite() {
         fail_msg(err, cap, "rx_port 2 needs a gain_db", f64::NAN);
         return false;
     }
@@ -553,6 +608,10 @@ unsafe fn parse_step(r: &Rd, so: c_int, def: c_int, st: &mut Step, err: *mut c_c
             return false;
         }
         st.an |= bit;
+    }
+    if st.chan && st.an & !(A_POWER | A_FM | A_CAL | A_RAMP) != 0 {
+        fail_msg(err, cap, "a channel step takes power, fm, cal and ramp (the others need a raw capture)", f64::NAN);
+        return false;
     }
     let at = |b: u32| -> [c_int; 3] {
         let i = NAMES.iter().position(|&(_, x)| x == b).unwrap_or(0);
@@ -730,15 +789,10 @@ pub unsafe extern "C" fn rdof_meas_new(
     let mut cal = *board_cal();
     let cl = rdof_jget(&d, plan, c"cal".as_ptr());
     if let Some(l) = r.node(cl).filter(|x| x.type_ == RDOF_JARR) {
-        cal = Cal::new();
+        cal = Cals::new();
         for k in 0..l.count {
-            let p = rdof_jat(&d, cl, k);
-            let (f, c) = (r.node(rdof_jat(&d, p, 0)), r.node(rdof_jat(&d, p, 1)));
-            match (f, c) {
-                (Some(f), Some(c)) if f.type_ == RDOF_JNUM && c.type_ == RDOF_JNUM => {
-                    cal.put(f.num, c.num);
-                }
-                _ => return fail_msg(err, cap, "plan.cal: [[hz, dB], ...]", f64::NAN),
+            if !cal.put_node(&r, &d, rdof_jat(&d, cl, k)) {
+                return fail_msg(err, cap, "plan.cal: [[hz, dB], ...] (port 2's [hz, dB, 2])", f64::NAN);
             }
         }
     }
@@ -835,6 +889,8 @@ pub unsafe extern "C" fn rdof_meas_next(m: *mut Meas, c: *mut RdofMeasCap) -> c_
     let off = 0.1 * s.rate;
     let (center, gain, secs) = if s.an & A_SWEEP != 0 {
         (s.sw_grid + 0.4 * s.rate + 0.8 * s.rate * m.sub as f64, s.gain, s.sw_n as f64 / s.rate)
+    } else if s.chan {
+        (s.freq, f64::NAN, s.secs)
     } else if m.sub == 0 {
         (if s.center.is_finite() { s.center } else { s.freq + off }, s.gain, s.secs)
     } else {
@@ -854,6 +910,7 @@ pub unsafe extern "C" fn rdof_meas_next(m: *mut Meas, c: *mut RdofMeasCap) -> c_
         step: m.i as c_int,
         pass: m.pass as c_int,
         sub: m.sub as c_int,
+        channel: s.chan as c_int,
     };
     1
 }
@@ -1280,7 +1337,7 @@ impl Meas {
             return;
         }
         // the step's own capture: its record's head and analyses
-        let cdb = self.cal.at(s.freq);
+        let cdb = self.cal.at(s.port, s.freq);
         let mut o = self.rec();
         o.n = 0;
         o.s("{\"record\":{\"step\":");
@@ -1290,6 +1347,7 @@ impl Meas {
         o.kf("freq_hz", s.freq, 0);
         o.kf("center_hz", g.center_hz, 0);
         o.kf("fs", fs, 1);
+        o.s(if s.chan { ",\"source\":\"channel\"" } else { ",\"source\":\"raw\"" });
         o.s(",\"rx_port\":");
         o.i(g.rx_port as i64);
         o.kf("gain_db", gain, 1);
@@ -1386,8 +1444,8 @@ impl Meas {
             let cc = s.cal_ref_dbm - (p - gain);
             let mut stored = false;
             if s.cal_store && cc.is_finite() {
-                stored = self.cal.put(s.freq, cc) && board_cal().put(s.freq, cc);
-                board_cal().dirty |= stored;
+                stored = self.cal.of(s.port).put(s.freq, cc) && board_cal().of(s.port).put(s.freq, cc);
+                board_cal().of(s.port).dirty |= stored;
             }
             let mut o = self.rec();
             o.s(",\"cal\":{\"ref_dbm\":");
@@ -1632,7 +1690,7 @@ impl Meas {
         } else {
             (f64::NAN, f64::NAN)
         };
-        let ch = self.cal.at(fh);
+        let ch = self.cal.at(s.port, fh);
         let both = ch.is_finite() && self.f_c.is_finite();
         let in_db = db(p) - gain + if both { ch } else { 0.0 };
         let f_in = if both || !self.f_c.is_finite() { self.f_in_db } else { self.f_in_db - self.f_c };
@@ -1690,7 +1748,7 @@ impl Meas {
         let n = if fs > 4e6 { 1024 } else { 512 };
         let used = self.spectrum(y, fsc, &[[0, ny]], n, 256);
         let c = g.center_hz;
-        let ch = self.cal.at(c);
+        let ch = self.cal.at(s.port, c);
         self.sw_cal &= ch.is_finite();
         let to_in = lin(-gain + if ch.is_finite() { ch } else { 0.0 });
         let fund = if s.freq > 0.0 { s.freq } else { f64::NAN };
@@ -2077,40 +2135,41 @@ pub unsafe extern "C" fn rdof_meas_cal_load(text: *const c_char, len: usize) -> 
     let root = rdof_jparse(&mut d, text, len);
     let r = Rd { d: &d };
     let Some(l) = r.node(root).filter(|x| x.type_ == RDOF_JARR) else { return -1 };
-    let mut c = Cal::new();
+    let mut c = Cals::new();
     for k in 0..l.count {
-        let p = rdof_jat(&d, root, k);
-        match (r.node(rdof_jat(&d, p, 0)), r.node(rdof_jat(&d, p, 1))) {
-            (Some(f), Some(v)) if f.type_ == RDOF_JNUM && v.type_ == RDOF_JNUM => {
-                c.put(f.num, v.num);
-            }
-            _ => return -1,
+        if !c.put_node(&r, &d, rdof_jat(&d, root, k)) {
+            return -1;
         }
     }
     *board_cal() = c;
-    c.n as c_int
+    (c.p[0].n + c.p[1].n) as c_int
 }
 
 /// The board's C(f) as its file's text; changed: points stored since the last call (cleared)
 #[no_mangle]
 pub unsafe extern "C" fn rdof_meas_cal_text(out: *mut c_char, cap: usize, changed: *mut bool) -> usize {
-    let c = board_cal();
+    let cs = board_cal();
     if !changed.is_null() {
-        *changed = c.dirty;
+        *changed = cs.p[0].dirty || cs.p[1].dirty;
     }
-    c.dirty = false;
+    cs.p[0].dirty = false;
+    cs.p[1].dirty = false;
     let b = core::slice::from_raw_parts_mut(out.cast::<u8>(), cap);
     let mut o = Out::new(b);
     o.s("[");
-    for i in 0..c.n {
-        if i > 0 {
+    let mut first = true;
+    for (k, c) in cs.p.iter().enumerate() {
+        for i in 0..c.n {
+            if !first {
+                o.s(",");
+            }
+            first = false;
+            o.s("[");
+            o.f(c.f[i], 0);
             o.s(",");
+            o.f(c.c[i], 3);
+            o.s(if k == 1 { ",2]" } else { "]" });
         }
-        o.s("[");
-        o.f(c.f[i], 0);
-        o.s(",");
-        o.f(c.c[i], 3);
-        o.s("]");
     }
     o.s("]");
     let (k, over) = (o.n, o.over);
@@ -2190,7 +2249,7 @@ mod tests {
             let mut err = [0 as c_char; 160];
             let m = rdof_meas_new(plan.as_ptr().cast(), plan.len(), Some(dft), core::ptr::null_mut(), err.as_mut_ptr(), 160);
             assert!(!m.is_null(), "{:?}", CStr::from_ptr(err.as_ptr()));
-            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0 };
+            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0, channel: 0 };
             assert_eq!(rdof_meas_next(m, &mut c), 1);
             let g = RdofMeasGot { t0: 100.0, fs, center_hz: center, gain_db: 10.0, rx_port: 2, full_scale: 2048.0 };
             let mut out = vec![0u8; REC_CAP];
@@ -2286,7 +2345,7 @@ mod tests {
             let mut err = [0 as c_char; 160];
             let m = rdof_meas_new(plan.as_ptr().cast(), plan.len(), Some(dft), core::ptr::null_mut(), err.as_mut_ptr(), 160);
             assert!(!m.is_null(), "{:?}", CStr::from_ptr(err.as_ptr()));
-            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0 };
+            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0, channel: 0 };
             let mut all = String::new();
             let mut out = vec![0u8; REC_CAP];
             let mut t = 0.0;
@@ -2369,6 +2428,29 @@ mod tests {
         assert!(c.at(1000e6).is_nan());
         assert!((lin(-30.0) - 1e-3).abs() < 1e-12);
         assert!((lin(13.0) - 19.952623149688797).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cal_per_port() {
+        unsafe {
+            // far below any other test's frequencies: the board's table is shared
+            let t = "[[1000,30],[2000,32],[1000,40,2]]";
+            assert_eq!(rdof_meas_cal_load(t.as_ptr().cast(), t.len()), 3);
+            let b = board_cal();
+            assert!((b.at(1, 1500.0) - 31.0).abs() < 1e-9);
+            assert!((b.at(2, 1000.0) - 40.0).abs() < 1e-9);
+            assert!(b.at(2, 2000.0).is_nan());
+            let mut out = [0 as c_char; 200];
+            let mut changed = true;
+            let k = rdof_meas_cal_text(out.as_mut_ptr(), 200, &mut changed);
+            let s = core::str::from_utf8(core::slice::from_raw_parts(out.as_ptr().cast::<u8>(), k)).unwrap();
+            assert_eq!(s, "[[1000,30.000],[2000,32.000],[1000,40.000,2]]");
+            assert!(!changed);
+            for bad in ["[[1000,30,3]]", "[[1000,30,\"2\"]]"] {
+                assert_eq!(rdof_meas_cal_load(bad.as_ptr().cast(), bad.len()), -1, "{}", bad);
+            }
+            assert_eq!(rdof_meas_cal_load("[]".as_ptr().cast(), 2), 0);
+        }
     }
 
     #[test]

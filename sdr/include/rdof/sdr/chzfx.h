@@ -4,8 +4,9 @@
  * The FPGA channelizer's bit-exact model: what an FPGA block computes, in integers, so a host test can check it
  * against the float channelizer (channelizer.h) and an HLS testbench against the same golden vectors.
  *
- * One wideband stream of 12-bit I/Q in (int16, the AD9361's samples as the DMA carries them), C channels of int16
- * I/Q out at fs / (R D). Per channel, per input sample: a 32-bit NCO picks e^{-j theta} from a 4096-point cosine
+ * One wideband stream of 12-bit I/Q in (int16, the AD9361's samples as the DMA carries them), or two (the AD9361's
+ * two receivers, which share the rate), C channels of int16 I/Q out at fs / (R D). Each channel takes one input,
+ * its port (`port2`). Per channel, per input sample: a 32-bit NCO picks e^{-j theta} from a 4096-point cosine
  * table (a quarter of it stored) and the sample is mixed down. With no CIC (R = 1) the mixed sample goes into that
  * channel's history; with one, into an N-stage CIC decimator, whose every R-th output (the first included) goes
  * there. Every D-th history sample (the first included) every channel puts out one sample: its L-tap FIR over the
@@ -76,6 +77,7 @@ typedef struct {
     int32_t coef[RDOF_CHZFX_MAX_TAPS];  /* signed RDOF_CHZFX_COEF_BITS bits */
     uint32_t inc[RDOF_CHZFX_MAX_CH];    /* NCO step per input sample, 2^32 a turn: offset / fs */
     uint32_t phase0[RDOF_CHZFX_MAX_CH]; /* NCO phase at the first input sample */
+    uint32_t port2;                     /* bit c: channel c takes the second input (a block with two, CAPS2) */
 } rdof_chzfx_cfg_t;
 
 typedef struct {
@@ -83,6 +85,8 @@ typedef struct {
     uint32_t phase[RDOF_CHZFX_MAX_CH];
     uint32_t pending[RDOF_CHZFX_MAX_CH]; /* a step set since the last output */
     uint32_t pending_mask;
+    uint32_t pending_port2;             /* the port mask set since the last output */
+    int port_pending;
     int32_t hist_i[RDOF_CHZFX_MAX_CH][RDOF_CHZFX_HIST], hist_q[RDOF_CHZFX_MAX_CH][RDOF_CHZFX_HIST];
     uint64_t integ[RDOF_CHZFX_MAX_CH][2][RDOF_CHZFX_CIC_N]; /* I, Q (mod 2^64: the hardware's 42 bits wrap alike) */
     uint64_t comb[RDOF_CHZFX_MAX_CH][2][RDOF_CHZFX_CIC_N];  /* each comb's last input */
@@ -122,12 +126,16 @@ void rdof_chzfx_reset(rdof_chzfx_t *s);
 /* A new step for channel c (AFC, a retune), as the shadow register and APPLY: the step changes right after the
  * next output, from the input sample that follows it. */
 void rdof_chzfx_set_inc(rdof_chzfx_t *s, int c, uint32_t inc);
+/* A new port mask (bit c: channel c on the second input), latched as the steps are. */
+void rdof_chzfx_set_port2(rdof_chzfx_t *s, uint32_t port2);
 
 /* Output instants that n_in more input samples complete. */
 int rdof_chzfx_out_len(const rdof_chzfx_t *s, int n_in);
 /* Feed n_in samples; each output instant writes C samples, channel order, to out (rdof_chzfx_out_len(n_in) * C
  * of room). Returns the output instants written. */
 int rdof_chzfx_process(rdof_chzfx_t *s, const rdof_iq16_t *in, int n_in, rdof_iq16_t *out);
+/* The same with two inputs: channels in port2 take in2[n] (NULL: in[n], as rdof_chzfx_process). */
+int rdof_chzfx_process2(rdof_chzfx_t *s, const rdof_iq16_t *in, const rdof_iq16_t *in2, int n_in, rdof_iq16_t *out);
 
 /*
  * The frames the block writes to the RX DMA, 64-bit little-endian words. A header, then two samples a word (the

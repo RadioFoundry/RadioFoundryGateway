@@ -136,6 +136,28 @@ static void test_registers(void)
     rdof_chzhw_start(&h, &cfg, 0, 0, err, sizeof err);
     CHECK(f.reg[RDOF_CHZHW_CIC_R / 4] == 1 && f.reg[RDOF_CHZHW_CIC_SHIFT / 4] == 0, "no CIC: R 1");
 
+    /* two inputs: an older block refuses channels on the second; a newer one (CAPS2) gets PORTS at the start and
+     * with the steps, one APPLY for both */
+    memset(&f, 0, sizeof f);
+    CHECK(rdof_chzhw_probe(&h, &io, err, sizeof err) == 0 && !h.ports, "an older block: one input");
+    cfg.port2 = 2;
+    CHECK(rdof_chzhw_start(&h, &cfg, 0, 0, err, sizeof err) == -1 && strstr(err, "one input"), "refused: %s", err);
+    CHECK(rdof_chzhw_set_steps(&h, NULL, 1) == -1 && f.reg[RDOF_CHZHW_PORTS / 4] == 0, "nor moved there later");
+    memset(&f, 0, sizeof f);
+    f.reg[RDOF_CHZHW_CAPS2 / 4] = RDOF_CHZHW_CAPS2_PORTS;
+    CHECK(rdof_chzhw_probe(&h, &io, err, sizeof err) == 0 && h.ports, "CAPS2: two inputs");
+    CHECK(rdof_chzhw_start(&h, &cfg, 0, 0, err, sizeof err) == 0 && f.reg[RDOF_CHZHW_PORTS / 4] == 2, "PORTS %u",
+          (unsigned)f.reg[RDOF_CHZHW_PORTS / 4]);
+    f.nctrl = 0;
+    CHECK(rdof_chzhw_set_steps(&h, inc, 5) == 0 && f.reg[RDOF_CHZHW_PORTS / 4] == 5 &&
+              f.reg[(RDOF_CHZHW_INC + 8) / 4] == 3 && f.nctrl == 1 &&
+              f.ctrl_log[0] == (RDOF_CHZHW_CTRL_ENABLE | RDOF_CHZHW_CTRL_APPLY),
+          "steps and ports, one APPLY");
+    inc[0] = 77;
+    rdof_chzhw_set_inc(&h, inc);
+    CHECK(f.reg[RDOF_CHZHW_PORTS / 4] == 5 && f.reg[RDOF_CHZHW_INC / 4] == 77, "a retune keeps the ports");
+    cfg.port2 = 0;
+
     /* a block without RAW frames (CAPS1 bit 31): the history unchanged, RAW frames refused, none started */
     memset(&f, 0, sizeof f);
     f.caps1_top = RDOF_CHZHW_CAPS1_NO_RAW;
@@ -293,6 +315,35 @@ static void test_duc(void)
     bad.id = RDOF_CHZHW_DUC_ID_RTX1, bad.caps = 32u << 24 | 24u << 16 | 0u << 8 | 3u;
     const rdof_chzhw_io_t bio = {duc_rd, duc_wr, &bad};
     CHECK(rdof_chzhw_duc_probe(&d, &bio, err, sizeof err) == -1, "CAPS with no R refused");
+
+    /* the older one: TX1 only, no NCO */
+    CHECK(rdof_chzhw_duc_probe(&d, &io, err, sizeof err) == 0 && !d.tx2 && !d.nco, "an older one: %d %d", d.tx2,
+          d.nco);
+    CHECK(rdof_chzhw_duc_start_lanes(&d, 240, 3u, err, sizeof err) == -1 && strstr(err, "TX1"), "TX2 refused: %s",
+          err);
+    CHECK(rdof_chzhw_duc_set_nco(&d, 0, 1000) == -1 && rdof_chzhw_duc_set_nco(&d, 0, 0) == 0, "no NCO");
+    /* a newer one: both lanes, each on or off, an NCO each */
+    static duc_fake_t two;
+    two.id = RDOF_CHZHW_DUC_ID_RTX1, two.caps = f.caps;
+    two.reg[RDOF_CHZHW_DUC_CAPS2 / 4] = RDOF_CHZHW_DUC_CAPS2_TX2 | RDOF_CHZHW_DUC_CAPS2_NCO;
+    two.reg[RDOF_CHZHW_DUC_INC1 / 4] = 99; /* left by a run that died */
+    const rdof_chzhw_io_t tio = {duc_rd, duc_wr, &two};
+    CHECK(rdof_chzhw_duc_probe(&d, &tio, err, sizeof err) == 0 && d.tx2 && d.nco, "a newer one");
+    CHECK(rdof_chzhw_duc_start_lanes(&d, 240, 2u, err, sizeof err) == 0 &&
+              two.reg[RDOF_CHZHW_DUC_CTRL / 4] ==
+                  (RDOF_CHZHW_DUC_CTRL_ON | RDOF_CHZHW_DUC_CTRL_TX2 | RDOF_CHZHW_DUC_CTRL_TX1_OFF) &&
+              two.reg[RDOF_CHZHW_DUC_INC1 / 4] == 0,
+          "TX2 alone: CTRL 0x%x, INC1 %u", (unsigned)two.reg[RDOF_CHZHW_DUC_CTRL / 4],
+          (unsigned)two.reg[RDOF_CHZHW_DUC_INC1 / 4]);
+    CHECK(rdof_chzhw_duc_set_lanes(&d, 3u) == 0 &&
+              two.reg[RDOF_CHZHW_DUC_CTRL / 4] == (RDOF_CHZHW_DUC_CTRL_ON | RDOF_CHZHW_DUC_CTRL_TX2) && d.lanes == 3u,
+          "both");
+    CHECK(rdof_chzhw_duc_set_nco(&d, 1, 0x12345678u) == 0 && two.reg[RDOF_CHZHW_DUC_INC1 / 4] == 0x12345678u &&
+              two.reg[RDOF_CHZHW_DUC_INC0 / 4] == 0,
+          "TX2's NCO");
+    rdof_chzhw_duc_start(&d, 240, err, sizeof err);
+    CHECK(two.reg[RDOF_CHZHW_DUC_CTRL / 4] == RDOF_CHZHW_DUC_CTRL_ON, "the TX1-only start on a newer one: CTRL 1");
+    rdof_chzhw_duc_stop(&d);
 }
 
 int main(void)

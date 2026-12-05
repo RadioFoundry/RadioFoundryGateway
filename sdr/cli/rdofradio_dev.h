@@ -45,6 +45,9 @@ typedef struct {
     int n_settings;
     /* 2: both receive ports streaming from the start when the device has them (rx_streams 2; not with words_rate) */
     int rx_ports;
+    /* 2: both transmit ports streamed when the device has them (tx_ports 2); with tx_interp, only when the
+     * interpolator has its TX2 lane */
+    int tx_ports;
 } rdofradio_dev_setup_t;
 
 typedef struct rdofradio_dev rdofradio_dev_t;
@@ -104,6 +107,11 @@ struct rdofradio_dev {
     int (*rx_resume)(rdofradio_dev_t *d);
     /* up to n samples: how many were taken, or RDOF_DEV_* */
     int (*write)(rdofradio_dev_t *d, const rdof_cf_t *x, int n, long timeout_us);
+    /* A second transmit port (tx_ports 2; 0 or 1 and NULL: one): set_tx_port, from the writer's thread between
+     * writes, sends what's written from then on out of port 1 or 2. The other port gets zeros, its attenuation all
+     * the way; the TX gain set goes with the samples' port. 0, or -1 with why in error. */
+    int tx_ports;
+    int (*set_tx_port)(rdofradio_dev_t *d, int port);
     void (*stop_tx)(rdofradio_dev_t *d);     /* the transmit stream down; the writer has stopped */
     /* A device that takes its transmit samples in blocks (rdof/sdr/txguard.h): tx_block samples a push, tx_nbuf
      * blocks queued when a push returns; tx_room the samples the block being filled still takes. 0 and NULL: no guard. The caller sets
@@ -131,8 +139,12 @@ int rdofradio_sim_source2(const char *spec, char *err, size_t cap);
 /* --sim-sdr --fpga-chz: the simulated FPGA channelizer's registers (rdof/sdr/chzhw.h); a device opened after with
  * words_rate hands over its DMA frames. */
 void rdofradio_sim_chz(rdof_chzhw_io_t *io);
+/* --sim-chz-ports (before the open): the block takes both ports' samples, a port bit per channel (CAPS2) */
+void rdofradio_sim_chz_ports(void);
 void rdofradio_sim_duc(rdof_chzhw_io_t *io);
 int rdofradio_sim_tx(const char *path, char *err, size_t cap);
+/* --sim-tx2 FILE (with --sim-tx): a second transmit port, what it sends (cf32), zeros while port 1 sends */
+int rdofradio_sim_tx2(const char *path, char *err, size_t cap);
 int rdofradio_sim_tx_stall(const char *spec, char *err, size_t cap);
 
 #endif

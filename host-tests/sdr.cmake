@@ -341,10 +341,23 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME rx2_dual_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_dual_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(rx2_dual_bench_e2e PROPERTIES TIMEOUT 120)
+    # receive port 2 on a two-input block (--sim-chz-ports): port 2's taps on the block's channels, no switch
+    add_test(NAME rx2_fx_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_fx_bench.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(rx2_fx_bench_e2e PROPERTIES TIMEOUT 120)
+    # transmit port 2 on the DUC's TX2 lane (--sim-tx2): a job's tx_port, zeros on the other port, one-port refusal
+    add_test(NAME tx2_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx2_bench.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tx2_bench_e2e PROPERTIES TIMEOUT 120)
     # the measure op on the simulated Pluto's raw captures: a plan's records, keep_iq, the refusals
     add_test(NAME measure_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(measure_e2e PROPERTIES TIMEOUT 120)
+    # its channel steps (two ports, two TX ports): port 1 against a raw capture, an FM tone on a port-2 tap, a plan
+    # during a port-2 key, the refusals
+    add_test(NAME measure_ch_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure_ch.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(measure_ch_e2e PROPERTIES TIMEOUT 120)
     # the transmit ring after a writer stall, half duplex (--sim-tx-stall): the excess taken out once unkeyed
     add_test(NAME tx_ring_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx_ring.py
              $<TARGET_FILE:rdofradio>)

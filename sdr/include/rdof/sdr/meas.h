@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 /*
- * The bench's measure op (docs/spec/bench-api.md 14.12): a plan of raw captures, each measured on the board, only the
- * results out. The platform holds its receiver for the whole plan and makes the captures this asks for, one at a time
+ * The bench's measure op (docs/spec/bench-api.md 14.12): a plan of raw captures (or a channel's samples: a channel
+ * step), each measured on the board, only the results out. The platform holds its receiver for the plan's raw captures
+ * and makes the captures this asks for, one at a time
  * (rdof_meas_next, then rdof_meas_feed); this parses the plan and writes the records, JSON lines. rust/src/meas.rs;
  * Rust only, in the build with RDOF_MEAS (CMake RDOF_MEAS full or basic: rust's meas_full or meas features).
  *
@@ -29,6 +30,8 @@ typedef struct {
     long n;      /* samples, the settling ones included */
     long settle; /* the first ones, left out */
     int step, pass, sub; /* sub 0: the step's own; a harmonic's or a sweep hop's from 1 */
+    int channel;         /* 1: a channel step ("source": "channel"): the samples of the channel at center_hz on rx_port,
+                            48 kS/s, the receiver left running; gain_db NAN (the port's own) */
 } rdof_meas_cap_t;
 
 /* The capture made */
