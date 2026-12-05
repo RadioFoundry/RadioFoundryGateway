@@ -1003,15 +1003,22 @@ def cmd_measure(a) -> int:
         os.makedirs(a.iq_dir, exist_ok=True)
     out = open(a.out, "w") if a.out else sys.stdout
     cur = {"f": None, "name": None}
+    seen = set()
 
     def on_line(d, data):
         if "capture" in d:
             c = d["capture"]
+            # a channel step's line comes again when the duplex calibration started it over: the new t0 stands
+            k = (c["step"], c["pass"], c["sub"])
+            again = k in seen
+            seen.add(k)
             print(f"{NOTE} capture step {c['step']} pass {c['pass']} sub {c['sub']}: {c['center_hz'] / 1e6:.4f} MHz "
-                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s", file=sys.stderr, flush=True)
+                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s{' (again: started over)' if again else ''}",
+                  file=sys.stderr, flush=True)
             if a.on_capture:
                 import subprocess
-                subprocess.Popen(a.on_capture, shell=True, env=dict(os.environ, RDOF_CAPTURE=json.dumps(c)))
+                env = dict(os.environ, RDOF_CAPTURE=json.dumps(c), RDOF_CAPTURE_AGAIN="1" if again else "0")
+                subprocess.Popen(a.on_capture, shell=True, env=env)
             if cur["f"]:
                 cur["f"].close()
                 cur["f"] = None
@@ -1885,7 +1892,8 @@ def main(argv=None) -> int:
     s.add_argument("--iq-dir", default=None,
                    help="each capture's samples (cs16, the ADC's counts) here as stepS_passP_subU.cs16 (keep_iq)")
     s.add_argument("--on-capture", default=None,
-                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter)")
+                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter); "
+                        "again when a channel step starts over ($RDOF_CAPTURE_AGAIN 1, the new t0 in the line)")
     s.add_argument("--captures", action="store_true", help="the capture lines on stdout too")
     s.add_argument("--hops", action="store_true", help="a sweep's hop lines on stdout too")
     s = p("capture-trigger", cmd_capture_trigger, port=True)
