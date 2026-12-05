@@ -6894,6 +6894,7 @@ static struct {
     double t0, rate, floor, win_start, win_min, last_win;
     long long total, filled;
     int chunk, timeouts, errors, overflows;
+    double last_read; /* when a read last brought samples (or a raw capture had the receiver): 0 not yet */
 } SC;
 
 static long long stream_samples(void) { return SC.total; }
@@ -7260,7 +7261,12 @@ static void rx_turn(void)
     const double t = now_s() - FX.t_rx;
     WS.wait += t - t_in, WS.rx += FX.t_rx;
     if (n == RDOF_DEV_TIMEOUT) {
-        if (++SC.timeouts >= 50 && !stop) {
+        /* by the clock, not the count: --fpga-chz returns at once from a read whose words made no whole frame (the
+           block just started again after a raw capture), and 50 of those in a row stopped a running receiver */
+        const double tn = now_s();
+        if (!SC.last_read || atomic_load(&RAW.fill))
+            SC.last_read = tn;
+        if (++SC.timeouts >= 50 && tn - SC.last_read >= 5.0 && !stop) {
             say("read: nothing for 5 s, stopping\n");
             lost_device = 1;
             stop = 1;
@@ -7277,6 +7283,7 @@ static void rx_turn(void)
         }
     } else if (n > 0) {
         SC.timeouts = 0;
+        SC.last_read = now_s();
         SC.total += n;
         WS.last_samples = t;
         WS.n += n;
@@ -9160,6 +9167,7 @@ int main(int argc, char **argv)
     double last_poll = 0, keyed_until = -1;
     long long total = 0;
     int overflows = 0, rx_errors = 0, timeouts = 0;
+    double last_read = now_s(); /* when a read last brought samples, or a raw capture had the receiver */
     bool hot = false;
     int keyed_cdb = -1; /* bench_atten_cdb when the gain was set; -2: the calibration set it */
     R.onset = -1;
@@ -9214,13 +9222,19 @@ int main(int argc, char **argv)
         t_proc += FX.t_rx, WS.rx += FX.t_rx;
         WS.wait += dt_read;
         if (n == RDOF_DEV_TIMEOUT) {
-            if (++timeouts >= 10) { /* 5 s: the stream is dead (a Pluto after a USB read error) */
+            /* 5 s by the clock: the stream is dead (a Pluto after a USB read error). Not by the count: --fpga-chz
+             * returns at once from a read whose words made no whole frame (the block just started again after a raw
+             * capture), and 10 of those in a row stopped a running receiver. */
+            if (atomic_load(&RAW.fill))
+                last_read = now_s();
+            if (++timeouts >= 10 && now_s() - last_read >= 5.0) {
                 fprintf(stderr, "read: nothing for 5 s, stopping\n");
                 break;
             }
             continue;
         }
         timeouts = 0;
+        last_read = now_s();
         if (n == RDOF_DEV_OVERFLOW) {
             overflows++;
             mq_overflows++;
