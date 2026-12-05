@@ -1694,7 +1694,7 @@ or `{"plan": ...}`). PLAN:
 | `defaults` | any step field, for every step that doesn't give it |
 | `repeat` | the steps this many times (default 1; 0: until the client closes the connection) |
 | `keep_iq` | each capture's samples too, after its lines |
-| `cal` | `[[hz, dB], ...]`: C(f) for this plan, in place of the board's table |
+| `cal` | `[[hz, dB], ...]` (port 2's points `[hz, dB, 2]`): C(f) for this plan, in place of the board's table |
 
 A step: `freq_hz` (the carrier), `center_hz` (default `freq_hz` + 10 % of the rate), `rate` (520834-61440000 S/s,
 default 960000), `gain_db` (default the receiver's own; needed on port 2), `rx_port` (1 or 2), `seconds` (up to 10, and
@@ -1768,10 +1768,11 @@ Replies, JSON lines:
   client has them.
 - `{"done": {"captures", "failed", "seconds", "stopped"}}`.
 
-dBm = dBFS − gain + C(f). C(f) comes from the plan's `cal`, else the board's table: rdofradio's `--meas-cal FILE`
-(`[[hz, dB], ...]`, read at start, interpolated in frequency; past its ends it holds the end's value within 1 %, and
-gives none beyond), which a `cal` analysis with `"store":
-true` adds to (from a reference of `ref_dbm` at the port) and rdofradio writes back when the plan ends. With no C at
+dBm = dBFS − gain + C(f). C(f) is per receive port, the step's `rx_port`'s. It comes from the plan's `cal`, else the
+board's table: rdofradio's `--meas-cal FILE` (`[[hz, dB], ...]`, a point `[hz, dB, 2]` being port 2's; read at start,
+interpolated in frequency; past its ends it holds the end's value within 1 %, and gives none beyond), which a `cal`
+analysis with `"store": true` adds to (from a reference of `ref_dbm` at the port, into its step's port's table) and
+rdofradio writes back when the plan ends. With no C at
 a frequency, its `dbm` fields are `null`; every dBc figure stands without it.
 
 Refused: a plan this can't read, or a field out of range (`bad_request`, naming it); a plan while another runs

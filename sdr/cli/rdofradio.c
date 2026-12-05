@@ -48,7 +48,8 @@
  * channelizer's FFT, pffft when it's built in (RDOF_PFFFT). --last-exit FILE: where a supervisor records how the
  * last run ended (rdof_hostweb_last_exit; the Pluto bundle's run.sh): the page's crash card. --ota FILE: the page's
  * update (POST /api/ota) writes the new program there and stops, for the supervisor to start it. --meas-cal FILE: the
- * bench's measure op's calibration C(f) ([[hz, dB], ...]), kept there as its cal analyses store points. --bench serves the
+ * bench's measure op's calibration C(f) ([[hz, dB], ...]; port 2's points [hz, dB, 2]), kept there as its cal analyses
+ * store points. --bench serves the
  * bench's line protocol (docs/spec/bench-api.md section 14) on PORT (7373 by convention), every interface unless
  * ADDR is given: the receiver's bursts and wideband captures for tools/bench/rfgbench.py, and its transmit jobs
  * (bench_tx's voice, csbk, data) on the --bench-tx frequencies and bands (LOW-HIGH), at --tx-power, in the transceiver's
@@ -8690,7 +8691,7 @@ int main(int argc, char **argv)
                 const size_t k = fread(t, 1, sizeof t - 1, f);
                 fclose(f);
                 if (rdof_meas_cal_load(t, k) < 0)
-                    fprintf(stderr, "--meas-cal %s: not a list of [hz, dB]; starting with none\n", v);
+                    fprintf(stderr, "--meas-cal %s: not a list of [hz, dB] or [hz, dB, 2]; starting with none\n", v);
             }
 #else
             (void)v;

@@ -80,7 +80,7 @@ What runs:
   (the configure step says `rdof_common: the C modules (RDOF_RUST off)`).
 - **The measure op.** `-DRDOF_MEAS=full` (the default), `basic` (power, fm and cal) or `off` picks what the bench's
   `measure` op has ([bench-api.md](spec/bench-api.md) 14.12; Rust only: off with `RDOF_RUST=OFF`). rdofradio's
-  `--meas-cal FILE` is the board's C(f) table.
+  `--meas-cal FILE` is the board's C(f) table, per receive port (`[hz, dB]` port 1's, `[hz, dB, 2]` port 2's).
 - **The C twin.** `rdof_tests_c` runs the core tests on the C files the Rust replaces, while they're kept. Only in a
   Rust build.
 - **Every feature off.** `rdof_tests_min` and `rdof_sdr_tests_min` build with every `RDOF_FEATURE_*` off, on the C
