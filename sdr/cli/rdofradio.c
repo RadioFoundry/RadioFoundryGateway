@@ -6094,10 +6094,13 @@ static int64_t fx_correction(void *ctx, int c, double hz)
 
 /* The duplex calibration (full duplex: the RX LO on the TX LO, the pulse lo_off below it): channel 0 hears the
  * pulse while on, its own frequency again after */
+static atomic_uint fx_cal_n; /* odd while channel 0 is on the pulse (and the RX LO on the TX LO): a channel step waits */
 static void fx_cal(bool on)
 {
     if (!FX.on)
         return;
+    if (FX.cal != on)
+        atomic_fetch_add(&fx_cal_n, 1);
     FX.cal = on;
     FX.inc[0] = rdof_chzfx_inc(on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0], R.rate);
     fx_nco(0, on ? -R.lo_off : FX.off[0] + R.rx.chz.correction_hz[0], fx_from());
@@ -6799,12 +6802,116 @@ static void ms_cal_save(void)
         say("measure: the calibration didn't go to %s\n", meas_cal_path);
 }
 
+/* A channel step's samples (c->channel): the next c->n outputs of the channel at c->center_hz on c->rx_port, from the
+ * channels' history as they come, the block and the transmitter left running. 0, or -1 with why in err; *fs, *center,
+ * *gain and *t0 as they were. */
+static int ms_chan(const rdof_meas_cap_t *c, int16_t *buf, double *fs, double *center, double *gain, double *t0,
+                   char *err, size_t cap)
+{
+    if (!FX.on || !BLH.cap) {
+        snprintf(err, cap, "a channel step needs the FPGA channelizer's channels (--fpga-chz)");
+        return -1;
+    }
+    int ch = -1;
+    pthread_mutex_lock(&TU.mu);
+    for (int k = 0; k < FX.C; k++) {
+        const bool two = p2_tap_of(k) >= 0;
+        if (two == (c->rx_port == 2) && fabs(CH[k].freq_hz - c->center_hz) <= BLH_EDGE - 3000 &&
+            (ch < 0 || fabs(CH[k].freq_hz - c->center_hz) < fabs(CH[ch].freq_hz - c->center_hz)))
+            ch = k;
+    }
+    const double hz = ch >= 0 ? CH[ch].freq_hz : NAN;
+    pthread_mutex_unlock(&TU.mu);
+    if (ch < 0) {
+        snprintf(err, cap, "no channel hears %.4f MHz on rx_port %d: a receiver channel, or a tap a tune points there",
+                 c->center_hz / 1e6, c->rx_port);
+        return -1;
+    }
+    /* the duplex calibration moves the RX LO and takes channel 0: not in the samples (a few tries at most, each
+     * about a second; one during the capture starts it again) */
+    int again = 0;
+start:;
+    unsigned cal_n = atomic_load(&fx_cal_n);
+    for (int w = 0; (cal_n & 1) && w < 1000 && !atomic_load(&MEAS.stop); w++) {
+        nanosleep(&(struct timespec){0, 10000000}, NULL);
+        cal_n = atomic_load(&fx_cal_n);
+    }
+    if (cal_n & 1) {
+        snprintf(err, cap, "the receiver is calibrating (the duplex pulse)");
+        return -1;
+    }
+    *fs = 48000.0, *center = hz;
+    *gain = c->rx_port == 2 ? (dev->rx_gain2 ? dev->rx_gain2(dev) : NAN) : dev->rx_gain(dev);
+    pthread_mutex_lock(&BL.mu);
+    uint64_t sc = BL.ring.w; /* from the next sample read */
+    pthread_mutex_unlock(&BL.mu);
+    long k = 0, lost = 0;
+    double idle = 0;
+    while (k < c->n && !atomic_load(&MEAS.stop)) {
+        long got = 0;
+        pthread_mutex_lock(&BL.mu);
+        const uint64_t hcap = (uint64_t)BLH.cap, first = BLH.n > hcap ? BLH.n - hcap : 0;
+        uint64_t lo = first, hi = BLH.n; /* the first instant at or after sc: they run in order */
+        while (lo < hi) {
+            const uint64_t mid = lo + (hi - lo) / 2;
+            if (BLH.sc[mid % hcap] < sc)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        while (k == 0 && lo < BLH.n && BLH.fill[lo % hcap]) /* the block's restart after a raw step: from its first real one */
+            sc = BLH.sc[lo++ % hcap] + 1;
+        const bool first_in = k == 0 && lo < BLH.n;
+        const uint64_t sc_first = first_in ? BLH.sc[lo % hcap] : 0;
+        for (; k < c->n && lo < BLH.n; k++, lo++, got++) {
+            const uint64_t i = lo % hcap;
+            const rdof_iq16_t y = BLH.y[i * (uint64_t)FX.C + (uint64_t)ch];
+            buf[2 * k] = y.i, buf[2 * k + 1] = y.q;
+            lost += BLH.fill[i];
+            sc = BLH.sc[i] + 1;
+        }
+        pthread_mutex_unlock(&BL.mu);
+        if (first_in) { /* its first sample: the client hears of it now */
+            *t0 = bl_sc_utc(NULL, sc_first);
+            ms_flowing(*t0 - bl_utc(NULL));
+        }
+        if (got) {
+            idle = 0;
+            continue;
+        }
+        nanosleep(&(struct timespec){0, 10000000}, NULL);
+        if ((idle += 0.01) > 2.0) {
+            snprintf(err, cap, "the channel's samples stopped coming (%ld of %ld)", k, c->n);
+            return -1;
+        }
+    }
+    if (k < c->n) {
+        snprintf(err, cap, "stopped");
+        return -1;
+    }
+    pthread_mutex_lock(&TU.mu);
+    const bool moved = CH[ch].freq_hz != hz || (p2_tap_of(ch) >= 0) != (c->rx_port == 2);
+    pthread_mutex_unlock(&TU.mu);
+    if (atomic_load(&fx_cal_n) != cal_n) {
+        if (++again < 8)
+            goto start;
+        snprintf(err, cap, "the receiver calibrated during each try (the duplex pulse)");
+        return -1;
+    }
+    if (moved || lost) {
+        snprintf(err, cap, moved ? "the channel moved during the capture" : "%ld of its samples were lost (filler)",
+                 lost);
+        return -1;
+    }
+    return 0;
+}
+
 static void *ms_thread(void *arg)
 {
     (void)arg;
     ms_in_thread = true;
     raw_hold_t h;
-    raw_take(&h, true); /* its captures at their own rates: the TX held throughout */
+    bool held = false; /* the receiver taken for raw captures (at their own rates: the TX held meanwhile) */
     const double t_start = bl_utc(NULL);
     char *out = malloc(MS_OUT);
     int16_t *buf = NULL;
@@ -6821,6 +6928,37 @@ static void *ms_thread(void *arg)
             if (!buf)
                 snprintf(err, sizeof err, "no memory for %.0f MB of samples", (double)c.n * 4 / 1e6), rc = -1;
         }
+        if (c.channel) { /* the receiver as it runs: given back first if raw steps had it */
+            if (held)
+                raw_give(&h, true, "measure"), held = false;
+            double fs = 48000, center = c.center_hz, used = NAN, t0 = 0;
+            MEAS.cur = c, MEAS.cur_fs = fs, MEAS.t_flow = 0;
+            MEAS.cur_gain = c.rx_port == 2 ? (dev->rx_gain2 ? dev->rx_gain2(dev) : NAN) : dev->rx_gain(dev);
+            if (!rc)
+                rc = ms_chan(&c, buf, &fs, &center, &used, &t0, err, sizeof err);
+            size_t k;
+            if (rc) {
+                k = rdof_meas_fail(MEAS.m, err, out, MS_OUT);
+                failed++;
+            } else {
+                const rdof_meas_got_t g = {.t0 = t0, .fs = fs, .center_hz = center, .gain_db = used,
+                                           .rx_port = c.rx_port, .full_scale = 2048 << RDOF_CHZFX_OUT_FRAC};
+                k = rdof_meas_feed(MEAS.m, buf, c.n, &c, &g, out, MS_OUT);
+                caps++;
+            }
+            ms_push(out, k);
+            if (!rc && keep) {
+                MEAS.iq = buf, MEAS.iq_n = c.n;
+                atomic_store(&MEAS.iq_st, 1);
+                while (atomic_load(&MEAS.iq_st) && !atomic_load(&MEAS.stop))
+                    nanosleep(&(struct timespec){0, 2000000}, NULL);
+                atomic_store(&MEAS.iq_st, 0);
+                MEAS.iq = NULL;
+            }
+            continue;
+        }
+        if (!held)
+            raw_take(&h, true), held = true;
         const bool second = c.rx_port == 2, gained = !second && isfinite(c.gain_db);
         if (!rc && second && !(dev->raw_port && dev->rx_ports > 1))
             snprintf(err, sizeof err, "this device has no receive port 2"), rc = -1;
@@ -6870,7 +7008,8 @@ static void *ms_thread(void *arg)
             MEAS.iq = NULL;
         }
     }
-    raw_give(&h, true, "measure");
+    if (held)
+        raw_give(&h, true, "measure");
     ms_cal_save();
     const double secs = bl_utc(NULL) - t_start;
     say("measure: %ld captures (%ld failed) in %.1f s%s\n", caps, failed, secs,

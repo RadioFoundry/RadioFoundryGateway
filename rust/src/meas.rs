@@ -40,6 +40,7 @@ pub struct RdofMeasCap {
     pub step: c_int,
     pub pass: c_int,
     pub sub: c_int, // 0 the step's own; a harmonic's or a sweep hop's from 1
+    pub channel: c_int, // 1: from the channel at center_hz on rx_port (48 kS/s), not a raw capture
 }
 
 /// rdof_meas_got_t: the capture made
@@ -86,6 +87,7 @@ const MAX_NFFT: usize = 8192;
 const REC_CAP: usize = 262144;
 const MOST_SAMPLES: f64 = 16_777_216.0; // a capture's (64 MB of samples)
 const NODES: usize = 16384;
+const CH_RATE: f64 = 48000.0; // a channel step's samples
 
 #[derive(Clone, Copy)]
 struct Step {
@@ -94,6 +96,7 @@ struct Step {
     rate: f64,
     gain: f64,
     port: i32,
+    chan: bool, // "source": "channel": a channel's 48 kS/s, the receiver left running
     secs: f64,
     settle: f64,
     an: u32,
@@ -501,7 +504,25 @@ unsafe fn parse_step(r: &Rd, so: c_int, def: c_int, st: &mut Step, err: *mut c_c
     st.port = r.num(&o, c"rx_port", 1.0) as i32;
     st.secs = r.num(&o, c"seconds", 1.0);
     st.settle = r.num(&o, c"settle_s", 0.03);
-    if !(st.rate >= 520834.0 && st.rate <= 61.44e6) {
+    let src = rdof_jget(r.d, so, c"source".as_ptr());
+    let src = if src < 0 { rdof_jget(r.d, def, c"source".as_ptr()) } else { src };
+    st.chan = src >= 0 && r.str_is(src, "channel");
+    if src >= 0 && !st.chan && !r.str_is(src, "raw") {
+        fail_msg(err, cap, "source: \"raw\" or \"channel\"", f64::NAN);
+        return false;
+    }
+    if st.chan {
+        // the channel's own rate and center, at its port's gain
+        if rdof_jget(r.d, so, c"rate".as_ptr()) >= 0 || rdof_jget(r.d, so, c"center_hz".as_ptr()) >= 0
+            || st.gain.is_finite()
+        {
+            fail_msg(err, cap, "a channel step takes no rate, center_hz or gain_db: the channel's own", f64::NAN);
+            return false;
+        }
+        st.rate = CH_RATE;
+        st.center = f64::NAN;
+    }
+    if !st.chan && !(st.rate >= 520834.0 && st.rate <= 61.44e6) {
         fail_msg(err, cap, "rate: 520834 to 61440000 S/s", f64::NAN);
         return false;
     }
@@ -509,7 +530,7 @@ unsafe fn parse_step(r: &Rd, so: c_int, def: c_int, st: &mut Step, err: *mut c_c
         fail_msg(err, cap, "rx_port: 1 or 2", f64::NAN);
         return false;
     }
-    if st.port == 2 && !st.gain.is_finite() {
+    if st.port == 2 && !st.chan && !st.gain.is_finite() {
         fail_msg(err, cap, "rx_port 2 needs a gain_db", f64::NAN);
         return false;
     }
@@ -553,6 +574,10 @@ unsafe fn parse_step(r: &Rd, so: c_int, def: c_int, st: &mut Step, err: *mut c_c
             return false;
         }
         st.an |= bit;
+    }
+    if st.chan && st.an & !(A_POWER | A_FM | A_CAL | A_RAMP) != 0 {
+        fail_msg(err, cap, "a channel step takes power, fm, cal and ramp (the others need a raw capture)", f64::NAN);
+        return false;
     }
     let at = |b: u32| -> [c_int; 3] {
         let i = NAMES.iter().position(|&(_, x)| x == b).unwrap_or(0);
@@ -835,6 +860,8 @@ pub unsafe extern "C" fn rdof_meas_next(m: *mut Meas, c: *mut RdofMeasCap) -> c_
     let off = 0.1 * s.rate;
     let (center, gain, secs) = if s.an & A_SWEEP != 0 {
         (s.sw_grid + 0.4 * s.rate + 0.8 * s.rate * m.sub as f64, s.gain, s.sw_n as f64 / s.rate)
+    } else if s.chan {
+        (s.freq, f64::NAN, s.secs)
     } else if m.sub == 0 {
         (if s.center.is_finite() { s.center } else { s.freq + off }, s.gain, s.secs)
     } else {
@@ -854,6 +881,7 @@ pub unsafe extern "C" fn rdof_meas_next(m: *mut Meas, c: *mut RdofMeasCap) -> c_
         step: m.i as c_int,
         pass: m.pass as c_int,
         sub: m.sub as c_int,
+        channel: s.chan as c_int,
     };
     1
 }
@@ -1290,6 +1318,7 @@ impl Meas {
         o.kf("freq_hz", s.freq, 0);
         o.kf("center_hz", g.center_hz, 0);
         o.kf("fs", fs, 1);
+        o.s(if s.chan { ",\"source\":\"channel\"" } else { ",\"source\":\"raw\"" });
         o.s(",\"rx_port\":");
         o.i(g.rx_port as i64);
         o.kf("gain_db", gain, 1);
@@ -2190,7 +2219,7 @@ mod tests {
             let mut err = [0 as c_char; 160];
             let m = rdof_meas_new(plan.as_ptr().cast(), plan.len(), Some(dft), core::ptr::null_mut(), err.as_mut_ptr(), 160);
             assert!(!m.is_null(), "{:?}", CStr::from_ptr(err.as_ptr()));
-            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0 };
+            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0, channel: 0 };
             assert_eq!(rdof_meas_next(m, &mut c), 1);
             let g = RdofMeasGot { t0: 100.0, fs, center_hz: center, gain_db: 10.0, rx_port: 2, full_scale: 2048.0 };
             let mut out = vec![0u8; REC_CAP];
@@ -2286,7 +2315,7 @@ mod tests {
             let mut err = [0 as c_char; 160];
             let m = rdof_meas_new(plan.as_ptr().cast(), plan.len(), Some(dft), core::ptr::null_mut(), err.as_mut_ptr(), 160);
             assert!(!m.is_null(), "{:?}", CStr::from_ptr(err.as_ptr()));
-            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0 };
+            let mut c = RdofMeasCap { center_hz: 0.0, rate: 0.0, gain_db: 0.0, rx_port: 0, n: 0, settle: 0, step: 0, pass: 0, sub: 0, channel: 0 };
             let mut all = String::new();
             let mut out = vec![0u8; REC_CAP];
             let mut t = 0.0;

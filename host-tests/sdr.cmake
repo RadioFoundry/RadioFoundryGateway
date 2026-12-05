@@ -353,6 +353,11 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME measure_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(measure_e2e PROPERTIES TIMEOUT 120)
+    # its channel steps (two ports, two TX ports): port 1 against a raw capture, an FM tone on a port-2 tap, a plan
+    # during a port-2 key, the refusals
+    add_test(NAME measure_ch_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure_ch.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(measure_ch_e2e PROPERTIES TIMEOUT 120)
     # the transmit ring after a writer stall, half duplex (--sim-tx-stall): the excess taken out once unkeyed
     add_test(NAME tx_ring_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx_ring.py
              $<TARGET_FILE:rdofradio>)

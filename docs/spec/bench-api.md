@@ -1680,8 +1680,9 @@ on each `tx` command.
 ### 14.12 Measure: a plan measured on the board
 
 `measure` runs a plan of raw captures on the receiver and measures each one on the board, so only the results cross the
-network. The plan holds the receiver from its first capture to its last: the board retunes between steps, and nothing
-transmits from the bench until it ends. rdofradio has it on a receiver with raw captures (a Pluto, and `--sim-sdr
+network. The plan holds the receiver from its first raw capture to its last: the board retunes between steps, and
+nothing transmits from the bench until it ends. A channel step (below) takes a channel's samples instead, the receiver
+and the transmitter left running. rdofradio has it on a receiver with raw captures (a Pluto, and `--sim-sdr
 --fpga-chz` for the host tests); `info`'s `features.measure` lists the analyses this build has, or is `false`.
 
 Request: `{"op": "measure", "plan": PLAN}`. `rfgbench.py measure --plan FILE.json` sends one (the file is the plan,
@@ -1697,7 +1698,8 @@ or `{"plan": ...}`). PLAN:
 
 A step: `freq_hz` (the carrier), `center_hz` (default `freq_hz` + 10 % of the rate), `rate` (520834-61440000 S/s,
 default 960000), `gain_db` (default the receiver's own; needed on port 2), `rx_port` (1 or 2), `seconds` (up to 10, and
-16777216 samples), `settle_s` (left out at the start, default 0.03), `analyses` (a list of names, or objects
+16777216 samples), `settle_s` (left out at the start, default 0.03), `source` (`"raw"`, the default, or `"channel"`:
+below), `analyses` (a list of names, or objects
 `{"type": name, field: value}`; an analysis's fields may also be in the step or the defaults):
 
 | Analysis | Fields | Record |
@@ -1717,6 +1719,18 @@ Every analysis but the sweep shares the step's capture. The spectral ones (`acp`
 `two_gain_db` lower): a harmonic the front end makes itself doesn't drop with the gain, one at the radio's port does, so
 `tracks` says whether `delta_db` is within `tol_db` of the gain's step. `ramp` is the envelope's: 10-90 % of each keyed
 part's flat top; `bursts` `ramp` (14.2) is a DMR burst's, against its symbols.
+
+A channel step (`"source": "channel"`) measures the FPGA channelizer's output for the channel at `freq_hz` on
+`rx_port`: a receiver channel on port 1, or a tap a `tune` points there (port 1 or 2; the nearest within 3.25 kHz). It takes the
+channel's next samples, 48 kS/s, as they come: nothing retunes, the receiver keeps its channels and a transmitter can
+stay keyed meanwhile (the conducted rig: TX2 keyed, RX2 measuring; rdofradio with `--fpga-chz`). So it takes no
+`rate`, `center_hz` or `gain_db` (the port's own gain stands), and only `power`, `fm`, `cal` and `ramp` (the others
+need a raw capture's span). Its levels are dBFS of the ADC's full scale, as a raw capture's, but `clip_pct` counts only
+the channel's own samples: a clipping ADC outside the channel doesn't show. `power`'s threshold sits halfway between the
+floor and the top; a carrier on for the whole capture has neither, so give `threshold_dbfs`. A duplex calibration moves
+the RX LO for about a second: a channel step waits it out, and starts again (a new `capture` line) when one comes
+during it. Refused: `no channel hears` the frequency, a tap moved during the capture, samples lost. The record's
+`source` says which (`"raw"` or `"channel"`); the host test is `measure_ch_e2e` (`host-tests/test_measure_ch.py`).
 
 A sweep is a step of its own. It hops `0.8 × rate` at a time across `start_hz`-`stop_hz` and measures each hop's
 spectrum, left out: the DC guard about each hop's LO, and the outer 10 % each side. With `freq_hz`, the hops move so

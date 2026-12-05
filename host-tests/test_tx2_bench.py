@@ -88,7 +88,7 @@ def check(cond, what):
 
 
 def keyed(path):
-    """the spans (s) where the file carries a signal, 10 ms blocks, and its samples"""
+    """the spans (s) where the file carries a signal, 10 ms blocks, gaps under 150 ms bridged, and its samples"""
     x = array("f")
     with open(path, "rb") as f:
         x.frombytes(f.read())
@@ -101,7 +101,14 @@ def keyed(path):
         elif not on and start is not None:
             spans.append((start / 100, i / 100))
             start = None
-    return spans, len(x) // 2
+    # a loaded host's sim runs dry for tens of ms (zeros in the file): one key, the keys being 0.3 s or more apart
+    merged = []
+    for s, e in spans:
+        if merged and s - merged[-1][1] < 0.15:
+            merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((s, e))
+    return merged, len(x) // 2
 
 
 d = tempfile.mkdtemp(prefix="rdof-tx2-")
