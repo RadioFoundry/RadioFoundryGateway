@@ -34,6 +34,8 @@ typedef struct {
     int64_t padded;   /* zeros sent in all */
     uint32_t pads;    /* blocks finished with zeros */
     uint32_t dry;     /* pushes after the queue had run out: a slip the guard didn't catch */
+    uint32_t win_pads; /* pads at the last rdof_txguard_window */
+    int stuck;        /* windows running that sent zeros with samples still to drop */
 } rdof_txguard_t;
 
 void rdof_txguard_init(rdof_txguard_t *g, double rate, int block, int nbuf);
@@ -49,6 +51,11 @@ int rdof_txguard_drop(rdof_txguard_t *g, int n);
  * zeros sent stood for those, not for samples still to come, so as many fewer are dropped. Without it, a caller
  * that far behind never catches up, and every block from then on goes out as zeros. */
 void rdof_txguard_slipped(rdof_txguard_t *g, int64_t n);
+/* The caller, at the end of each window it wasn't behind in (a read waited for the device). A late stream catches up
+ * at once, and its samples then pay what's owed; zeros in two such windows running with samples still owed mean the
+ * stream fell behind for good though no loss was said (rdof_txguard_slipped): what's owed is let go. Returns those
+ * samples (0: none). */
+int64_t rdof_txguard_window(rdof_txguard_t *g);
 
 #ifdef __cplusplus
 }

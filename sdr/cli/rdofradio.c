@@ -6261,6 +6261,7 @@ static void raw_give(raw_hold_t *h, bool untune, const char *what)
             const rdof_txguard_t was = W.guard;
             rdof_txguard_init(&W.guard, R.tx_rate, dev->tx_block, dev->tx_nbuf);
             W.guard.padded = was.padded, W.guard.pads = was.pads, W.guard.dry = was.dry;
+            W.guard.win_pads = was.win_pads;
         }
         /* The stream goes on where it would have without the hold: sample s on the air at tl_dry + (s - tl_pushed -
          * tl_skip) / rate (the zeros the guard still owed for count as sent). The new queue first just over full
@@ -9341,12 +9342,19 @@ int main(int argc, char **argv)
                     pthread_mutex_lock(&W.mu);
                     const uint32_t p = W.guard.pads, d = W.guard.dry;
                     const int64_t z = W.guard.padded;
+                    const int64_t gone = rdof_txguard_window(&W.guard); /* this window a read waited: not behind */
                     pthread_mutex_unlock(&W.mu);
                     if (p != pads)
                         say("transmit: the loop fell behind; %.1f ms of zeros kept the stream's timing\n",
                             1e3 * (double)(z - padded) / txrate);
                     if (d != dry)
                         say("transmit: the device ran dry %u times; what follows goes out later\n", d - dry);
+                    if (gone > 0) {
+                        say("transmit: %.1f ms behind for good with no loss seen; it goes on that much later\n",
+                            1e3 * (double)gone / txrate);
+                        if (R.full)
+                            R.recal = true, R.cal_tries = 0;
+                    }
                     pads = p, dry = d, padded = z;
                 }
             }

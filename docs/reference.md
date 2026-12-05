@@ -1245,7 +1245,11 @@ transmitting, the outbound on the 30 ms grid; half duplex sent back a whole call
 - **Receive losses.** A reader stall past the device's buffers loses samples without an overflow: the stream falls
   behind the wall clock ("receive: ... ms of samples lost"; zeros take their place), the guard is told
   (`rdof_txguard_slipped`), and rdofradio calibrates again at the next idle moment. Only a half second with a read
-  that waited counts: working through a backlog the device still holds loses nothing.
+  that waited counts: working through a backlog the device still holds loses nothing. A loss nobody told the guard
+  about would leave every sample after dropped for zeros (seen on a Pluto after raw captures, 2026-12-05: ~480 ms
+  of zeros in each 500 ms, the carrier on a few percent of the time). So two half seconds running that had a read
+  wait and still sent zeros with samples owed count as a slip too ("transmit: ... ms behind for good with no loss
+  seen"; `rdof_txguard_window`).
 - **SoapySDR** has no guard: a writer stall lets the device run dry and the stream moves one buffer later; idle,
   rdofradio takes it out ("transmit: ... ms of delay taken out").
 - **The transmit ring** between the loop and the writer holds its 50 ms lead. A writer stall adds to it; unkeyed,
