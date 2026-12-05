@@ -89,6 +89,37 @@ static const rdof_bl_platform_t PLAT = {.window = f_window, .freqs = f_freqs, .i
                                         .sig_open = f_sig_open, .sig_state = f_sig_state, .sig_close = f_sig_close,
                                         .sig_rate = f_sig_rate};
 
+/* A bench whose transmitter reaches 64 kHz around its center (a W12's, narrowed): a frequency outside it takes a
+ * retune first, applied after two polls. */
+static double t_center = 438.3e6;
+static int t_polls, t_tunes;
+static double t_asked;
+static void f_window_t(void *ctx, rdof_bl_window_t *w)
+{
+    *w = (rdof_bl_window_t){.running = true, .center_hz = t_center, .fs = FS, .lo_hz = t_center - 90e3,
+                            .hi_hz = t_center + 90e3, .tx_fs = FS, .tx_lo_hz = t_center - 64e3,
+                            .tx_hi_hz = t_center + 64e3};
+}
+static const char *f_tune_t(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap)
+{
+    t_asked = t->center_hz, t_polls = 2, t_tunes++;
+    return NULL;
+}
+static int f_tune_state_t(void *ctx, int rx_port, char *why, size_t cap)
+{
+    if (t_polls > 0 && --t_polls > 0)
+        return 0;
+    if (!isnan(t_asked))
+        t_center = t_asked;
+    return 1;
+}
+static void f_untune_t(void *ctx, int rx_port) { t_asked = 438.3e6, t_polls = 2; }
+static const rdof_bl_platform_t PLAT_T = {.window = f_window_t, .freqs = f_freqs, .iq_read = f_iq_read, .utc = f_utc,
+                                          .sc_utc = f_sc_utc, .can_tx = f_can_tx, .modes = rdof_sdr_modes,
+                                          .sig_open = f_sig_open, .sig_state = f_sig_state, .sig_close = f_sig_close,
+                                          .sig_rate = f_sig_rate, .tune = f_tune_t, .tune_state = f_tune_state_t,
+                                          .untune = f_untune_t};
+
 /* ── the air: the source's frequency into the history at the channel's offset, with noise ── */
 
 static double phase;
@@ -401,6 +432,59 @@ static void test_pcm(void)
     CHECK(lines("{\"done\":", l, sizeof l) == 1, "no done: %.400s", text);
     CHECK(num(l, "input_bytes") == 160000 && num(l, "pcm_samples") == 80000 && num(l, "underruns") == 0, "%s", l);
     CHECK(rdof_bl_input_room(bl, c) > 0, "a finished job reads on (a close counts)");
+    rdof_bl_closed(bl, c, clock_s);
+    rdof_bl_free(bl);
+}
+
+/* A PCM tx that waits for a retune, its whole stream sent at once with the request (one sendall): the bytes past the
+ * line wait for the job, none read and dropped meanwhile (a W12 lost the first seconds of a voice this way). */
+static void test_pcm_retune(void)
+{
+    rdof_bl_t *bl = rdof_bl_new(&PLAT_T);
+    char l[2048];
+    ntext = 0;
+    tx = (typeof(tx)){0};
+    t_center = 438.3e6, t_polls = t_tunes = 0;
+    char req[300];
+    const int n = snprintf(req, sizeof req, "{\"op\":\"tx\",\"mode\":\"fm\",\"freq\":438.075,\"pcm\":{\"rate\":8000,"
+                                            "\"samples\":16000}}\n");
+    const int c = rdof_bl_open(bl, clock_s);
+    static uint8_t buf[32000 + 400];
+    memcpy(buf, req, (size_t)n);
+    for (int i = 0; i < 16000; i++) {
+        const int16_t s = (int16_t)(8000 * sin(2 * M_PI * 440 * i / 8000.0));
+        memcpy(buf + n + 2 * i, &s, 2);
+    }
+    const size_t total = (size_t)n + 32000;
+    size_t at = 0;
+    int ticks = 0, held = 0;
+    bool tuning = false;
+    while (at < total && ticks < 4000) { /* as a socket reader: what room allows, ticking between */
+        const size_t room = rdof_bl_input_room(bl, c);
+        if (room) {
+            const size_t k = room < total - at ? room : total - at;
+            rdof_bl_input(bl, c, (const char *)buf + at, k, clock_s);
+            at += k;
+        } else if (!tx.open) {
+            held++;
+        }
+        take(bl, c);
+        tuning |= strstr(text, "tuning the receiver to 438.0750 MHz") != NULL;
+        rdof_bl_tick(bl, clock_s);
+        air(1920, true);
+        ticks++;
+    }
+    CHECK(tuning && t_tunes == 1, "a retune first (%d): %.300s", t_tunes, text);
+    CHECK(held > 0, "the stream waited unread while the retune held the request");
+    CHECK(at == total, "sent %zu of %zu", at, total);
+    for (int i = 0; i < 400 && !tx.done; i++) {
+        rdof_bl_tick(bl, clock_s);
+        air(1920, true);
+    }
+    rdof_bl_tick(bl, clock_s);
+    take(bl, c);
+    CHECK(lines("{\"done\":", l, sizeof l) == 1, "no done: %.400s", text);
+    CHECK(num(l, "input_bytes") == 32000 && num(l, "pcm_samples") == 16000 && num(l, "underruns") == 0, "%s", l);
     rdof_bl_closed(bl, c, clock_s);
     rdof_bl_free(bl);
 }
@@ -861,6 +945,7 @@ int main(void)
     test_loop(LOOP_NONE_FREE);
     test_loop(LOOP_RUN);
     test_pcm();
+    test_pcm_retune();
     test_fsk4_stream();
     test_iq();
     test_refusals();

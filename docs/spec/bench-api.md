@@ -957,6 +957,8 @@ lists them: `{"tx": [names], "rx": [names]}`. The fields after the op's own are 
   works out (FM: lead, program, repeats, the subaudio's end, tail).
 - Input: a mode that takes audio (FM's `pcm`) reads the bytes the client sends after the request line, int16 LE.
   The gateway reads only as its buffer empties, so TCP's flow control paces the client: send it all at once.
+  While a retune holds the request back (a frequency outside the transmitter's reach), nothing past the line is
+  read: the stream waits in the socket for the job.
   `input_bytes` in the header is what the job expects; `done` gives what came.
 - `rx` cuts the channel from the wideband history as `trigger` does (`bw` 16000 by default, 1000 to 0.9 of the
   rate; about 48 kS/s) and feeds the mode's receiver. Without `squelch_dbfs` it first learns the floor (the median

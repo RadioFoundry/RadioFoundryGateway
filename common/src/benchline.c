@@ -262,6 +262,9 @@ typedef struct {
     struct envx *ex;          /* bursts with "envelope": its segments waiting for their bursts, the figures */
     struct sigtx *stx;        /* tx */
     bool in_eof;              /* the client shut its sending side (a tx stream's end): nothing more is read */
+    bool tx_wait;             /* a tx request held back (a retune first): its stream waits unread, not dropped */
+    uint8_t *held;            /* tx_wait: the stream's bytes that came in the request line's read, for the job */
+    size_t nheld;
     char tail[64];            /* a line after a run's, listen's or bursts' request ({"op":"end"}) */
     int tn;
     bool stop_early;          /* {"op":"end"} came while a retune held the request back: it ends as it starts */
@@ -805,8 +808,15 @@ void rdof_bl_input(rdof_bl_t *bl, int ci, const char *data, size_t n, double now
         }
     }
     /* After the request only a tx op's stream counts (the rest is dropped); closing is what counts. */
-    if (i < n && c->stx)
+    if (i < n && c->stx) {
         stx_input(bl, c, (const uint8_t *)data + i, n - i);
+    } else if (i < n && c->tx_wait && (c->rerun || c->autotune)) { /* the stream's first bytes, kept for the job */
+        uint8_t *h = RDOF_BL_REALLOC(c->held, c->nheld + (n - i));
+        if (h) {
+            memcpy(h + c->nheld, data + i, n - i);
+            c->held = h, c->nheld += n - i;
+        }
+    }
     else if (i < n && c->state == C_ACTIVE && (c->op == OP_RUN || c->op == OP_BURSTS || c->op == OP_LISTEN || c->rerun || c->autotune))
         tail_input(bl, c, data + i, n - i, now);
     unlock(bl);
@@ -858,6 +868,8 @@ void rdof_bl_closed(rdof_bl_t *bl, int ci, double now)
             T->wait = -1;
     }
     c->autotune = c->rerun = false;
+    free(c->held);
+    c->held = NULL, c->nheld = 0;
     c->raw_b = false;
     if (c->op == OP_RX)
         bl->n_iq--;
@@ -3801,6 +3813,8 @@ static size_t stx_room(const conn_t *c)
     const sigtx_t *t = c->stx;
     if (c->in_eof)
         return 0;
+    if (!t && c->tx_wait && (c->rerun || c->autotune))
+        return 0; /* the stream stays in the socket until the job can take it (a client may send it all at once) */
     if (c->state == C_LINE || !t || !t->m->tx_in_want || !t->m->tx_in_want(t->tx))
         return 1024; /* the request line, or bytes dropped (a close still counts) */
     /* no more than the mode has room for: its own buffer (a stream's ahead_s) paces the client */
@@ -3857,6 +3871,7 @@ static void stx_input(rdof_bl_t *bl, conn_t *c, const uint8_t *b, size_t n)
 /* {"op":"tx","mode":M,"freq":MHz,"power":0-255, the mode's parameters}: the stream follows the line. */
 static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
 {
+    c->tx_wait = true; /* read nothing of the stream while a retune holds the request (stx_room) */
     if (!req_session(bl, c, root, false))
         return;
     if (!bl->p.sig_open) {
@@ -4008,6 +4023,11 @@ static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
     t->id = ++bl->next_seq;
     c->stx = t;
     c->op = OP_TX;
+    if (c->nheld) { /* what came with the request line while a retune held it */
+        stx_input(bl, c, c->held, c->nheld);
+        free(c->held);
+        c->held = NULL, c->nheld = 0;
+    }
     c->nfreqs = 1;
     c->freqs[0] = mhz;
     char cl[16 * RDOF_BL_CLAIMS] = "";
