@@ -101,6 +101,8 @@ typedef struct {
     uint8_t *ob_late;
     long ob_voice[3], ob_vskips; /* voice bursts reported a slot; skips told about */
     long id;
+    bool txh_on;              /* the transmitter's health when it was first taken (txh0): the exit reports the change */
+    rdof_bl_txhealth_t txh0;
     char note[200], done[200];
     char esc[7000];           /* an out line, as a JSON string */
 } job_t;
@@ -1174,6 +1176,35 @@ static bool noise_of(rdof_bl_t *bl, conn_t *c, int obj, double power_dbm, bool a
 
 /* A job's noise as JSON members (",\"noise_bw\":..."), "" with none. level: the carrier's dBm (alone: the noise's),
  * under the bench's max_dbm. */
+/* The transmitter's health now (false: the platform doesn't say). */
+static bool txh_get(rdof_bl_t *bl, rdof_bl_txhealth_t *h)
+{
+    memset(h, 0, sizeof *h);
+    h->last_zeros_ago_s = NAN;
+    return bl->p.tx_health && bl->p.tx_health(bl->p.ctx, h);
+}
+
+/* "tx_fault":{...}: what went wrong with the transmit stream since h0 (ok: nothing). */
+static void txh_fault(rdof_bl_t *bl, const rdof_bl_txhealth_t *h0, char *out, size_t cap)
+{
+    rdof_bl_txhealth_t h;
+    if (!txh_get(bl, &h)) {
+        out[0] = 0;
+        return;
+    }
+    const double z = h.zeros_s - h0->zeros_s;
+    const long g = h.gaps - h0->gaps, d = h.dry - h0->dry, sl = h.slips - h0->slips;
+    snprintf(out, cap, "\"tx_fault\":{\"ok\":%s,\"zeros_ms\":%.1f,\"gaps\":%ld,\"dry\":%ld,\"slips\":%ld}",
+             g || d || sl || z > 0 ? "false" : "true", z > 0 ? 1e3 * z : 0.0, g, d, sl);
+}
+
+/* A run job took the transmitter (or a repeater's, an outbound's): its health from here on goes in the exit. */
+static void txh_mark(rdof_bl_t *bl, job_t *J)
+{
+    if (!J->txh_on)
+        J->txh_on = txh_get(bl, &J->txh0);
+}
+
 static void noise_json(rdof_bl_t *bl, const rdof_bench_power_t *p, char *out, size_t cap)
 {
     out[0] = 0;
@@ -1398,10 +1429,23 @@ static void op_status(rdof_bl_t *bl, conn_t *c, double now)
     const size_t line_cap = sizeof bl->info_line;
     size_t k = (size_t)snprintf(line, line_cap,
                                 "{\"sdr\":\"%s\",\"receiver\":{\"seconds\":%.1f,\"overflows\":%ld,\"clip_pct\":%.2f,"
-                                "\"dsp_skipped\":%ld,\"decode_dropped\":%ld,\"captures\":%d,\"queue_drops\":%ld},"
-                                "\"held\":[",
+                                "\"dsp_skipped\":%ld,\"decode_dropped\":%ld,\"captures\":%d,\"queue_drops\":%ld},",
                                 w.running ? "shared" : "stopped", secs, ovf, clip, skip, drop + bl->qdrops, captures,
                                 bl->qdrops);
+    rdof_bl_txhealth_t th;
+    if (txh_get(bl, &th)) { /* since start: a client checks it before a run (a stream stuck on zeros, idle too) */
+        char ago[32] = "null";
+        if (isfinite(th.last_zeros_ago_s))
+            snprintf(ago, sizeof ago, "%.1f", th.last_zeros_ago_s);
+        k += (size_t)snprintf(line + k, line_cap - k,
+                              "\"transmitter\":{\"zeros_ms\":%.1f,\"gaps\":%ld,\"dry\":%ld,\"slips\":%ld,"
+                              "\"last_zeros_ago_s\":%s},",
+                              1e3 * th.zeros_s, th.gaps, th.dry, th.slips, ago);
+    } else {
+        k += (size_t)snprintf(line + k, line_cap - k, "\"transmitter\":null,");
+    }
+    if (k < line_cap)
+        k += (size_t)snprintf(line + k, line_cap - k, "\"held\":[");
     bool first = true;
     if (bl->holder >= 0) {
         const session_t *s = &bl->s[bl->holder];
@@ -2572,6 +2616,13 @@ static void dev_note(rdof_bl_t *bl, conn_t *c, double now, const rdof_bj_job_t *
 
 static void run_exit(rdof_bl_t *bl, conn_t *c, int code, const char *killed)
 {
+    if (c->job && c->job->txh_on) { /* how the transmit stream did, a record of its own before the exit */
+        char f[200];
+        txh_fault(bl, &c->job->txh0, f, sizeof f);
+        if (f[0])
+            emit(bl, c, "{%s}", f);
+        c->job->txh_on = false;
+    }
     if (killed) {
         char q[200];
         jstr(killed, q, sizeof q);
@@ -3130,6 +3181,7 @@ static void tick_rpt(rdof_bl_t *bl, conn_t *c, double now)
             return;
         }
         J->rpt_open = true;
+        txh_mark(bl, J);
         if (why[0])
             run_log(bl, c, now, "%s", why);
         dev_note(bl, c, now, j);
@@ -3389,6 +3441,7 @@ static void tick_ob(rdof_bl_t *bl, conn_t *c, double now)
             return;
         }
         J->ob_open = true;
+        txh_mark(bl, J);
         if (why[0])
             run_log(bl, c, now, "%s", why);
         dev_note(bl, c, now, j);
@@ -3511,6 +3564,7 @@ static void tick_run(rdof_bl_t *bl, conn_t *c, int ci, double now)
             return;
         }
         J->tx_open = true;
+        txh_mark(bl, J);
         if (why[0])
             run_log(bl, c, now, "%s", why);
         dev_note(bl, c, now, j);
@@ -3614,6 +3668,8 @@ typedef struct sigtx {
     uint64_t taken;           /* stream bytes the mode took */
     bool in_eof, in_ended;    /* the client shut its sending side; the mode was told, after the bytes held */
     char why[200];
+    bool txh_on;              /* the transmitter's health as it opened: the done record has the change */
+    rdof_bl_txhealth_t txh0;
 } sigtx_t;
 
 /* A channel cut from the wideband history: mixed down, a Hamming-windowed sinc low-pass, decimated to about
@@ -4079,6 +4135,7 @@ static void stx_open(rdof_bl_t *bl, conn_t *c, double now)
     t->retry_until = 0;
     t->started = now;
     t->open = true;
+    t->txh_on = txh_get(bl, &t->txh0);
     char q[220] = "null";
     if (t->why[0])
         jstr(t->why, q, sizeof q);
@@ -4120,9 +4177,16 @@ static void tick_tx(rdof_bl_t *bl, conn_t *c, double now)
     put_ppm_at(pp, sizeof pp, &w, t->freq_hz);
     char nj[160];
     noise_json(bl, &t->power, nj, sizeof nj);
-    emit(bl, c, "{\"done\":{\"mode\":\"%s\",\"freq\":%.6f,\"on_air_s\":%.3f,\"input_bytes\":%llu,\"cut\":%s,%s%s%s}}",
+    char fj[200] = "";
+    if (t->txh_on) {
+        fj[0] = ',';
+        txh_fault(bl, &t->txh0, fj + 1, sizeof fj - 1);
+        if (!fj[1])
+            fj[0] = 0;
+    }
+    emit(bl, c, "{\"done\":{\"mode\":\"%s\",\"freq\":%.6f,\"on_air_s\":%.3f,\"input_bytes\":%llu,\"cut\":%s,%s%s%s%s}}",
          t->name, t->freq_hz / 1e6, now - t->started, (unsigned long long)t->taken, late ? "true" : "false", pp, rep,
-         nj);
+         nj, fj);
     c->state = C_DONE;
 }
 

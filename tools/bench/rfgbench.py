@@ -66,8 +66,14 @@ and rate: its tune sets its taps and gain only. Two clients can work port 1 and 
 a port-1 tune that moves the center is refused busy. A raw capture (--raw) takes port 2 on a front end that has one
 (info's rx_ports) at a fixed --gain.
 
-Exit codes: 0; 1 an error; 3 nothing heard; 69 the gateway can't be reached or can't do it; 75 busy or timed out;
-77 refused.
+A transmit fault (bench-api.md 14.6, "tx_fault"): a key whose stream the gateway padded with zeros (it fell behind),
+whose device ran dry or that fell behind for good ends with exit 74 and a note on stderr; so does a tx or run when
+status shows the transmitter sent zeros in the last 5 s before it (a stream stuck on zeros, nothing keyed). With
+--continue-on-bench-error (anywhere before run's --) it's a warning and the exit is the job's own. A gateway that
+keeps no such counts (a W12, SoapySDR) says nothing either way.
+
+Exit codes: 0; 1 an error; 3 nothing heard; 69 the gateway can't be reached or can't do it; 74 a transmit fault;
+75 busy or timed out; 77 refused.
 """
 from __future__ import annotations
 
@@ -85,7 +91,8 @@ import wave
 from typing import Callable, Iterator, Optional, Tuple
 
 PORT = 7373
-EX_NO_SIGNAL, EX_UNAVAILABLE, EX_TEMPFAIL, EX_NOPERM = 3, 69, 75, 77
+EX_NO_SIGNAL, EX_UNAVAILABLE, EX_TX_FAULT, EX_TEMPFAIL, EX_NOPERM = 3, 69, 74, 75, 77
+TX_FAULT_RECENT_S = 5.0       # status's transmitter sent zeros this recently, nothing keyed: stuck
 EXIT = {"timeout": EX_TEMPFAIL, "busy": EX_TEMPFAIL, "deadlock": EX_TEMPFAIL, "refused": EX_NOPERM,
         "no_signal": EX_NO_SIGNAL, "unavailable": EX_UNAVAILABLE, "unsupported": EX_UNAVAILABLE}
 NOTE = "rfoundry-bench:"      # the daemon client's prefix, which the HIL tools look for
@@ -244,6 +251,54 @@ def stream(where, req: dict, on_line: Callable[[dict, Optional[bytes]], Optional
 
 def printer(d, data):
     print(json.dumps(d), flush=True)
+
+
+def tx_fault_text(f: Optional[dict]) -> Optional[str]:
+    """What a done record's (or a run's) tx_fault says went wrong; None when it ran clean or the gateway doesn't say."""
+    if not isinstance(f, dict) or f.get("ok", True):
+        return None
+    parts = [f"{f.get('zeros_ms', 0):.1f} ms of zeros in {f.get('gaps', 0)} gaps (the stream fell behind)"]
+    if f.get("dry"):
+        parts.append(f"the device ran dry {f['dry']} times (the stream went out later)")
+    if f.get("slips"):
+        parts.append(f"{f['slips']} times behind for good")
+    return "; ".join(parts)
+
+
+def tx_stuck_text(st: dict) -> Optional[str]:
+    """status's transmitter: why it isn't fit to key now (zeros sent lately with nothing keyed), or None."""
+    t = st.get("transmitter") if isinstance(st, dict) else None
+    ago = t.get("last_zeros_ago_s") if isinstance(t, dict) else None
+    if ago is None or ago > TX_FAULT_RECENT_S:
+        return None
+    return (f"the gateway's transmit stream sent zeros {ago:.1f} s ago ({t.get('zeros_ms', 0):.0f} ms, "
+            f"{t.get('gaps', 0)} gaps since it started): it's falling behind, keys would go out as gaps")
+
+
+def tx_fault_rc(a, why: Optional[str], rc: int) -> int:
+    """rc, or EX_TX_FAULT for a transmit fault (a warning instead with --continue-on-bench-error)."""
+    if not why:
+        return rc
+    if getattr(a, "continue_on_bench_error", False):
+        print(f"{NOTE} warning: transmit fault: {why} (going on: --continue-on-bench-error)", file=sys.stderr, flush=True)
+        return rc
+    print(f"{NOTE} transmit fault: {why} (stopping; --continue-on-bench-error goes on)", file=sys.stderr, flush=True)
+    return rc or EX_TX_FAULT
+
+
+def tx_preflight(a) -> int:
+    """Before a key: 0, or EX_TX_FAULT when status shows the transmitter stuck (see tx_fault_rc)."""
+    try:
+        st = request(a.where, {"op": "status"})
+    except OSError:
+        return 0                                          # the job itself says what's wrong with the gateway
+    rc = tx_fault_rc(a, tx_stuck_text(st), 0)
+    return rc
+
+
+def tx_done_rc(a, done: dict, rc: int) -> int:
+    """A tx job's exit from its done record: rc (cut, underruns) or the transmit fault's."""
+    return tx_fault_rc(a, tx_fault_text(done.get("tx_fault")), rc)
 
 
 def tx_listed(d: dict, mhz: float) -> bool:
@@ -1162,11 +1217,14 @@ def cmd_tx_noise(a) -> int:
         if v is not None:
             req[k] = v
     check_reach(a, a.freq, tx=True)
+    rc = tx_preflight(a)
+    if rc:
+        return rc
 
     def on(d, _):
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") else 0)
         return None
     return stream(a.where, req, on)
 
@@ -1204,6 +1262,9 @@ def cmd_tx_sig(a) -> int:
     elif any(s.get("kind") == "pcm" for s in prog):
         print(f"{NOTE} a pcm segment needs --pcm FILE", file=sys.stderr)
         return 1
+    rc = tx_preflight(a)
+    if rc:
+        return rc
     hold: dict = {}
 
     def send_pcm():    # TCP's flow control paces it: the gateway reads as its buffer empties
@@ -1217,7 +1278,7 @@ def cmd_tx_sig(a) -> int:
             threading.Thread(target=send_pcm, daemon=True).start()
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") else 0)
         return None
     return stream(a.where, req, on, hold)
 
@@ -1280,6 +1341,9 @@ def cmd_tx_fsk4(a) -> int:
             req[k] = v
     for mhz in [a.freq] + [c["freq"] for c in req.get("carriers", [])]:
         check_reach(a, mhz, tx=True)
+    rc = tx_preflight(a)
+    if rc:
+        return rc
     hold: dict = {}
 
     def send():    # all at once: TCP's flow control paces it
@@ -1308,7 +1372,7 @@ def cmd_tx_fsk4(a) -> int:
             threading.Thread(target=send, daemon=True).start()
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") else 0)
         return None
     return stream(a.where, req, on, hold)
 
@@ -1329,6 +1393,9 @@ def cmd_tx_iq(a) -> int:
     except OSError as e:
         print(f"{NOTE} {e}", file=sys.stderr)
         return 1
+    rc = tx_preflight(a)
+    if rc:
+        return rc
     hold: dict = {}
 
     def send():    # as it comes; the gateway reads as its ahead_s ring empties, a half-close at the end
@@ -1348,7 +1415,7 @@ def cmd_tx_iq(a) -> int:
             threading.Thread(target=send, daemon=True).start()
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") or d["done"].get("underruns") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") or d["done"].get("underruns") else 0)
         return None
     return stream(a.where, req, on, hold)
 
@@ -1654,10 +1721,19 @@ def cmd_run(a) -> int:
             print(f"{NOTE} this gateway doesn't apply --dev-scale (an older build, or a transmitter that keeps its own "
                   f"deviation): not sent", file=sys.stderr)
             return EX_UNAVAILABLE
+    keys = job["tool"] == "bench_repeater" or job.get("cmd") != "listen"
+    if keys:
+        rc = tx_preflight(a)
+        if rc:
+            return rc
     files = {}
+    fault: dict = {}
 
     def on(d, data):
-        if "out" in d:
+        if "tx_fault" in d:                                 # how the transmit stream did, just before the exit
+            print(json.dumps(d), file=sys.stderr, flush=True)
+            fault["why"] = tx_fault_text(d["tx_fault"])
+        elif "out" in d:
             sys.stdout.write(d["out"] + "\n")
             sys.stdout.flush()
         elif "err" in d:
@@ -1674,7 +1750,7 @@ def cmd_run(a) -> int:
             if d.get("killed"):
                 print(f"{NOTE} {d['killed']}", file=sys.stderr)
             rc = d["exit"]
-            return rc if rc >= 0 else 128 - rc
+            return tx_fault_rc(a, fault.get("why"), rc if rc >= 0 else 128 - rc)
         return None
     return stream(a.where, on_port(a, {"op": "run", "session": a.session, "job": job, "argv": argv, "modem": a.modem,
                                        "kind": a.kind, "label": a.label, "expect_s": a.expect, "max_s": a.max,
@@ -1686,6 +1762,9 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bench", default=None, help="HOST[:PORT] of the gateway (default $RDOF_BENCH_LINE)")
     ap.add_argument("--socket", default=None, help=argparse.SUPPRESS)      # the daemon client's; not used here
+    ap.add_argument("--continue-on-bench-error", action="store_true",
+                    help="a transmit fault (the gateway's stream fell behind: zeros on the air) warns, not stops "
+                         "(anywhere before run's --)")
     sub = ap.add_subparsers(dest="cmd_name", required=True)
 
     def rx_port(s, raw=False):
@@ -2042,7 +2121,12 @@ def main(argv=None) -> int:
     for name in ("activity", "burstlog", "bridge"):
         s = p(name, cmd_unsupported, False)
         s.add_argument("rest", nargs=argparse.REMAINDER)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cut = argv.index("--") if "--" in argv else len(argv)       # run's job keeps its own arguments
+    cont = "--continue-on-bench-error" in argv[:cut]
+    argv = [x for i, x in enumerate(argv) if i >= cut or x != "--continue-on-bench-error"]
     a, extra = ap.parse_known_args(argv)
+    a.continue_on_bench_error = cont
     if extra and a.cmd_name not in ("activity", "burstlog", "bridge"):
         ap.error(f"unrecognized arguments: {' '.join(extra)}")
     if a.cmd_name == "dmr-bursts" and a.freq is None and not a.file:

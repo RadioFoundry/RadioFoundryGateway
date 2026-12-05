@@ -148,6 +148,16 @@ typedef struct {
     bool ports_tuned, no_wide;
 } rdof_bl_window_t;
 
+/* The transmit stream's health since the platform started (tx_health): zeros the device sent in place of samples
+ * that came late (seconds, and how many times), times the device ran dry (the stream went out later from then on),
+ * losses let go (the stream fell behind for good: everything after would have gone out as zeros), and how long ago
+ * the last zeros went (NAN: never). Counts only grow. */
+typedef struct {
+    double zeros_s;
+    long gaps, dry, slips;
+    double last_zeros_ago_s;
+} rdof_bl_txhealth_t;
+
 /* Where a carrier truly at f shows in the window's samples: Hz from the center as they count it. */
 static inline double rdof_bl_seen_hz(const rdof_bl_window_t *w, double f)
 {
@@ -316,6 +326,10 @@ typedef struct {
      * power at the antenna in dBm (NAN: none set), the highest RF level 0-255 (-1: none, a dBm limit or an SDR's
      * --tx-power instead). A job whose seconds are longer is refused before it starts. */
     void (*tx_limits)(void *ctx, double *max_key_s, double *max_dbm, int *power);
+    /* Optional: the transmit stream's health (rdof_bl_txhealth_t). A key's end record has its "tx_fault" (what changed
+     * over the key) and status its "transmitter" from it; NULL or false (this front end doesn't keep them): neither
+     * is known ("tx_fault" left out, "transmitter": null). */
+    bool (*tx_health)(void *ctx, rdof_bl_txhealth_t *h);
     void *ctx;
     /* Transmit jobs (NULL: none), called from the engine's thread with its lock held. tx_open: take the transmitter
      * for a job on freq_hz at the job's power (bench_tx --power-dbm, or the older --power 0-255: the platform says in

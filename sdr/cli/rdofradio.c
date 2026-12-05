@@ -439,6 +439,8 @@ static struct {
     bool hold;             /* a raw capture has the chip off its rate: what comes is dropped, nothing padded */
     bool writing;          /* in the device's write, the lock let go: the chip's rate waits for it */
     rdof_txguard_t guard;  /* the writer's thread alone (the device's write reports to it) */
+    double last_pad;       /* now_s of the last zeros the guard sent (0: none yet) */
+    long slips;            /* losses let go: the stream behind for good (said, or the guard's window found it) */
 } W = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
 
 static double now_s(void);
@@ -492,6 +494,7 @@ static void writer_pad(void)
     if (room > 0)
         W.errors++;
     rdof_txguard_padded(&W.guard, sent);
+    W.last_pad = now_s();
 }
 
 static void *writer(void *arg)
@@ -2656,6 +2659,19 @@ static void bl_tx_limits(void *ctx, double *max_key_s, double *max_dbm, int *pow
     else if (!R.mmdvm && dev && isnan(*max_dbm))
         *max_dbm = gain_dbm(txg_full);
 }
+/* The bench's view of the transmit guard (rdof_bl_txhealth_t): false with no guard (SoapySDR). */
+static bool bl_tx_health(void *ctx, rdof_bl_txhealth_t *h)
+{
+    (void)ctx;
+    if (!W.guarded)
+        return false;
+    pthread_mutex_lock(&W.mu);
+    h->zeros_s = (double)W.guard.padded / R.tx_rate;
+    h->gaps = (long)W.guard.pads, h->dry = (long)W.guard.dry, h->slips = W.slips;
+    h->last_zeros_ago_s = W.last_pad > 0 ? now_s() - W.last_pad : NAN;
+    pthread_mutex_unlock(&W.mu);
+    return true;
+}
 /* The settings' gates a job meets before it takes the transmitter: false with why. */
 static bool bench_gates(double seconds, char *why, size_t cap)
 {
@@ -4359,7 +4375,7 @@ static void bench_start(void)
                                           .tx_bands = bl_tx_bands,
                                           .iq_read = bl_iq_read, .iq_filled = bl_iq_filled, .utc = bl_utc,
                                           .sc_utc = bl_sc_utc,
-                                          .rx_stats = bl_rx_stats, .can_tx = bl_can_tx, .tx_limits = bl_tx_limits, .tx_open = bl_tx_open, .mssim = bl_mssim,
+                                          .rx_stats = bl_rx_stats, .can_tx = bl_can_tx, .tx_limits = bl_tx_limits, .tx_health = bl_tx_health, .tx_open = bl_tx_open, .mssim = bl_mssim,
                                           .tx_space = bl_tx_space, .tx_push = bl_tx_push, .tx_unkey = bl_tx_unkey, .tx_offset = bl_tx_offset,
                                           .tx_idle = bl_tx_idle, .tx_close = bl_tx_close, .tx_event = bl_tx_event, .rpt_open = bl_rpt_open,
                                           .rpt_state = bl_rpt_state, .rpt_event = bl_rpt_event,
@@ -9321,6 +9337,7 @@ int main(int argc, char **argv)
                     else if (W.guarded) {
                         pthread_mutex_lock(&W.mu);
                         rdof_txguard_slipped(&W.guard, llround((R.lag_min - R.lag_prev) / txr));
+                        W.slips++;
                         pthread_mutex_unlock(&W.mu);
                     }
                     if (by_raw && (raw_quiet || atomic_load(&RAW.fill))) /* said at the capture's end */
@@ -9343,6 +9360,8 @@ int main(int argc, char **argv)
                     const uint32_t p = W.guard.pads, d = W.guard.dry;
                     const int64_t z = W.guard.padded;
                     const int64_t gone = rdof_txguard_window(&W.guard); /* this window a read waited: not behind */
+                    if (gone > 0)
+                        W.slips++;
                     pthread_mutex_unlock(&W.mu);
                     if (p != pads)
                         say("transmit: the loop fell behind; %.1f ms of zeros kept the stream's timing\n",

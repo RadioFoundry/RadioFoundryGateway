@@ -120,6 +120,18 @@ static const rdof_bl_platform_t PLAT_T = {.window = f_window_t, .freqs = f_freqs
                                           .sig_rate = f_sig_rate, .tune = f_tune_t, .tune_state = f_tune_state_t,
                                           .untune = f_untune_t};
 
+/* A bench whose transmitter keeps its health counters (a Pluto's transmit guard): the test moves them. */
+static rdof_bl_txhealth_t h_now = {.last_zeros_ago_s = NAN};
+static bool f_tx_health(void *ctx, rdof_bl_txhealth_t *h)
+{
+    *h = h_now;
+    return true;
+}
+static const rdof_bl_platform_t PLAT_H = {.window = f_window, .freqs = f_freqs, .iq_read = f_iq_read, .utc = f_utc,
+                                          .sc_utc = f_sc_utc, .can_tx = f_can_tx, .modes = rdof_sdr_modes,
+                                          .sig_open = f_sig_open, .sig_state = f_sig_state, .sig_close = f_sig_close,
+                                          .sig_rate = f_sig_rate, .tx_health = f_tx_health};
+
 /* ── the air: the source's frequency into the history at the channel's offset, with noise ── */
 
 static double phase;
@@ -432,6 +444,58 @@ static void test_pcm(void)
     CHECK(lines("{\"done\":", l, sizeof l) == 1, "no done: %.400s", text);
     CHECK(num(l, "input_bytes") == 160000 && num(l, "pcm_samples") == 80000 && num(l, "underruns") == 0, "%s", l);
     CHECK(rdof_bl_input_room(bl, c) > 0, "a finished job reads on (a close counts)");
+    rdof_bl_closed(bl, c, clock_s);
+    rdof_bl_free(bl);
+}
+
+/* One fm tone key on bl; zeros: what the transmit guard does halfway through it. Returns the done line in l. */
+static void fault_key(rdof_bl_t *bl, double zeros_s, long gaps, char *l, size_t cap)
+{
+    ntext = 0;
+    memset(&tx, 0, sizeof tx);
+    const int c = ask(bl, "{\"op\":\"tx\",\"mode\":\"fm\",\"freq\":438.075,\"lead_s\":0,\"tail_s\":0,"
+                          "\"program\":[{\"kind\":\"tone\",\"hz\":1000,\"s\":0.5}]}");
+    for (int i = 0; i < 300 && !tx.done; i++) {
+        if (i == 20)
+            h_now.zeros_s += zeros_s, h_now.gaps += gaps, h_now.last_zeros_ago_s = gaps ? 0.1 : h_now.last_zeros_ago_s;
+        air(1920, true);
+        rdof_bl_tick(bl, clock_s);
+    }
+    rdof_bl_tick(bl, clock_s);
+    take(bl, c);
+    l[0] = 0;
+    lines("{\"done\":", l, cap);
+    rdof_bl_closed(bl, c, clock_s);
+}
+
+/* The transmit stream's health: a key that sent zeros says so in its done record (tx_fault ok false, how much), one
+ * that ran clean says ok true, and status shows the counts since start (a stream stuck on zeros between keys). A
+ * bench that keeps none says nothing: no tx_fault, "transmitter": null. */
+static void test_tx_fault(void)
+{
+    char l[4096];
+    rdof_bl_t *bl = rdof_bl_new(&PLAT_H);
+    h_now = (rdof_bl_txhealth_t){.zeros_s = 2.0, .gaps = 100, .last_zeros_ago_s = 3600}; /* from before: not this key's */
+    fault_key(bl, 0, 0, l, sizeof l);
+    CHECK(strstr(l, "\"tx_fault\":{\"ok\":true,\"zeros_ms\":0.0,\"gaps\":0,\"dry\":0,\"slips\":0}"), "clean: %s", l);
+    fault_key(bl, 0.045, 3, l, sizeof l);
+    CHECK(strstr(l, "\"tx_fault\":{\"ok\":false,") && fabs(num(l, "zeros_ms") - 45) < 0.01 && num(l, "gaps") == 3,
+          "zeros: %s", l);
+    ntext = 0;
+    int c = ask(bl, "{\"op\":\"status\"}");
+    take(bl, c);
+    CHECK(strstr(text, "\"transmitter\":{\"zeros_ms\":2045.0,\"gaps\":103,\"dry\":0,\"slips\":0,"
+                       "\"last_zeros_ago_s\":0.1}"), "status: %.600s", text);
+    rdof_bl_closed(bl, c, clock_s);
+    rdof_bl_free(bl);
+
+    bl = rdof_bl_new(&PLAT);
+    fault_key(bl, 0, 0, l, sizeof l);
+    CHECK(l[0] && !strstr(l, "tx_fault"), "no counters, no tx_fault: %s", l);
+    ntext = 0;
+    c = ask(bl, "{\"op\":\"status\"}");
+    take(bl, c);
+    CHECK(strstr(text, "\"transmitter\":null"), "status: %.600s", text);
     rdof_bl_closed(bl, c, clock_s);
     rdof_bl_free(bl);
 }
@@ -946,6 +1010,7 @@ int main(void)
     test_loop(LOOP_RUN);
     test_pcm();
     test_pcm_retune();
+    test_tx_fault();
     test_fsk4_stream();
     test_iq();
     test_refusals();
