@@ -544,7 +544,8 @@ const char *bench_tx_line_why(void)
     if (via_router())
         return NULL;
     const char *why = sdr_modem_bench_why();
-    return why && strstr(why, "another") ? NULL : why; /* busy is the job's to wait out, not a refusal */
+    /* busy, or the receiver restarting after a retune: the job's to wait out, not a refusal */
+    return why && (strstr(why, "another") || strstr(why, "isn't receiving yet")) ? NULL : why;
 }
 
 bool bench_tx_line_open(uint32_t freq, int cc, rdof_bench_power_t power, bool as_built, char *why, size_t cap)
@@ -948,9 +949,9 @@ int bench_tx_sig_open(uint32_t freq, rdof_bench_power_t power, double seconds, c
     if (!no)
         return 1;
     snprintf(why, cap, "%s", no);
-    /* a roamer's or another job's key-up ends: asked again */
+    /* a roamer's or another job's key-up ends, the receiver restarts after a retune: asked again */
     return strstr(no, "is transmitting") || strstr(no, "busy with another") || strstr(no, "in use by another") ||
-                   strstr(no, "isn't up yet")
+                   strstr(no, "isn't up yet") || strstr(no, "isn't receiving yet")
                ? 0
                : -1;
 }
