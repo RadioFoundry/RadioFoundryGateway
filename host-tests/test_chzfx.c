@@ -416,15 +416,16 @@ static double check_err(const char *what, const char *name, const rdof_iq16_t *y
 
 /* Two inputs (the AD9361's two receivers): 8 channels at 2.4 MS/s, every other one on the second input. Each input
  * has a tone near every channel, the first's 12 dB under the second's and on another offset, so a channel's level
- * tells which input it took. Channel 2 moves to the second input, channel 3 to the first, after output 400; channel
- * 5 takes an AFC step after output 300. */
+ * tells which input it took. Channel 2 moves to the second input, channel 3 to the first, after output 50 (inside the
+ * HLS cosimulation's first 60); channel 5 takes an AFC step after output 30. */
 #define TP_NAME "2400k_2port"
 #define TP_FS 2400000.0
 #define TP_DECIM 50
 #define TP_CH 8
 #define TP_N 36000
 #define TP_PORT2 0xAAu         /* channels 1, 3, 5, 7 */
-#define TP_SWITCH_AT 400
+#define TP_SWITCH_AT 50
+#define TP_AFC_AT 30
 static const double tp_off[TP_CH] = {-900000, -650000, -300000, -62500, 30000, 262500, 525000, 875000};
 
 static uint32_t tp_port2_after(void)
@@ -468,14 +469,14 @@ static int tp_cfg(rdof_chzfx_cfg_t *g, uint32_t *afc)
     return 0;
 }
 
-/* The model over both inputs in chunks (0: all at once): the AFC step after output 300, the port switch after 400. */
+/* The model over both inputs in chunks (0: all at once): the AFC step, then the port switch. */
 static int tp_run(const rdof_chzfx_cfg_t *g, uint32_t afc, const rdof_iq16_t *x1, const rdof_iq16_t *x2, int chunk,
                   rdof_iq16_t *y)
 {
     rdof_chzfx_t *s = rdof_chzfx_new(g);
     if (!s)
         return -1;
-    const int step = rdof_chzfx_step(g), at_afc = 300 * step, at_sw = TP_SWITCH_AT * step;
+    const int step = rdof_chzfx_step(g), at_afc = TP_AFC_AT * step, at_sw = TP_SWITCH_AT * step;
     int done = 0, out = 0;
     while (done < TP_N) {
         int stop = TP_N;
@@ -529,8 +530,8 @@ static int tp_write(void)
         fprintf(f, "\ncoef");
         for (int m = 0; m < g.taps; m++)
             fprintf(f, " %d", (int)g.coef[m]);
-        fprintf(f, "\nport2 %u\nretune 300 5 %u\nport %d %u\n", (unsigned)TP_PORT2, (unsigned)afc, TP_SWITCH_AT,
-                (unsigned)tp_port2_after());
+        fprintf(f, "\nport2 %u\nretune %d 5 %u\nport %d %u\n", (unsigned)TP_PORT2, TP_AFC_AT, (unsigned)afc,
+                TP_SWITCH_AT, (unsigned)tp_port2_after());
         err = fclose(f) != 0;
     }
     to_le(x1, TP_N, b);
@@ -592,7 +593,7 @@ static void test_two_ports(void)
          * after it skipped) */
         const uint32_t after = tp_port2_after();
         for (int c = 0; c < TP_CH; c++) {
-            const double before = tp_rms(y, c, 40, TP_SWITCH_AT), late = tp_rms(y, c, TP_SWITCH_AT + 20, nout);
+            const double before = tp_rms(y, c, 20, TP_SWITCH_AT), late = tp_rms(y, c, TP_SWITCH_AT + 20, nout);
             const double want_b = g.port2 >> c & 1 ? 1280.0 : 320.0, want_a = after >> c & 1 ? 1280.0 : 320.0;
             CHECK(fabs(before / want_b - 1.0) < 0.05 && fabs(late / want_a - 1.0) < 0.05,
                   "%s: channel %d at %.0f then %.0f LSB, want %.0f then %.0f", TP_NAME, c, before, late, want_b,
