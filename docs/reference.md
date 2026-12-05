@@ -858,6 +858,8 @@ Modes, by the settings' `sample_rate`:
 - **AM:** the bench's `tx am` goes out as polar I/Q (`LR2021_TX_IQ_POLAR`): the envelope drives the PA through
   `lr2021_polar_iq8` and the W12's AM table, measured at 920 MHz and +22 dBm. The PA's floor rises at low power, so
   deep modulation flattens there. Runs are at most 32,400 samples (R3.43).
+- **Hum on FM transmit:** the W12's FM carries lines at multiples of about 120 Hz (83-137 Hz rms of deviation
+  with no audio), on battery as well as on a charger (R2.43). Likely in the frequency-sample transmit path; open.
 
 `CONFIG_RDOF_SDR_LR2021` builds it; "LR2021 pins and options" in menuconfig defaults to the W12's pins: NSS 8, SCK 9,
 MOSI 10, MISO 11, NRESET 12, BUSY 13, IRQ (DIO7) 7, PA_EN 4, SPI at 16 MHz (20 and 26.67 MHz read clean, R2.23;
