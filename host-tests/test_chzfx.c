@@ -413,6 +413,211 @@ static double check_err(const char *what, const char *name, const rdof_iq16_t *y
     return worst;
 }
 
+
+/* Two inputs (the AD9361's two receivers): 8 channels at 2.4 MS/s, every other one on the second input. Each input
+ * has a tone near every channel, the first's 12 dB under the second's and on another offset, so a channel's level
+ * tells which input it took. Channel 2 moves to the second input, channel 3 to the first, after output 400; channel
+ * 5 takes an AFC step after output 300. */
+#define TP_NAME "2400k_2port"
+#define TP_FS 2400000.0
+#define TP_DECIM 50
+#define TP_CH 8
+#define TP_N 36000
+#define TP_PORT2 0xAAu         /* channels 1, 3, 5, 7 */
+#define TP_SWITCH_AT 400
+static const double tp_off[TP_CH] = {-900000, -650000, -300000, -62500, 30000, 262500, 525000, 875000};
+
+static uint32_t tp_port2_after(void)
+{
+    return (TP_PORT2 | 1u << 2) & ~(1u << 3);
+}
+
+static void tp_inputs(rdof_iq16_t *x1, rdof_iq16_t *x2)
+{
+    uint32_t lcg = 777u;
+    for (int n = 0; n < TP_N; n++) {
+        double r1 = 0, i1 = 0, r2 = 0, i2 = 0;
+        for (int c = 0; c < TP_CH; c++) {
+            const double p1 = 2.0 * PI * fmod((tp_off[c] + 1100.0) / TP_FS * n, 1.0);
+            const double p2 = 2.0 * PI * fmod((tp_off[c] - 1700.0) / TP_FS * n, 1.0);
+            r1 += 40.0 * cos(p1);
+            i1 += 40.0 * sin(p1);
+            r2 += 160.0 * cos(p2);
+            i2 += 160.0 * sin(p2);
+        }
+        double nz[4];
+        for (int k = 0; k < 4; k++) {
+            lcg = lcg * 1664525u + 1013904223u;
+            nz[k] = (int)(lcg >> 16) % 7 - 3;
+        }
+        x1[n].i = (int16_t)nearbyint(r1 + nz[0]);
+        x1[n].q = (int16_t)nearbyint(i1 + nz[1]);
+        x2[n].i = (int16_t)nearbyint(r2 + nz[2]);
+        x2[n].q = (int16_t)nearbyint(i2 + nz[3]);
+    }
+}
+
+static int tp_cfg(rdof_chzfx_cfg_t *g, uint32_t *afc)
+{
+    if (rdof_chzfx_design(g, TP_FS, TP_DECIM, tp_off, TP_CH, RDOF_CHZ_CUTOFF_HZ) != 0)
+        return -1;
+    g->port2 = TP_PORT2;
+    for (int c = 0; c < TP_CH; c++)
+        g->phase0[c] = 0x9E3779B9u * (uint32_t)(c + 1);
+    *afc = rdof_chzfx_inc(tp_off[5] + 300.0, TP_FS);
+    return 0;
+}
+
+/* The model over both inputs in chunks (0: all at once): the AFC step after output 300, the port switch after 400. */
+static int tp_run(const rdof_chzfx_cfg_t *g, uint32_t afc, const rdof_iq16_t *x1, const rdof_iq16_t *x2, int chunk,
+                  rdof_iq16_t *y)
+{
+    rdof_chzfx_t *s = rdof_chzfx_new(g);
+    if (!s)
+        return -1;
+    const int step = rdof_chzfx_step(g), at_afc = 300 * step, at_sw = TP_SWITCH_AT * step;
+    int done = 0, out = 0;
+    while (done < TP_N) {
+        int stop = TP_N;
+        if (done < at_afc && at_afc < stop)
+            stop = at_afc;
+        if (done < at_sw && at_sw < stop)
+            stop = at_sw;
+        if (chunk && done + chunk < stop)
+            stop = done + chunk;
+        out += rdof_chzfx_process2(s, x1 + done, x2 + done, stop - done, y + (size_t)out * TP_CH);
+        done = stop;
+        if (done == at_afc)
+            rdof_chzfx_set_inc(s, 5, afc);
+        if (done == at_sw)
+            rdof_chzfx_set_port2(s, tp_port2_after());
+    }
+    rdof_chzfx_free(s);
+    return out;
+}
+
+static int tp_write(void)
+{
+    rdof_chzfx_cfg_t g;
+    uint32_t afc;
+    if (tp_cfg(&g, &afc) != 0)
+        return -1;
+    rdof_iq16_t *x1 = malloc(sizeof *x1 * TP_N), *x2 = malloc(sizeof *x2 * TP_N);
+    rdof_iq16_t *y = malloc(sizeof *y * (TP_N / TP_DECIM + 1) * TP_CH);
+    uint8_t *b = malloc((size_t)TP_N * 4);
+    tp_inputs(x1, x2);
+    const int nout = tp_run(&g, afc, x1, x2, 0, y);
+    FILE *f = fopen(path(TP_NAME, ".cfg"), "w");
+    int err = !f;
+    if (f) {
+        fprintf(f, "# chzfx golden vector %s: rdof_chzfx_tests --write made it (host-tests/test_chzfx.c).\n", TP_NAME);
+        fprintf(f, "# Two inputs: %s_in.cs16 (the first receiver) and %s_in2.cs16 (the second), int16 I, Q pairs,\n",
+                TP_NAME, TP_NAME);
+        fprintf(f, "# little-endian; output %s_out.cs16, a pair per channel per output instant, channel order.\n",
+                TP_NAME);
+        fprintf(f, "# 'port2 MASK': the channels on the second input. 'retune K C INC' as in the other vectors;\n");
+        fprintf(f, "# 'port K MASK': once the inputs before sample K * decim are in, the mask becomes MASK (latched\n");
+        fprintf(f, "# after output K, as a step).\n");
+        fprintf(f, "fs %.0f\ndecim %d\ntaps %d\nchannels %d\nout_shift %d\ninputs %d\n", TP_FS, g.decim, g.taps,
+                g.channels, g.out_shift, TP_N);
+        fprintf(f, "inc");
+        for (int c = 0; c < TP_CH; c++)
+            fprintf(f, " %u", (unsigned)g.inc[c]);
+        fprintf(f, "\nphase0");
+        for (int c = 0; c < TP_CH; c++)
+            fprintf(f, " %u", (unsigned)g.phase0[c]);
+        fprintf(f, "\ncoef");
+        for (int m = 0; m < g.taps; m++)
+            fprintf(f, " %d", (int)g.coef[m]);
+        fprintf(f, "\nport2 %u\nretune 300 5 %u\nport %d %u\n", (unsigned)TP_PORT2, (unsigned)afc, TP_SWITCH_AT,
+                (unsigned)tp_port2_after());
+        err = fclose(f) != 0;
+    }
+    to_le(x1, TP_N, b);
+    err = err || write_file(path(TP_NAME, "_in.cs16"), b, (size_t)TP_N * 4);
+    to_le(x2, TP_N, b);
+    err = err || write_file(path(TP_NAME, "_in2.cs16"), b, (size_t)TP_N * 4);
+    to_le(y, (size_t)nout * TP_CH, b);
+    err = err || write_file(path(TP_NAME, "_out.cs16"), b, (size_t)nout * TP_CH * 4);
+    printf("wrote %s: %d inputs, %d outputs a channel\n", TP_NAME, TP_N, nout);
+    free(x1);
+    free(x2);
+    free(y);
+    free(b);
+    return err ? -1 : 0;
+}
+
+/* Each channel's output RMS over outputs [a, b). */
+static double tp_rms(const rdof_iq16_t *y, int c, int a, int b)
+{
+    double p = 0.0;
+    for (int j = a; j < b; j++)
+        p += (double)y[(size_t)j * TP_CH + c].i * y[(size_t)j * TP_CH + c].i +
+             (double)y[(size_t)j * TP_CH + c].q * y[(size_t)j * TP_CH + c].q;
+    return sqrt(p / (b - a));
+}
+
+static void test_two_ports(void)
+{
+    rdof_chzfx_cfg_t g;
+    uint32_t afc;
+    CHECK(tp_cfg(&g, &afc) == 0, "two ports: configuration");
+    rdof_iq16_t *x1 = malloc(sizeof *x1 * TP_N), *x2 = malloc(sizeof *x2 * TP_N);
+    const int cap = TP_N / TP_DECIM + 1;
+    rdof_iq16_t *y = malloc(sizeof *y * (size_t)cap * TP_CH), *y2 = malloc(sizeof *y2 * (size_t)cap * TP_CH);
+    size_t size;
+    uint8_t *b1 = read_file(path(TP_NAME, "_in.cs16"), &size);
+    const int ok1 = b1 && size == (size_t)TP_N * 4;
+    uint8_t *b2 = read_file(path(TP_NAME, "_in2.cs16"), &size);
+    const int ok2 = b2 && size == (size_t)TP_N * 4;
+    CHECK(ok1 && ok2, "%s inputs missing or short", TP_NAME);
+    if (ok1 && ok2) {
+        from_le(b1, TP_N, x1);
+        from_le(b2, TP_N, x2);
+        const int nout = tp_run(&g, afc, x1, x2, 0, y);
+        uint8_t *by = read_file(path(TP_NAME, "_out.cs16"), &size);
+        CHECK(by && size == (size_t)nout * TP_CH * 4, "%s_out.cs16: %zu bytes", TP_NAME, by ? size : 0);
+        if (by && size == (size_t)nout * TP_CH * 4) {
+            from_le(by, (size_t)nout * TP_CH, y2);
+            CHECK(!memcmp(y, y2, sizeof *y * (size_t)nout * TP_CH), "%s: differs from the golden output", TP_NAME);
+        }
+        free(by);
+        const int chunks[] = {1, 49, 50, 777};
+        for (int t = 0; t < 4; t++) {
+            const int n2 = tp_run(&g, afc, x1, x2, chunks[t], y2);
+            CHECK(n2 == nout && !memcmp(y, y2, sizeof *y * (size_t)nout * TP_CH), "%s: chunks of %d differ", TP_NAME,
+                  chunks[t]);
+        }
+        /* the levels: 40 or 160 LSB in, 8 times that out; before and after the switch (the filter's length
+         * after it skipped) */
+        const uint32_t after = tp_port2_after();
+        for (int c = 0; c < TP_CH; c++) {
+            const double before = tp_rms(y, c, 40, TP_SWITCH_AT), late = tp_rms(y, c, TP_SWITCH_AT + 20, nout);
+            const double want_b = g.port2 >> c & 1 ? 1280.0 : 320.0, want_a = after >> c & 1 ? 1280.0 : 320.0;
+            CHECK(fabs(before / want_b - 1.0) < 0.05 && fabs(late / want_a - 1.0) < 0.05,
+                  "%s: channel %d at %.0f then %.0f LSB, want %.0f then %.0f", TP_NAME, c, before, late, want_b,
+                  want_a);
+        }
+        /* one input given twice is the one-input model */
+        rdof_chzfx_t *s = rdof_chzfx_new(&g), *s1;
+        rdof_chzfx_cfg_t g1 = g;
+        g1.port2 = 0;
+        s1 = rdof_chzfx_new(&g1);
+        const int n_a = rdof_chzfx_process2(s, x1, x1, 5000, y), n_b = rdof_chzfx_process(s1, x1, 5000, y2);
+        CHECK(n_a == n_b && !memcmp(y, y2, sizeof *y * (size_t)n_a * TP_CH), "the first input twice");
+        rdof_chzfx_free(s);
+        rdof_chzfx_free(s1);
+        printf("  chzfx %s: %d outputs a channel match the golden file; each channel at its input's level\n", TP_NAME,
+               nout);
+    }
+    free(b1);
+    free(b2);
+    free(x1);
+    free(x2);
+    free(y);
+    free(y2);
+}
+
 static int write_vectors(void)
 {
     FILE *f = fopen(path("qcos", ".txt"), "w");
@@ -445,7 +650,7 @@ static int write_vectors(void)
         if (err)
             return -1;
     }
-    return 0;
+    return tp_write();
 }
 
 /* The cfg file against the case's configuration (the golden files and this test agree on the registers). */
@@ -753,6 +958,7 @@ int main(int argc, char **argv)
     test_frames();
     for (int t = 0; t < NCASES; t++)
         test_case(&cases[t]);
+    test_two_ports();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

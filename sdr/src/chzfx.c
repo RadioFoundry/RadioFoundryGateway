@@ -215,6 +215,7 @@ void rdof_chzfx_reset(rdof_chzfx_t *s)
     for (int c = 0; c < RDOF_CHZFX_MAX_CH; c++)
         s->phase[c] = s->cfg.phase0[c];
     s->pending_mask = 0;
+    s->port_pending = 0;
     memset(s->integ, 0, sizeof s->integ);
     memset(s->comb, 0, sizeof s->comb);
     s->cic_count = 0;
@@ -246,6 +247,12 @@ void rdof_chzfx_set_inc(rdof_chzfx_t *s, int c, uint32_t inc)
         return;
     s->pending[c] = inc;
     s->pending_mask |= 1u << c;
+}
+
+void rdof_chzfx_set_port2(rdof_chzfx_t *s, uint32_t port2)
+{
+    s->pending_port2 = port2;
+    s->port_pending = 1;
 }
 
 int rdof_chzfx_out_len(const rdof_chzfx_t *s, int n_in)
@@ -294,15 +301,22 @@ static rdof_iq16_t fir(const rdof_chzfx_t *s, int c, unsigned wr)
 
 int rdof_chzfx_process(rdof_chzfx_t *s, const rdof_iq16_t *in, int n_in, rdof_iq16_t *out)
 {
+    return rdof_chzfx_process2(s, in, NULL, n_in, out);
+}
+
+int rdof_chzfx_process2(rdof_chzfx_t *s, const rdof_iq16_t *in, const rdof_iq16_t *in2, int n_in, rdof_iq16_t *out)
+{
     const rdof_chzfx_cfg_t *g = &s->cfg;
     const int C = g->channels;
     int produced = 0;
     const int R = g->cic_r > 1 ? g->cic_r : 1;
     for (int n = 0; n < n_in; n++) {
-        const int64_t xi = in[n].i, xq = in[n].q;
+        const rdof_iq16_t x1 = in[n], x2 = in2 ? in2[n] : in[n];
         const unsigned wr = s->wr;
         const int write = R == 1 || s->cic_count == 0; /* a history sample this input */
         for (int c = 0; c < C; c++) {
+            const rdof_iq16_t x = g->port2 & (1u << c) ? x2 : x1;
+            const int64_t xi = x.i, xq = x.q;
             const int64_t co = rdof_chzfx_lo(s->phase[c]), si = rdof_chzfx_lo(s->phase[c] - (1u << 30));
             /* x e^{-j theta} = (xi cos + xq sin) + j (xq cos - xi sin) */
             const int64_t mi = sat(round_shift(xi * co + xq * si, RDOF_CHZFX_MIX_SHIFT), RDOF_CHZFX_MIX_BITS);
@@ -329,6 +343,9 @@ int rdof_chzfx_process(rdof_chzfx_t *s, const rdof_iq16_t *in, int n_in, rdof_iq
                 if (s->pending_mask & (1u << c))
                     s->cfg.inc[c] = s->pending[c];
             s->pending_mask = 0;
+            if (s->port_pending)
+                s->cfg.port2 = s->pending_port2;
+            s->port_pending = 0;
             s->count = g->decim;
         }
         s->count--;
