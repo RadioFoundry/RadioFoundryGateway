@@ -9355,6 +9355,7 @@ int main(int argc, char **argv)
         return 1;
     }
     rdof_sdrmodem_carrier_ppm(&R.m, xtal());
+    rdof_sdrmodem_simplex_hold(&R.m, true); /* simplex calls keyed as a hotspot keys them: one carrier */
     if (isfinite(xtal_ppm))
         fprintf(stderr, "crystal: %+.3f ppm (--ppm%s), taken out in software: %+.1f Hz at %.5f MHz\n", xtal_ppm,
                 xtal_tol > 0 ? ", --ppm-tol given" : "; no --ppm-tol: its tolerance is reported as not known",

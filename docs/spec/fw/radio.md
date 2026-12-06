@@ -334,6 +334,7 @@ is the radio; the roamer or repeater talks MMDVM to an emulated modem, so `txvr.
 | SET_FREQ | NAK 4 if no receiver channel hears RX, or the front end can't put TX in its passband | `sdrmodem.c:on_frame`, `modem_sdr.c:io_tx_tune` |
 | SET_CONFIG duplex on a half duplex front end | NAK 4 | `sdrmodem.c:on_frame` |
 | SEND_CWID | ACKed, not sent | `sdrmodem.c:on_frame` |
+| Simplex keying | held (rdofradio: the Pluto, the Cubie): a call on one carrier, as a hotspot keys it; the bursts 60 ms apart, the other slot and the CACH places a fixed filler with no sync, the key dropped 4 slots (120 ms) after the last burst. Not held (the W12, for now): each burst keyed on its own. Some radios lose their slot lock in a 30 ms gap and miss a call's header | `sdrmodem.c:queue_simplex_held`, `rdof_sdrmodem_simplex_hold` |
 | DCDM (SET_CONFIG `0x80 \| 0x40`) | both slots in direct mode (§1.6): DMR_DATA1 taken, both slots' space, heard bursts labeled by their sync; slot timing from heard TS1 / TS2 bursts (stale after 1 s) unless it sent in the 60 ms before; its own bursts muted | `sdrmodem.c:queue_dcdm`, `dc_heard` |
 | Start | waits (200 ms polls) for the SDR to be receiving and no bench job; one owner per board | `modem_sdr.c:start_task`, `sdr_modem_start` |
 | Power | dBm at the antenna: `tx_power_dbm` (default 10) at most; SET_FREQ's RF level goes to the host (`io.tx_level`), 255 the device's power, 0.2 dB a level under it | `common/src/config.c`, `modem_sdr.c:io_tx_level` |

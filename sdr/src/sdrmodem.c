@@ -67,7 +67,7 @@ static int space(const rdof_sdrmodem_t *m, int s) { return RDOF_SDRMODEM_QUEUE -
 
 bool rdof_sdrmodem_transmitting(const rdof_sdrmodem_t *m)
 {
-    return m->keyed || m->qn[0] || m->qn[1] || (m->mod_ok && !rdof_mod_idle(&m->mod));
+    return m->keyed || m->sx_on || m->qn[0] || m->qn[1] || (m->mod_ok && !rdof_mod_idle(&m->mod));
 }
 
 /* Where the receiver reports a burst whose symbol 0 the modulator put at tx sample s. */
@@ -202,8 +202,16 @@ static void key_up(rdof_sdrmodem_t *m)
 void rdof_sdrmodem_preempt(rdof_sdrmodem_t *m)
 {
     m->qn[0] = m->qn[1] = 0;
+    m->sx_on = false;
     if (m->keyed)
         m->unkey = true;
+}
+
+void rdof_sdrmodem_simplex_hold(rdof_sdrmodem_t *m, bool on)
+{
+    m->sx_hold = on;
+    if (!on)
+        m->sx_on = false;
 }
 
 void rdof_sdrmodem_set_transmit(rdof_sdrmodem_t *m, bool transmit)
@@ -358,6 +366,7 @@ static void drop_role(rdof_sdrmodem_t *m)
     m->keyed = m->unkey = false;
     m->qn[0] = m->qn[1] = 0;
     m->slot_k = -1;
+    m->sx_on = false;
     m->clock_running = false;
     m->has_at = false;
     m->at_mask = m->at_mode = 0;
@@ -796,6 +805,8 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
             nak(m, cmd, NAK_INVALID, "duplex asked for, but this front end is half duplex");
             break;
         }
+        if (m->duplex != !(p[0] & RDOF_MMDVM_SIMPLEX))
+            m->sx_on = false; /* a held simplex key ends with simplex */
         if (m->duplex && (p[0] & RDOF_MMDVM_SIMPLEX) && !m->role) {
             /* duplex to simplex: only the duplex queue ends a key (unkey), so a key left up stayed up for good and
              * the modem said it was transmitting with nothing on the air (a split repeater job ending keyed) */
@@ -1204,9 +1215,80 @@ static int queue_lead(rdof_sdrmodem_t *m, int64_t pos, int n)
 #endif
 
 /* Simplex: the next queued burst, 60 ms after the last or as soon as it can go. */
+/* Simplex, held (sx_hold): the filler of a slot with no burst and of the CACH's place, fixed pseudo-random bits
+ * (xorshift32): symbols for a receiver's clock, no sync of any family (host-tests/test_sdrmodem.c checks) */
+static void sx_filler(uint8_t b[RDOF_BURST_BYTES], uint8_t c3[3])
+{
+    uint32_t x = 0x2545F491u;
+    for (int i = 0; i < RDOF_BURST_BYTES + 3; i++) {
+        x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+        if (i < RDOF_BURST_BYTES)
+            b[i] = (uint8_t)x;
+        else
+            c3[i - RDOF_BURST_BYTES] = (uint8_t)x;
+    }
+}
+
+#define SX_HANG_SLOTS 4 /* the key held this many slots past a call's last burst (120 ms) */
+
+/* Simplex, held: slot after slot from a call's first burst, each with its CACH's place; the call's bursts on the even
+ * slots, 60 ms apart, the filler elsewhere. A burst goes up to two slots ahead, the filler only just in time (so a
+ * burst a little late still gets its slot). */
+static bool queue_simplex_held(rdof_sdrmodem_t *m, int64_t pos, int n)
+{
+    const int64_t lead = rdof_mod_samples(&m->mod, LEAD_SYMBOLS), slot = rdof_mod_slot_samples(&m->mod),
+                  cach = rdof_mod_samples(&m->mod, CACH_SYMBOLS);
+    if (!m->sx_on) {
+        if (!m->qn[1])
+            return true;
+        const int64_t start = m->next_start > pos + lead + cach ? m->next_start : pos + lead + cach;
+        if (start > pos + n + 2 * slot)
+            return true; /* not due yet */
+        m->sx_base = start - cach, m->sx_k = 0, m->sx_last = 0, m->sx_on = true;
+    }
+    for (;;) {
+        const int64_t at = m->sx_base + m->sx_k * slot;
+        const bool real = !(m->sx_k & 1) && m->qn[1];
+        if (real ? at + cach > pos + n + 2 * slot : at > pos + n + lead)
+            break;
+        uint8_t fill[RDOF_BURST_BYTES], c3[3];
+        sx_filler(fill, c3);
+        const bool last = !real && m->sx_k - m->sx_last >= SX_HANG_SLOTS;
+        const unsigned flags = (m->sx_k == 0 ? RDOF_MOD_RAMP_UP : 0) | (last ? RDOF_MOD_RAMP_DOWN : 0);
+        const uint8_t *b = real ? m->q[1][m->qh[1]].b : fill;
+        m->mod.next_off_hz = real ? m->q[1][m->qh[1]].off_hz : m->off_now;
+        const int r = rdof_mod_queue_burst(&m->mod, at + cach, b, c3, flags);
+        m->mod.next_off_hz = 0.0f;
+        if (r != 0)
+            break; /* the modulator's queue is full */
+        if (real) {
+            remember(m, at + cach, b);
+            m->qh[1] = (m->qh[1] + 1) % RDOF_SDRMODEM_QUEUE;
+            m->qn[1]--;
+            m->tx_bursts++;
+            m->sx_last = m->sx_k;
+        }
+        m->sx_k++;
+        if (last) {
+            m->sx_on = false;
+            m->next_start = at + slot + cach; /* the next call: no sooner than after this ramp down */
+            break;
+        }
+    }
+    return true;
+}
+
 static void queue_simplex(rdof_sdrmodem_t *m, int64_t pos, int n)
 {
     const int64_t lead = rdof_mod_samples(&m->mod, LEAD_SYMBOLS), two = 2 * rdof_mod_slot_samples(&m->mod);
+    if (m->sx_hold && (m->sx_on || !m->qn[1]
+#if RDOF_SDRMODEM_LEAD
+                       || !m->q[1][m->qh[1]].lead
+#endif
+                       )) {
+        queue_simplex_held(m, pos, n);
+        return;
+    }
 #if RDOF_SDRMODEM_LEAD
     if (m->lead_i >= 0 && (!m->qn[1] || !m->q[1][m->qh[1]].lead)) /* its burst was dropped (an abort) */
         m->lead_i = -1, m->lead.kind = RDOF_LEAD_NONE;

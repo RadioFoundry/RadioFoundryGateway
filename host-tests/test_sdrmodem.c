@@ -980,6 +980,72 @@ static void test_duplex_to_simplex_unkeys(void)
     rdof_sdrmodem_free(&U.m);
 }
 
+/* Simplex with the key held (a hotspot's way): a call's bursts 60 ms apart on one carrier, the gaps filled, the key
+ * dropped 4 slots after the last; held off, each burst keyed on its own */
+static int simplex_gaps(bool hold, int bursts, double *keyed_s, int *zero_runs)
+{
+    utc_init(0);
+    rdof_sdrmodem_simplex_hold(&U.m, hold);
+    uint8_t cfg[20] = {0};
+    cfg[0] = RDOF_MMDVM_SIMPLEX, cfg[3] = RDOF_MODE_DMR;
+    utc_cmd(RDOF_MMDVM_SET_CONFIG, cfg, sizeof cfg);
+    for (int i = 0; i < 5; i++)
+        utc_step();
+    uint8_t b[1 + RDOF_BURST_BYTES];
+    rdof_duplex_idle(1, b + 1);
+    b[0] = RDOF_SYNC_DATA | RDOF_DT_IDLE;
+    for (int i = 0; i < bursts; i++)
+        utc_cmd(RDOF_MMDVM_DMR_DATA2, b, sizeof b);
+    static rdof_cf_t iq[48];
+    int64_t first = -1, last = -1, zero_from = -1;
+    *zero_runs = 0;
+    for (int k = 0; k < 2000; k++) { /* 2 s, a millisecond a pull */
+        const int64_t p = U.m.pos;
+        rdof_sdrmodem_pull_iq(&U.m, p, iq, 48);
+        for (int i = 0; i < 48; i++) {
+            const bool on = iq[i].re != 0 || iq[i].im != 0;
+            if (on) {
+                if (first < 0)
+                    first = p + i;
+                if (zero_from >= 0 && p + i - zero_from > 48)
+                    (*zero_runs)++; /* off more than a millisecond inside the call */
+                zero_from = -1, last = p + i;
+            } else if (first >= 0 && zero_from < 0) {
+                zero_from = p + i;
+            }
+        }
+    }
+    *keyed_s = first < 0 ? 0 : (double)(last - first) / 48000.0;
+    const bool idle = !rdof_sdrmodem_transmitting(&U.m);
+    rdof_sdrmodem_free(&U.m);
+    return idle;
+}
+
+static void test_simplex_hold(void)
+{
+    double keyed;
+    int gaps;
+    int idle = simplex_gaps(true, 8, &keyed, &gaps);
+    /* 8 bursts: 7 x 60 ms + a burst, then 4 slots of hang (with the CACH places): about 0.57 s */
+    CHECK(idle && gaps == 0 && keyed > 0.54 && keyed < 0.60, "held: one carrier %.3f s, %d gaps, idle after %d", keyed,
+          gaps, idle);
+    printf("simplex held: 8 bursts on one carrier, %.3f s\n", keyed);
+    idle = simplex_gaps(false, 8, &keyed, &gaps);
+    CHECK(idle && gaps == 7, "not held: each burst on its own: %d gaps", gaps);
+    /* the filler: no sync of any family where a burst's sync goes */
+    uint8_t f[RDOF_BURST_BYTES + 3];
+    uint32_t x = 0x2545F491u;
+    for (int i = 0; i < (int)sizeof f; i++)
+        x ^= x << 13, x ^= x >> 17, x ^= x << 5, f[i] = (uint8_t)x;
+    int worst = 99;
+    for (int fam = 0; fam < RDOF_FAMILY_COUNT; fam++) {
+        const uint64_t v = rdof_family_voice_sync((rdof_family_t)fam);
+        const int ev = rdof_sync_errors(f, v), ed = rdof_sync_errors(f, rdof_data_sync(v));
+        worst = ev < worst ? ev : worst, worst = ed < worst ? ed : worst;
+    }
+    CHECK(worst >= 12, "the filler's sync field is no sync: %d bits from the nearest", worst);
+}
+
 static void test_utc_tx(void)
 {
     double worst;
@@ -2573,6 +2639,7 @@ int main(void)
     test_split_tx_utc();
     test_utc_tx();
     test_duplex_to_simplex_unkeys();
+    test_simplex_hold();
     test_utc_rx();
     test_pair_utc(RADIO);
     test_pair_utc(SDR);

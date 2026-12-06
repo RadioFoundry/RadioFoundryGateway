@@ -199,6 +199,10 @@ typedef struct rdof_sdrmodem {
     int off_n;
     int64_t pos;                /* the next sample the front end pulls */
     int64_t next_start;         /* simplex: the earliest start of the next burst */
+    bool sx_hold;               /* simplex: the key held through a call (rdof_sdrmodem_simplex_hold) */
+    bool sx_on;                 /* simplex, held: keyed now */
+    int64_t sx_base;            /* simplex, held: slot 0's start (its CACH's first symbol); the call's slot is even */
+    long sx_k, sx_last;         /* simplex, held: the next slot to queue; the last that had a burst */
     bool dcdm;                  /* dual capacity direct mode (SET_CONFIG simplex with RDOF_MMDVM_DCDM) */
     bool dc_timed;              /* DCDM: dc_t0 holds a TS1 burst's start (modulator samples); TS2 a slot later */
     int64_t dc_t0;
@@ -371,6 +375,10 @@ bool rdof_sdrmodem_transmitting(const rdof_sdrmodem_t *m);
 /* A bench job comes first: what's queued on both slots dropped, a key-up ended (its ramp down). The modem's
  * owner (a transceiver's call, a repeater's) loses the rest of its transmission. */
 void rdof_sdrmodem_preempt(rdof_sdrmodem_t *m);
+/* Simplex: the key held through a call, as a hotspot holds it: the slot between bursts and the CACH gaps get a
+ * filler with no sync, and the key drops a few slots after the last burst. Off: each burst keyed on its own. A
+ * radio's slot lock rides on the carrier: some lose it in a 30 ms gap and miss a call's header. */
+void rdof_sdrmodem_simplex_hold(rdof_sdrmodem_t *m, bool on);
 /* The receiver's 48 kS/s position p: inside a span this modem keyed (half duplex: what the receiver heard there
  * is its own signal or nothing, so AFC and ppm learning skip it). */
 bool rdof_sdrmodem_muted_at(const rdof_sdrmodem_t *m, int64_t p);
