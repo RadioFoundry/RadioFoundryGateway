@@ -286,10 +286,10 @@ fn p_acku_on_payload_table_7_4() {
         .f(8, spec::MS_ACCEPTED as u64)
         .f(1, 0)
         .f(24, spec::TSI as u64)
-        .f(24, 3101276)
+        .f(24, 7654321)
         .done();
     let a = p::Ack::decode(&want).expect("P_ACKU reads");
-    assert_eq!((a.op, a.reason, a.target, a.source), (spec::P_ACKU, spec::MS_ACCEPTED, spec::TSI, 3101276));
+    assert_eq!((a.op, a.reason, a.target, a.source), (spec::P_ACKU, spec::MS_ACCEPTED, spec::TSI, 7654321));
     assert_eq!(a.encode(), want);
 }
 

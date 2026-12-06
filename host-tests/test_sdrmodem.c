@@ -1518,8 +1518,8 @@ static void ma_packet(uint8_t (*b)[RDOF_BURST_BYTES])
 {
     const uint64_t sync = rdof_data_sync(RDOF_MS_VOICE);
     uint8_t d[12] = {0x40 | RDOF_DPF_CONFIRMED, 4 << 4};
-    rdof_put_be24(d + 2, 3101276);
-    rdof_put_be24(d + 5, 3105738);
+    rdof_put_be24(d + 2, 7654321);
+    rdof_put_be24(d + 5, 1234567);
     d[8] = 0x80 | 2;
     d[9] = 3 << 4;
     const uint16_t crc = rdof_crc16_ccitt(d, 10) ^ RDOF_MASK_DATA_HEADER;

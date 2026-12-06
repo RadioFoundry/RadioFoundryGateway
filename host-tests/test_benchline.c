@@ -3500,7 +3500,7 @@ static void test_repeater(void)
                 "\"mode\":\"dstar\",\"seconds\":1,\"json\":true}}", now);
     rdof_bl_rpt_ev_t hd = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 77,
                            .cmd = RDOF_MMDVM_DSTAR_HEADER, .frame_len = 41};
-    memcpy(hd.frame, "\0\0\0DIRECT  DIRECT  CQCQCQ  N4NQV   DM32", 39);
+    memcpy(hd.frame, "\0\0\0DIRECT  DIRECT  CQCQCQ  N0CALL  DM32", 39);
     const uint16_t crc = dstar_crc(hd.frame, 39);
     hd.frame[39] = (uint8_t)crc, hd.frame[40] = (uint8_t)(crc >> 8);
     n = 0;
@@ -3531,7 +3531,7 @@ static void test_repeater(void)
               strstr(out, "\"exit\":0"), "the D-STAR job: mode %d %.300s", rp.cfg.mode, out);
     CHECK(strstr(out, "rfg D-STAR parrot 438.1125 MHz"), "its log: %.600s", out);
 #if defined(RDOF_RUST) && RDOF_RUST
-    CHECK(strstr(out, "\\\"my\\\": \\\"N4NQV   \\\", \\\"sfx\\\": \\\"DM32\\\", \\\"ur\\\": \\\"CQCQCQ  \\\"") &&
+    CHECK(strstr(out, "\\\"my\\\": \\\"N0CALL  \\\", \\\"sfx\\\": \\\"DM32\\\", \\\"ur\\\": \\\"CQCQCQ  \\\"") &&
               strstr(out, "\\\"crc_ok\\\": true") && strstr(out, "\\\"crc_ok\\\": false"),
           "the headers: %.2000s", out);
 #endif

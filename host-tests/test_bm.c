@@ -504,29 +504,29 @@ static void test_dl5di(void)
     strcpy(D.salt, "81bd9077");
     D.password = PASSWORD;
     const rdof_location_t loc = {33.6198, -86.6089, 12};
-    DMRC_N = rdof_dmrc_packet(310127601, "N0CALL", 438500000, 438500000, 1, '4', 5, "RadioFoundry Gateway hotspot",
+    DMRC_N = rdof_dmrc_packet(765432101, "N0CALL", 438500000, 438500000, 1, '4', 5, "RadioFoundry Gateway hotspot",
                               "radiofoundry_gateway simplex", &loc, NULL, NULL, DMRC);
-    rdof_hb_peer_init(&p, 310127601, 5.0);
+    rdof_hb_peer_init(&p, 765432101, 5.0);
     rdof_hb_peer_set_login(&p, PASSWORD, "Springfield, IL", "RadioFoundry test", "https://example.org");
     rdof_hb_peer_set_dl5di(&p, true);
     rdof_hb_peer_link_up(&p);
     run_dl5di(&p, 0, 0.3);
-    CHECK(p.up && D.logins == 1 && D.configs == 1 && !strcmp(D.id, "127C2BF1"));
+    CHECK(p.up && D.logins == 1 && D.configs == 1 && !strcmp(D.id, "2D9F9125"));
     run_dl5di(&p, 0.3, 30);
     CHECK(p.up && D.pings == 5 && D.logins == 1);
-    CHECK(rdof_hb_peer_close_packet(&p, pkt) == 13 && !memcmp(pkt, "RPTCL127C2BF1", 13));
+    CHECK(rdof_hb_peer_close_packet(&p, pkt) == 13 && !memcmp(pkt, "RPTCL2D9F9125", 13));
     uint8_t r[RDOF_RPTC_DL5DI_LEN];
     memcpy(r, D.rptc, sizeof r);
     /* a wrong password */
     D.password = "wrong";
-    rdof_hb_peer_init(&p, 310127601, 5.0);
+    rdof_hb_peer_init(&p, 765432101, 5.0);
     rdof_hb_peer_set_login(&p, PASSWORD, NULL, NULL, NULL);
     rdof_hb_peer_set_dl5di(&p, true);
     rdof_hb_peer_link_up(&p);
     run_dl5di(&p, 0, 1);
     CHECK(!p.up && p.bad_password);
     D.password = PASSWORD;
-    rdof_hb_peer_init(&p, 310127601, 5.0);
+    rdof_hb_peer_init(&p, 765432101, 5.0);
     rdof_hb_peer_set_login(&p, PASSWORD, NULL, NULL, NULL);
     rdof_hb_peer_set_dl5di(&p, true);
     rdof_hb_peer_link_up(&p);
@@ -534,7 +534,7 @@ static void test_dl5di(void)
     CHECK(p.up);
 
     /* RPTC: callsign before the ID, no slots, signed coordinates with 4 decimals */
-    CHECK(!memcmp(r, "RPTCN0CALL  127C2BF1", 20));
+    CHECK(!memcmp(r, "RPTCN0CALL  2D9F9125", 20));
     CHECK(!memcmp(r + 20, "438500000438500000", 18));
     CHECK(!memcmp(r + 38, "0001", 4)); /* power (no map: 0), color code */
     CHECK(!memcmp(r + 42, "+33.6198-086.6089012", 20));
@@ -560,7 +560,7 @@ static void test_dl5di(void)
 
     /* DMRD down, as BrandMeister's parrot sends them: 53 bytes, stream ID 0. Ours: 55, one stream ID per call */
     static const uint8_t flags[] = {0x1b, 0x1b, 0x07, 0x13, 0x2b};
-    uint8_t m[RDOF_DMRD_DL5DI_LEN] = {'D', 'M', 'R', 'D', 0, 0x00, 0x27, 0x06, 0x2f, 0x63, 0xca};
+    uint8_t m[RDOF_DMRD_DL5DI_LEN] = {'D', 'M', 'R', 'D', 0, 0x00, 0x27, 0x06, 0x12, 0xd6, 0x87};
     uint32_t sid[2][5];
     for (int call = 0; call < 2; call++)
         for (int i = 0; i < 5; i++) {
@@ -574,7 +574,7 @@ static void test_dl5di(void)
         }
     CHECK(sid[0][0] && sid[0][0] == sid[0][4] && sid[1][0] == sid[1][4] && sid[0][0] != sid[1][0]);
     rdof_net_burst_t b;
-    CHECK(rdof_parse_dmrd(dn, n, &b) && b.slot == 2 && b.src == 9990 && b.dst == 3105738 && !b.group);
+    CHECK(rdof_parse_dmrd(dn, n, &b) && b.slot == 2 && b.src == 9990 && b.dst == 1234567 && !b.group);
     /* a master's own stream ID stays */
     m[16] = 0x11, m[19] = 0x22;
     n = sizeof m;
