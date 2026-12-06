@@ -9803,8 +9803,11 @@ int main(int argc, char **argv)
                  * 2026-12-06), so the writer ran dry twice a second and padded zeros, keyed or not. Unkeyed, the ring
                  * holds zeros: as many more at its newest end put the floor back where it was after the start, and
                  * what's sent goes out that much later, back at its place. 10 ms off at least: the floor moves 5-8 ms
-                 * from window to window, and a 2 ms bound put zeros in and took them out again every few seconds. */
-                if (!hot && R.ring_floor0 >= 0 && R.ring_min < R.ring_floor0 - (int64_t)txrate / 100 &&
+                 * from window to window, and a 2 ms bound put zeros in and took them out again every few seconds.
+                 * Only in the 5 s after a capture: with the transceiver running the floor swings past 10 ms too, and
+                 * the drift's cut took each put-back out again (11 ms every 10-20 s, 2026-12-06). */
+                if (!hot && R.ring_floor0 >= 0 && (double)total / rate - raw_end < 5 &&
+                    R.ring_min < R.ring_floor0 - (int64_t)txrate / 100 &&
                     RING - fill > R.ring_floor0 - R.ring_min) {
                     const int64_t add = R.ring_floor0 - R.ring_min;
                     for (int64_t i = 0; i < add; i++)
