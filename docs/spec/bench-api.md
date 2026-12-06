@@ -1732,6 +1732,16 @@ the RX LO for about a second: a channel step waits it out, and starts again (a n
 during it. Refused: `no channel hears` the frequency, a tap moved during the capture, samples lost. The record's
 `source` says which (`"raw"` or `"channel"`); the host test is `measure_ch_e2e` (`host-tests/test_measure_ch.py`).
 
+A loopback (a TX port cabled through a pad to an RX port: the Pluto's TX2 to RX2) is measured with channel steps:
+`rfgbench.py loopcal --freqs MHz... --power-dbm P --gain G [--tx-port 2] [--rx-port 2] [--seconds 1]`. In one session,
+at each frequency, it tunes the receiver there (`center` 0.2 MHz above it, `"ports": [1, 2]`, a port-2 tap at the
+frequency and `gain` G), takes the channel's floor, keys an unmodulated FM carrier on the TX port at P, and measures
+once the channel is 10 dB over the floor (a job keys a second or two after its `started`: a step taken sooner reads
+the floor). Each frequency's JSON line has `rx_dbfs` (the channel's mean), `loop_db` (`rx_dbfs` − G − P: the loop's
+gain, the pad in it), `floor_dbfs`, `snr_db`, `spread_db`, `cfo_hz`, `clip_pct` and the job's `tx_fault`. It's relative:
+nothing is stored. On the Pluto through 40 dB at 0 dBm and 30 dB gain: −21.8 dBFS at 440 MHz, −24.3 at 136.5, 60 dB
+over the floor, repeats within 0.7 dB (2026-12-06).
+
 A sweep is a step of its own. It hops `0.8 × rate` at a time across `start_hz`-`stop_hz` and measures each hop's
 spectrum, left out: the DC guard about each hop's LO, and the outer 10 % each side. With `freq_hz`, the hops move so
 the carrier sits 0.2 of the rate above a hop's LO, clear of its DC guard. A hop line: `{"hop": {"step", "pass", "i",

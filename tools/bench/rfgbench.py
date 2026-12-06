@@ -21,6 +21,8 @@ the daemon's client only changes the command it runs.
                                 [--rx-port N] [--raw [--rate R] [--gain dB]]
     rfgbench.py ... listen --freq MHz [--seconds S]
     rfgbench.py ... measure --plan FILE.json [--out FILE] [--repeat N] [--iq-dir DIR] [--on-capture CMD] [--hops]
+    rfgbench.py ... loopcal --freqs MHz [MHz...] --power-dbm P --gain dB [--seconds S] [--tx-port N] [--rx-port N]
+                                [--out FILE]      a TX port cabled to an RX port: each frequency's loop gain
     rfgbench.py ... capture-trigger --freq MHz --out FILE [--bw Hz] [--pre S] [--post S] [--timeout S] ...
     rfgbench.py ... track --freq MHz [--mode fm|4fsk] [--interval-ms MS] [--timeout S] [--max-s S] [--out FILE]
     rfgbench.py ... tx fm --freq MHz [SEGMENT...] [--pcm FILE] [--ctcss HZ | --dcs 023N] [--dev HZ] [--sub-dev HZ] ...
@@ -1046,6 +1048,136 @@ def cmd_measure(a) -> int:
             out.close()
 
 
+def _until(c: Conn, keys) -> list:
+    out = []
+    for d, _ in c.lines():
+        out.append(d)
+        if any(k in d for k in keys):
+            break
+    return out
+
+
+def _chan_step(where, mhz: float, port: int, seconds: float) -> dict:
+    """One channel step (bench-api.md 14.12): the record, or {"error": why}"""
+    plan = {"steps": [{"freq_hz": round(mhz * 1e6), "rx_port": port, "source": "channel", "seconds": seconds,
+                       "threshold_dbfs": -150, "analyses": ["power", "fm"]}]}
+    c = Conn(where)
+    try:
+        c.send({"op": "measure", "plan": plan})
+        for d in _until(c, ("done", "error")):
+            if "record" in d:
+                r = d["record"]
+                return r if r.get("channel_dbfs") is not None else {"error": r.get("error") or json.dumps(r)[:200]}
+            if "error" in d:
+                return {"error": d["error"]}
+        return {"error": "no record"}
+    finally:
+        c.close()
+
+
+def cmd_loopcal(a) -> int:
+    """A loopback: --tx-port cabled (through a pad) to --rx-port. At each frequency the receiver is tuned there (both
+    ports, a tap on the RX port at --gain), its channel's floor measured, the TX port keyed at --power-dbm (an FM carrier,
+    no modulation), and the channel measured once the carrier is 10 dB over that floor. A JSON line a frequency: rx_dbfs
+    (the channel's mean), loop_db (rx_dbfs - gain - power_dbm: the loop's gain, the pad's loss in it), snr_db,
+    spread_db (top less floor of the 1 ms envelope over the keyed capture), cfo_hz, clip_pct, the job's tx_fault. Relative
+    only: nothing is stored on the board."""
+    where = a.where
+    out = open(a.out, "w") if a.out else sys.stdout
+    sess = Conn(where)
+    sess.send({"op": "session", "label": a.label or "loopcal", "expect_s": 15 * len(a.freqs), "max_s": 60 + 30 * len(a.freqs)})
+    first = next(sess.lines(), (None, None))[0]
+    if not first or "error" in first:
+        print(f"{NOTE} session: {json.dumps(first)}", file=sys.stderr)
+        return 1
+    sid = first["session"]
+    rc = 0
+    try:
+        for mhz in a.freqs:
+            rec: dict = {"freq_mhz": mhz, "tx_port": a.tx_port, "rx_port": a.rx_port, "power_dbm": a.power_dbm,
+                         "gain_db": a.gain}
+            tune = {"op": "tune", "session": sid, "center": round(mhz + 0.2, 6)}
+            if a.rx_port == 2:
+                tune["ports"] = [1, 2]
+            else:
+                tune["taps"], tune["gain"] = [mhz], a.gain
+            steps = [tune]
+            if a.rx_port == 2:
+                steps.append({"op": "tune", "session": sid, "rx_port": 2, "gain": a.gain, "taps": [mhz]})
+            for req in steps:
+                c = Conn(where)
+                try:
+                    c.send(req)
+                    last = (_until(c, ("tuned", "error")) or [{}])[-1]
+                finally:
+                    c.close()
+                if "tuned" not in last:
+                    rec["error"] = f"tune: {last.get('error') or json.dumps(last)[:200]}"
+                    break
+            if "error" not in rec:
+                time.sleep(0.5)
+                fl = _chan_step(where, mhz, a.rx_port, 0.3)
+                if "error" in fl:
+                    rec["error"] = f"floor: {fl['error']}"
+            if "error" in rec:
+                print(json.dumps(rec), file=out, flush=True)
+                rc = 1
+                continue
+            floor = fl["channel_dbfs"]
+            tx: dict = {}
+
+            def run_tx():
+                req = {"op": "tx", "mode": "fm", "freq": mhz, "session": sid, "label": a.label or "loopcal",
+                       "power_dbm": a.power_dbm, "program": [{"kind": "silence", "s": a.seconds + 4.0}]}
+                if a.tx_port is not None:
+                    req["tx_port"] = a.tx_port
+                c = Conn(where)
+                try:
+                    c.send(req)
+                    for d in _until(c, ("done", "error")):
+                        if "done" in d:
+                            tx["done"] = d["done"]
+                        elif "error" in d:
+                            tx["error"] = d["error"]
+                finally:
+                    c.close()
+            th = threading.Thread(target=run_tx, daemon=True)
+            th.start()
+            got, t_end = None, time.time() + 6.0
+            while time.time() < t_end and th.is_alive():    # the carrier up: 10 dB over the floor
+                r = _chan_step(where, mhz, a.rx_port, 0.1)
+                if r.get("channel_dbfs") is not None and r["channel_dbfs"] > floor + 10:
+                    got = _chan_step(where, mhz, a.rx_port, a.seconds)
+                    break
+            if got is None or "error" in got:
+                rec["error"] = (f"measure: {got['error']}" if got else
+                                f"no carrier 10 dB over the floor ({floor:.1f} dBFS) on rx_port {a.rx_port}")
+            th.join(a.seconds + 15)    # the job runs out (its tx_fault comes with its done)
+            if tx.get("error"):
+                rec["error"] = f"tx: {tx['error']}"
+            f = (tx.get("done") or {}).get("tx_fault")
+            rec["tx_fault"] = f
+            if got and "error" not in got:
+                p = got["channel_dbfs"]
+                rec.update(rx_dbfs=p, loop_db=round(p - a.gain - a.power_dbm, 2), floor_dbfs=floor,
+                           snr_db=round(p - floor, 1),
+                           spread_db=round((got.get("top_dbfs") or p) - (got.get("floor_dbfs") or p), 2),
+                           cfo_hz=(got.get("fm") or {}).get("cfo_hz"), clip_pct=got.get("clip_pct"))
+            if "error" in rec or (f and not f.get("ok", True)):
+                rc = 1
+            print(json.dumps(rec), file=out, flush=True)
+            if "loop_db" in rec:
+                print(f"{NOTE} {mhz:.4f} MHz: {rec['rx_dbfs']:.2f} dBFS at {a.gain:g} dB, loop {rec['loop_db']:+.2f} dB, "
+                      f"SNR {rec['snr_db']:.1f} dB, spread {rec['spread_db']:.2f} dB", file=sys.stderr, flush=True)
+            else:
+                print(f"{NOTE} {mhz:.4f} MHz: {rec.get('error')}", file=sys.stderr, flush=True)
+    finally:
+        sess.close()
+        if a.out:
+            out.close()
+    return rc
+
+
 def cmd_capture_trigger(a) -> int:
     check_reach(a, a.freq, tx=False)
     req = {"op": "trigger", "session": a.session, "freq": a.freq, "bw": a.bw, "pre_s": a.pre, "post_s": a.post,
@@ -1900,6 +2032,15 @@ def main(argv=None) -> int:
                         "again when a channel step starts over ($RDOF_CAPTURE_AGAIN 1, the new t0 in the line)")
     s.add_argument("--captures", action="store_true", help="the capture lines on stdout too")
     s.add_argument("--hops", action="store_true", help="a sweep's hop lines on stdout too")
+    s = p("loopcal", cmd_loopcal, False)
+    s.add_argument("--freqs", type=float, nargs="+", required=True, help="MHz")
+    s.add_argument("--power-dbm", type=float, required=True, help="the TX port's level (as tx --power-dbm)")
+    s.add_argument("--gain", type=float, required=True, help="the RX port's gain, dB")
+    s.add_argument("--seconds", type=float, default=1.0, help="each measurement (default 1)")
+    s.add_argument("--tx-port", type=int, choices=(1, 2), default=2)
+    s.add_argument("--rx-port", type=int, choices=(1, 2), default=2)
+    s.add_argument("--label", default=None)
+    s.add_argument("--out", default=None, help="the JSON lines here, not stdout")
     s = p("capture-trigger", cmd_capture_trigger, port=True)
     s.add_argument("--freq", type=float, required=True)
     s.add_argument("--out", required=True)
