@@ -263,6 +263,7 @@ typedef struct {
     bool lag_fresh;        /* a read in the lag's window waited (FRESH_S): the loop had caught up */
     int64_t cal48;         /* the calibrated tx_late48, with the ring at ring_ref samples (-1: not yet taken) */
     int64_t ring_ref, ring_min;
+    int64_t ring_floor0;   /* the ring's floor at the first reference after start: the stream's whole lead (-1: not yet) */
     double ring_win;       /* stream time the ring's current window started */
     double base_power;     /* the receive power before it */
     double delay_sum;
@@ -9493,7 +9494,7 @@ int main(int argc, char **argv)
     bool hot = false;
     int keyed_cdb = -1; /* bench_atten_cdb when the gain was set; -2: the calibration set it */
     R.onset = -1;
-    R.ring_ref = -1, R.ring_min = INT64_MAX;
+    R.ring_ref = -1, R.ring_min = INT64_MAX, R.ring_floor0 = -1;
     R.lag_min = INFINITY, R.lag_prev = NAN;
     /* Full duplex: the transmit path's delay (the SDR's buffers; it differs run to run) decides which inbound slot a
      * handheld's burst is in, and the receiver can't hear the outbound at a split wider than its band. So, first,
@@ -9761,13 +9762,31 @@ int main(int argc, char **argv)
                 R.ring_min = INT64_MAX;
                 R.ring_win = (double)total / rate;
             } else if ((double)total / rate - R.ring_win >= 0.5) {
+                /* The stream's lead lost: a raw capture's restore and the receiver's fixes after it (its silence
+                 * left out or made up) are each a few ms off, and they took the ring from 34 ms to 0-10 (Pluto,
+                 * 2026-12-06), so the writer ran dry twice a second and padded zeros, keyed or not. Unkeyed, the ring
+                 * holds zeros: as many more at its newest end put the floor back where it was after the start, and
+                 * what's sent goes out that much later, back at its place. */
+                if (!hot && R.ring_floor0 >= 0 && R.ring_min < R.ring_floor0 - (int64_t)txrate / 500 &&
+                    RING - fill > R.ring_floor0 - R.ring_min) {
+                    const int64_t add = R.ring_floor0 - R.ring_min;
+                    for (int64_t i = 0; i < add; i++)
+                        W.buf[(W.head + i) % RING] = (rdof_cf_t){0, 0};
+                    W.head += add, fill += add, R.ring_min += add;
+                    pthread_cond_broadcast(&W.cv);
+                    say("transmit: %.1f ms of lead put back (the ring had run short)\n", 1e3 * (double)add / txrate);
+                }
                 if (R.cal == 0 && R.ring_ref < 0) {
                     R.ring_ref = R.ring_min;
                     R.cal48 = R.m.tx_late48;
+                    if (R.ring_floor0 < 0)
+                        R.ring_floor0 = R.ring_min;
                 } else if (R.ring_ref >= 0) {
                     int64_t drift = R.ring_min - R.ring_ref;
                     if (!hot && drift > (int64_t)txrate / 500) {
-                        const int64_t cut = drift < fill - CHUNK ? drift : fill - CHUNK;
+                        int64_t cut = drift < fill - CHUNK ? drift : fill - CHUNK;
+                        if (R.ring_floor0 >= 0 && cut > R.ring_min - R.ring_floor0) /* never below the lead */
+                            cut = R.ring_min - R.ring_floor0;
                         if (cut > 0) {
                             W.head -= cut;
                             drift -= cut;
