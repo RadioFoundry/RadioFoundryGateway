@@ -923,20 +923,35 @@ static void io_tx_level(void *ctx, int level)
     tx_rf_level = level;
 }
 /* A move of the TX LO stops the loop while the chip settles: 75 ms from 461 to 136.6 MHz on the Pluto (2026-12-06),
- * past the ring's 30-40 ms of lead, so the writer ran dry and a bench job's key began with a gap. Unkeyed (a job tunes
- * before it keys), 100 ms more zeros in the ring cover it; the excess comes out once the job is done. */
+ * past the ring's 30-40 ms of lead, so the writer ran dry and a bench job's key began with a gap. A job tunes before it
+ * keys: the ring is set to 120 ms then, topped up with zeros or its newest zeros taken out. Adding 100 ms each time
+ * instead took the ring to 2.1 s over back-to-back jobs (two moves each, no idle window between them to cut it). */
 static bool raw_holding(void);
 static void tx_lead_for_move(void)
 {
     if (raw_holding() || !R.tx_rate)
         return;
-    const int64_t add = (int64_t)(R.tx_rate / 10);
+    int64_t want = (int64_t)(R.tx_rate * 0.12);
+    if (want < CHUNK)
+        want = CHUNK;
     pthread_mutex_lock(&W.mu);
-    if (RING - (W.head - W.tail) > add + CHUNK) {
-        for (int64_t i = 0; i < add; i++)
-            W.buf[(W.head + i) % RING] = (rdof_cf_t){0, 0};
-        W.head += add;
+    const int64_t fill = W.head - W.tail;
+    if (fill < want) {
+        for (int64_t i = fill; i < want; i++)
+            W.buf[(W.head + i - fill) % RING] = (rdof_cf_t){0, 0};
+        W.head += want - fill;
         pthread_cond_broadcast(&W.cv);
+    } else {
+        int64_t cut = 0; /* zeros only: never a job's samples */
+        while (cut < fill - want) {
+            const rdof_cf_t z = W.buf[(W.head - 1 - cut) % RING];
+            if (z.re != 0 || z.im != 0)
+                break;
+            cut++;
+        }
+        W.head -= cut;
+        if (W.port_at > W.head) /* a port change waiting: from the first sample put in after */
+            W.port_at = W.head;
     }
     pthread_mutex_unlock(&W.mu);
 }
@@ -9806,6 +9821,8 @@ int main(int argc, char **argv)
                         cut = fill - CHUNK;
                     if (cut > 0) {
                         W.head -= cut, fill -= cut, R.ring_min -= cut;
+                        if (W.port_at > W.head)
+                            W.port_at = W.head;
                         say("transmit: %.1f ms of lead taken out (the ring held too much)\n", 1e3 * (double)cut / txrate);
                     }
                 }
@@ -9822,6 +9839,8 @@ int main(int argc, char **argv)
                             cut = R.ring_min - R.ring_floor0;
                         if (cut > 0) {
                             W.head -= cut;
+                            if (W.port_at > W.head)
+                                W.port_at = W.head;
                             drift -= cut;
                             say("transmit: %.1f ms of delay taken out (the writer had fallen behind)\n", 1e3 * (double)cut / txrate);
                         }
