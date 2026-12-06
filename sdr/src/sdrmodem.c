@@ -796,6 +796,13 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
             nak(m, cmd, NAK_INVALID, "duplex asked for, but this front end is half duplex");
             break;
         }
+        if (m->duplex && (p[0] & RDOF_MMDVM_SIMPLEX) && !m->role) {
+            /* duplex to simplex: only the duplex queue ends a key (unkey), so a key left up stayed up for good and
+             * the modem said it was transmitting with nothing on the air (a split repeater job ending keyed) */
+            m->keyed = m->unkey = false;
+            m->slot_k = -1;
+            m->tx_active[0] = m->tx_active[1] = false;
+        }
         m->duplex = !(p[0] & RDOF_MMDVM_SIMPLEX);
         if (m->dcdm != (!m->duplex && (p[0] & RDOF_MMDVM_DCDM) && !m->role))
             m->dc_timed = false;

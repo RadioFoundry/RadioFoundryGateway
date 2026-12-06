@@ -958,6 +958,28 @@ static int utc_keyed(double secs, double settle, double *worst, int64_t *max_ste
     return slots;
 }
 
+/* A duplex key still up when the host sets simplex (a split repeater job's end): the key drops, and the modem stops
+ * saying it transmits once what was queued has played out */
+static void test_duplex_to_simplex_unkeys(void)
+{
+    utc_init(0);
+    for (int i = 0; i < 50; i++)
+        utc_step();
+    const uint8_t on = 1;
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    for (int i = 0; i < 50; i++)
+        utc_step();
+    CHECK(U.m.keyed && rdof_sdrmodem_transmitting(&U.m), "keyed duplex");
+    uint8_t cfg[20] = {0};
+    cfg[0] = RDOF_MMDVM_SIMPLEX, cfg[3] = RDOF_MODE_DMR;
+    utc_cmd(RDOF_MMDVM_SET_CONFIG, cfg, sizeof cfg);
+    for (int i = 0; i < 50; i++)
+        utc_step();
+    CHECK(!U.m.keyed && !rdof_sdrmodem_transmitting(&U.m), "simplex after a duplex key: keyed %d, transmitting %d",
+          U.m.keyed, rdof_sdrmodem_transmitting(&U.m));
+    rdof_sdrmodem_free(&U.m);
+}
+
 static void test_utc_tx(void)
 {
     double worst;
@@ -2550,6 +2572,7 @@ int main(void)
     test_split_tx_solo();
     test_split_tx_utc();
     test_utc_tx();
+    test_duplex_to_simplex_unkeys();
     test_utc_rx();
     test_pair_utc(RADIO);
     test_pair_utc(SDR);
