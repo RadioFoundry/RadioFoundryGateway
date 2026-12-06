@@ -9775,8 +9775,19 @@ int main(int argc, char **argv)
                     W.head += add, fill += add, R.ring_min += add;
                     pthread_cond_broadcast(&W.cv);
                     say("transmit: %.1f ms of lead put back (the ring had run short)\n", 1e3 * (double)add / txrate);
+                } else if (!hot && R.ring_floor0 >= 0 && R.ring_ref < 0 &&
+                           R.ring_min > R.ring_floor0 + (int64_t)txrate / 500) {
+                    /* and too much: a key held through a raw capture took it to 245 ms (its restore filled the ring
+                     * to a timeline the silence had run 210 ms past), and the reference taken again there kept it */
+                    int64_t cut = R.ring_min - R.ring_floor0;
+                    if (cut > fill - CHUNK)
+                        cut = fill - CHUNK;
+                    if (cut > 0) {
+                        W.head -= cut, fill -= cut, R.ring_min -= cut;
+                        say("transmit: %.1f ms of lead taken out (the ring held too much)\n", 1e3 * (double)cut / txrate);
+                    }
                 }
-                if (R.cal == 0 && R.ring_ref < 0) {
+                if (R.cal == 0 && R.ring_ref < 0 && (!hot || R.ring_floor0 < 0)) {
                     R.ring_ref = R.ring_min;
                     R.cal48 = R.m.tx_late48;
                     if (R.ring_floor0 < 0)
