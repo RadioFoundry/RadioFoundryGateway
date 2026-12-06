@@ -6133,6 +6133,9 @@ static int64_t fx_correction(void *ctx, int c, double hz)
 /* The duplex calibration (full duplex: the RX LO on the TX LO, the pulse lo_off below it): channel 0 hears the
  * pulse while on, its own frequency again after */
 static atomic_uint fx_cal_n; /* odd while channel 0 is on the pulse (and the RX LO on the TX LO): a channel step waits */
+/* from a raw capture's start until the stream has settled after it (its silence's frames made up or left out, which
+ * the loop decides up to 1.5 s after): a channel step waits, or its samples hold that filler */
+static atomic_bool fx_raw_settling;
 static void fx_cal(bool on)
 {
     if (!FX.on)
@@ -6406,6 +6409,7 @@ static void raw_take(raw_hold_t *h, bool hold_tx)
 {
     *h = (raw_hold_t){.held = hold_tx, .tl_dry = NAN};
     atomic_store(&RAW.ack, false);
+    atomic_store(&fx_raw_settling, true);
     atomic_store(&RAW.fill, true);
     while (!atomic_load(&RAW.ack))
         nanosleep(&(struct timespec){0, 1000000}, NULL);
@@ -6609,6 +6613,7 @@ static void *dm_thread(void *arg)
     const bool to2 = atomic_load(&DM.busy) > 0;
     char err[160] = "";
     atomic_store(&RAW.ack, false);
+    atomic_store(&fx_raw_settling, true);
     atomic_store(&RAW.fill, true);
     while (!atomic_load(&RAW.ack))
         nanosleep(&(struct timespec){0, 1000000}, NULL);
@@ -6876,6 +6881,12 @@ start:;
     }
     if (cal_n & 1) {
         snprintf(err, cap, "the receiver is calibrating (the duplex pulse)");
+        return -1;
+    }
+    for (int w = 0; atomic_load(&fx_raw_settling) && w < 400 && !atomic_load(&MEAS.stop); w++)
+        nanosleep(&(struct timespec){0, 10000000}, NULL);
+    if (atomic_load(&fx_raw_settling)) {
+        snprintf(err, cap, "the receiver hadn't settled after a raw capture (4 s)");
         return -1;
     }
     *fs = 48000.0, *center = hz;
@@ -9570,6 +9581,9 @@ int main(int argc, char **argv)
             if (R.full)
                 R.recal = true, R.cal_tries = 0;
         }
+        if (atomic_load(&fx_raw_settling) && !raw_quiet && !atomic_load(&RAW.fill) && fx_owe == 0 &&
+            (double)total / rate - raw_end >= 1.5)
+            atomic_store(&fx_raw_settling, false);
         if (FX.lost - fx_lost > raw_k) { /* frames lost: zeros kept the timeline, but the calibration no longer holds */
             say("receive: %lld channel frames lost; zeros in their place%s\n", FX.lost - fx_lost - raw_k,
                 R.full ? "; calibrating again once idle" : "");

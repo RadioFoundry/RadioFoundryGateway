@@ -1729,7 +1729,8 @@ need a raw capture's span). Its levels are dBFS of the ADC's full scale, as a ra
 the channel's own samples: a clipping ADC outside the channel doesn't show. `power`'s threshold sits halfway between the
 floor and the top; a carrier on for the whole capture has neither, so give `threshold_dbfs`. A duplex calibration moves
 the RX LO for about a second: a channel step waits it out, and starts again (a new `capture` line) when one comes
-during it. Refused: `no channel hears` the frequency, a tap moved during the capture, samples lost. The record's
+during it. After a raw step (in the same plan or one just before) it waits until the stream has settled, up to
+1.5 s after the capture, since the frames made up for the capture's silence would land in its samples. Refused: `no channel hears` the frequency, a tap moved during the capture, samples lost. The record's
 `source` says which (`"raw"` or `"channel"`); the host test is `measure_ch_e2e` (`host-tests/test_measure_ch.py`).
 
 A loopback (a TX port cabled through a pad to an RX port: the Pluto's TX2 to RX2) is measured with channel steps:
