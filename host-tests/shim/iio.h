@@ -27,6 +27,8 @@ struct iio_channel *iio_device_get_channel(const struct iio_device *dev, unsigne
 ssize_t iio_device_get_sample_size(const struct iio_device *dev);
 int iio_device_set_kernel_buffers_count(const struct iio_device *dev, unsigned int nb_buffers);
 int iio_device_reg_write(struct iio_device *dev, uint32_t address, uint32_t value);
+ssize_t iio_device_attr_read(const struct iio_device *dev, const char *attr, char *dst, size_t len);
+ssize_t iio_device_attr_write(const struct iio_device *dev, const char *attr, const char *src);
 int iio_device_reg_read(struct iio_device *dev, uint32_t address, uint32_t *value);
 
 bool iio_channel_is_scan_element(const struct iio_channel *chn);

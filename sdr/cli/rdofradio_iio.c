@@ -48,6 +48,7 @@ typedef struct {
     rdofradio_dev_t d;
     struct iio_context *ctx;
     struct iio_device *phy, *rxd, *txd;
+    char ensm[24]; /* the chip's state machine mode at the start ("fdd"), or "" (not known: no check) */
     struct iio_channel *rx_ch, *tx_ch, *rx_lo, *tx_lo, *rx_i, *rx_q, *tx_i, *tx_q;
     struct iio_channel *rx2_ch, *rx2_i, *rx2_q; /* the second receive port (two-receiver mode), or NULL */
     struct iio_channel *tx2_ch, *tx2_i, *tx2_q; /* the second transmit port, or NULL */
@@ -93,13 +94,34 @@ static int put_ll(rdofradio_dev_t *d, struct iio_channel *c, const char *attr, l
     return r < 0 ? -1 : 0;
 }
 
+/* The driver can leave the chip's state machine in alert after an LO or rate change (seen on a Pluto, 2026-12-06:
+   a TX LO jump of 325 MHz during a raw capture). In alert the receiver gives zeros and the transmitter falls behind
+   until the mode is set back; after each change, put it back to the mode it started in. */
+static void ensm_back(iio_t *s)
+{
+    char m[24];
+    if (!s->phy || !s->ensm[0] || iio_device_attr_read(s->phy, "ensm_mode", m, sizeof m) <= 0)
+        return;
+    m[strcspn(m, "\n")] = 0;
+    if (strcmp(m, "alert"))
+        return;
+    if (iio_device_attr_write(s->phy, "ensm_mode", s->ensm) >= 0)
+        fprintf(stderr, "iio: the chip was left in alert (no RX, no TX): back to %s\n", s->ensm);
+    else
+        fprintf(stderr, "iio: the chip was left in alert and can't be set back to %s\n", s->ensm);
+}
+
 static int set_rx_freq(rdofradio_dev_t *d, double hz)
 {
-    return put_ll(d, ((iio_t *)d)->rx_lo, "frequency", llround(hz));
+    const int r = put_ll(d, ((iio_t *)d)->rx_lo, "frequency", llround(hz));
+    ensm_back((iio_t *)d);
+    return r;
 }
 static int set_tx_freq(rdofradio_dev_t *d, double hz)
 {
-    return put_ll(d, ((iio_t *)d)->tx_lo, "frequency", llround(hz));
+    const int r = put_ll(d, ((iio_t *)d)->tx_lo, "frequency", llround(hz));
+    ensm_back((iio_t *)d);
+    return r;
 }
 
 static int set_tx_gain(rdofradio_dev_t *d, double db)
@@ -541,6 +563,7 @@ static int raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got, 
         }
         s->cur_lo = llround(lo_hz);
     }
+    ensm_back(s);
     long long g = 0;
     *got = iio_channel_attr_read_longlong(s->rx_ch, "sampling_frequency", &g) < 0 ? rate : (double)g;
     return 0;
@@ -575,6 +598,7 @@ static int raw_untune(rdofradio_dev_t *d)
         r |= set_rate(d, s->was_rate);
     r |= put_ll(d, s->rx_ch, "rf_bandwidth", s->was_rx_bw) | put_ll(d, s->tx_ch, "rf_bandwidth", s->was_tx_bw) |
          put_ll(d, s->rx_lo, "frequency", s->was_lo);
+    ensm_back(s);
     return r ? -1 : 0;
 }
 
@@ -744,6 +768,11 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         s->tx_ch = iio_device_find_channel(s->phy, "voltage0", true);
         s->rx_lo = iio_device_find_channel(s->phy, "altvoltage0", true);
         s->tx_lo = iio_device_find_channel(s->phy, "altvoltage1", true);
+        if (iio_device_attr_read(s->phy, "ensm_mode", s->ensm, sizeof s->ensm) <= 0)
+            s->ensm[0] = 0;
+        s->ensm[strcspn(s->ensm, "\n")] = 0;
+        if (!strcmp(s->ensm, "alert"))
+            s->ensm[0] = 0;
     }
     if (s->rxd) {
         s->rx_i = iio_device_find_channel(s->rxd, "voltage0", false);

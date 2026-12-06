@@ -57,6 +57,8 @@ static bool two_tx = true;     /* the chip's two-transmitter mode and a transmit
 static char wrote[512];        /* the gain writes, in order */
 static int buffers;            /* receive buffers alive */
 static char *tx_mem;           /* the last transmit buffer's samples */
+static char ensm[24];          /* ad9361-phy's ensm_mode */
+static bool lo_alerts;         /* an LO write leaves the chip in alert, as the driver did on a Pluto */
 
 static void add(struct iio_device *d, const char *id, bool output, bool scan, bool gained)
 {
@@ -88,6 +90,7 @@ static void fake_reset(void)
         add(&F.txd, "voltage3", true, true, false);
     }
     wrote[0] = 0;
+    strcpy(ensm, "fdd");
 }
 
 /* channel k's sample i: I and Q of port 1 count up from 0 and down from 0, port 2's from 1000 and -1000 */
@@ -131,6 +134,19 @@ ssize_t iio_device_get_sample_size(const struct iio_device *dev)
 }
 int iio_device_set_kernel_buffers_count(const struct iio_device *dev, unsigned int nb_buffers) { return 0; }
 int iio_device_reg_write(struct iio_device *dev, uint32_t address, uint32_t value) { return 0; }
+ssize_t iio_device_attr_read(const struct iio_device *dev, const char *attr, char *dst, size_t len)
+{
+    if (dev != &F.phy || strcmp(attr, "ensm_mode"))
+        return -2;
+    return snprintf(dst, len, "%s\n", ensm) + 1;
+}
+ssize_t iio_device_attr_write(const struct iio_device *dev, const char *attr, const char *src)
+{
+    if (dev != &F.phy || strcmp(attr, "ensm_mode"))
+        return -2;
+    snprintf(ensm, sizeof ensm, "%s", src);
+    return (ssize_t)strlen(src) + 1;
+}
 int iio_device_reg_read(struct iio_device *dev, uint32_t address, uint32_t *value)
 {
     *value = 0;
@@ -179,8 +195,11 @@ int iio_channel_attr_write_longlong(const struct iio_channel *chn, const char *a
         c->rate = val;
     else if (!strcmp(attr, "rf_bandwidth"))
         c->bw = val;
-    else
+    else {
         c->freq = val;
+        if (lo_alerts)
+            strcpy(ensm, "alert");
+    }
     return 0;
 }
 int iio_channel_attr_write_double(const struct iio_channel *chn, const char *attr, double val)
@@ -250,11 +269,15 @@ static long wrong(const int16_t *x, long n, int port)
     return bad;
 }
 
+static const char *ensm_at_open; /* the mode a fresh fake starts in, when not "fdd" */
+
 static rdofradio_dev_t *open_fake(double words_rate, char *err, size_t cap)
 {
     const rdofradio_dev_setup_t su = {.rate = 19872000, .rx_hz = 438e6, .tx_hz = 438e6, .gain = NAN, .stream = "",
                                       .rx_only = true, .words_rate = words_rate};
     fake_reset();
+    if (ensm_at_open)
+        strcpy(ensm, ensm_at_open);
     return rdofradio_iio_open("local:", &su, err, cap);
 }
 
@@ -415,6 +438,30 @@ int main(void)
     CHECK(d && d->rx_ports == 1 && !d->raw_port && !d->raw_fill, "a two-channel DMA: one port");
     if (d)
         d->close(d);
+
+    /* an LO change the driver leaves in alert (no RX, no TX): put back to the mode the chip started in */
+    four_ch = true;
+    d = open_fake(96000 * 16, err, sizeof err);
+    CHECK(d != NULL, "open: %s", err);
+    if (d) {
+        lo_alerts = true;
+        CHECK(!d->set_tx_freq(d, 136.6e6) && !strcmp(ensm, "fdd"), "TX LO: alert set back to fdd: %s", ensm);
+        CHECK(!d->set_rx_freq(d, 461.3825e6) && !strcmp(ensm, "fdd"), "RX LO: alert set back to fdd: %s", ensm);
+        lo_alerts = false;
+        strcpy(ensm, "pinctrl_fdd_indep");
+        CHECK(!d->set_tx_freq(d, 461.1875e6) && !strcmp(ensm, "pinctrl_fdd_indep"), "another mode stays: %s", ensm);
+        d->close(d);
+    }
+    /* a chip that started in alert: left to whoever set it */
+    ensm_at_open = "alert";
+    d = open_fake(96000 * 16, err, sizeof err);
+    ensm_at_open = NULL;
+    if (d) {
+        lo_alerts = true;
+        CHECK(!d->set_tx_freq(d, 136.6e6) && !strcmp(ensm, "alert"), "started in alert: not touched: %s", ensm);
+        lo_alerts = false;
+        d->close(d);
+    }
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
