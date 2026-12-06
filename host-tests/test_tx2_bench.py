@@ -130,16 +130,22 @@ try:
         time.sleep(0.3)
         out = b.tone(0)
         check("done" in out[-1], "no tx_port: port 1: %s" % json.dumps(out[-1])[:200])
+        time.sleep(0.3)
+        # a run's bench_tx job takes tx_port too (rfgbench.py run --tx-port)
+        out = b.ask({"op": "run", "job": {"tool": "bench_tx", "cmd": "csbk", "freq": F, "cc": 1, "src": 1, "dst": 2,
+                                          "listen_after": 0}, "tx_port": 2, "wait_max": 10}, 20)
+        check(any(x.get("exit") == 0 for x in out), "a csbk job on port 2: %s" % json.dumps(out[-3:])[:300])
     finally:
         b.stop()
         log = b.log()
     sa, na = keyed(os.path.join(d, "a.cf32"))
     sb, nb = keyed(os.path.join(d, "b.cf32"))
     check(na == nb and na > RATE, "both files the same length: %d %d" % (na, nb))
-    check(len(sa) == 2 and len(sb) == 1, "port 1 keyed twice, port 2 once: %s %s" % (sa, sb))
-    if len(sa) == 2 and len(sb) == 1:
-        check(sa[0][1] <= sb[0][0] and sb[0][1] <= sa[1][0], "the keys in order, apart: %s %s" % (sa, sb))
-        check(all(0.8 <= e - s <= 1.3 for s, e in sa + sb), "each key about a second: %s %s" % (sa, sb))
+    check(len(sa) == 2 and len(sb) == 2, "port 1 keyed twice, port 2 twice (a tone, a csbk job): %s %s" % (sa, sb))
+    if len(sa) == 2 and len(sb) == 2:
+        check(sa[0][1] <= sb[0][0] and sb[0][1] <= sa[1][0] and sa[1][1] <= sb[1][0],
+              "the keys in order, apart: %s %s" % (sa, sb))
+        check(all(0.8 <= e - s <= 1.3 for s, e in sa + sb[:1]), "each tone about a second: %s %s" % (sa, sb))
     if failures:
         print(log)
 

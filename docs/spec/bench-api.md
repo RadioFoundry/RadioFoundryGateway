@@ -1675,7 +1675,7 @@ is.
 
 rdofradio streams both TX ports when the device has them and, with `--fpga-duc`, when the DUC has its TX2 lane (its
 CAPS2); the sim does it with `--sim-tx2 FILE` beside `--sim-tx` (`tx2_bench_e2e`). `rfgbench.py` takes `--tx-port N`
-on each `tx` command.
+on each `tx` command and on `run` (before its `--`).
 
 ### 14.12 Measure: a plan measured on the board
 

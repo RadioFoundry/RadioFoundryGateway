@@ -60,8 +60,8 @@ A frequency past where the gateway can receive now (its window) or transmit (a W
 receiver's center; a Pluto's isn't) gets a warning on stderr first, with the session and tune commands that move the
 receiver there. So does a transmit frequency the gateway's settings don't allow (bench.tx's freqs_hz or bands_hz).
 
---tx-port N on any tx command: the transmit port it keys on, where the gateway has two (info's tx_ports, a
-two-transmitter SDR); the other port sends nothing meanwhile.
+--tx-port N on any tx command and on run (a bench_tx job): the transmit port it keys on, where the gateway has two
+(info's tx_ports, a two-transmitter SDR); the other port sends nothing meanwhile.
 
 --rx-port N on any receive command (claim, release, tune, capture, capture-trigger, dmr-bursts, listen, track, rx,
 run): the receive port it hears on (info's ports; 1, the receiver's own, by default). Port 2 shares port 1's center
@@ -1764,9 +1764,11 @@ def cmd_run(a) -> int:
             rc = d["exit"]
             return tx_fault_rc(a, fault.get("why"), rc if rc >= 0 else 128 - rc)
         return None
-    return stream(a.where, on_port(a, {"op": "run", "session": a.session, "job": job, "argv": argv, "modem": a.modem,
-                                       "kind": a.kind, "label": a.label, "expect_s": a.expect, "max_s": a.max,
-                                       "wait_max": a.wait_max}), on, soft_end=True)
+    req = {"op": "run", "session": a.session, "job": job, "argv": argv, "modem": a.modem, "kind": a.kind,
+           "label": a.label, "expect_s": a.expect, "max_s": a.max, "wait_max": a.wait_max}
+    if a.tx_port is not None:                             # sent only when given: a null tx_port is a bad request
+        req["tx_port"] = a.tx_port
+    return stream(a.where, on_port(a, req), on, soft_end=True)
 
 
 def main(argv=None) -> int:
@@ -1838,6 +1840,8 @@ def main(argv=None) -> int:
     s.add_argument("--station", action="append")
     s.add_argument("--tx", type=float, action="append")
     s.add_argument("--mode", default=None)
+    s.add_argument("--tx-port", type=int, default=None, choices=(1, 2),
+                   help="a bench_tx job's transmit port (info's tx_ports; 1 by default); a repeater keys on port 1")
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s = p("capture", cmd_capture)
     s.add_argument("--raw", action="store_true",
