@@ -922,12 +922,31 @@ static void io_tx_level(void *ctx, int level)
                 gain_dbm(txg_full) - (255 - level) * RDOF_TXPOWER_SDR_SPAN_DB / 255.0);
     tx_rf_level = level;
 }
+/* A move of the TX LO stops the loop while the chip settles: 75 ms from 461 to 136.6 MHz on the Pluto (2026-12-06),
+ * past the ring's 30-40 ms of lead, so the writer ran dry and a bench job's key began with a gap. Unkeyed (a job tunes
+ * before it keys), 100 ms more zeros in the ring cover it; the excess comes out once the job is done. */
+static bool raw_holding(void);
+static void tx_lead_for_move(void)
+{
+    if (raw_holding() || !R.tx_rate)
+        return;
+    const int64_t add = (int64_t)(R.tx_rate / 10);
+    pthread_mutex_lock(&W.mu);
+    if (RING - (W.head - W.tail) > add + CHUNK) {
+        for (int64_t i = 0; i < add; i++)
+            W.buf[(W.head + i) % RING] = (rdof_cf_t){0, 0};
+        W.head += add;
+        pthread_cond_broadcast(&W.cv);
+    }
+    pthread_mutex_unlock(&W.mu);
+}
 static bool io_tune(void *ctx, uint32_t hz, double *off)
 {
     /* a repeater's TX LO stays, but moves for a bench job (and back after it) */
     if ((!R.full || RP.on) && fabs((double)hz - R.tx_lo) > R.tx_rate * 0.4 - 12.5e3) {
         /* past the modulator's reach: the TX LO moves, lo_off above (unkeyed: the gain is at its least) */
         const double lo = (double)hz + R.lo_off;
+        tx_lead_for_move();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, lo)) {
             fprintf(stderr, "transmit: can't move the TX LO to %.4f MHz: %s\n", lo / 1e6, dev->error);
             return false;
@@ -968,6 +987,7 @@ static bool io_place(void *ctx, uint32_t hz, double lo, double hi, double *off)
         if (R.full && !RP.on)
             return false; /* the TX LO is the duplex modem's, fixed */
         const double to = (double)hz + (lo + hi) / 2;
+        tx_lead_for_move();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, to)) {
             fprintf(stderr, "transmit: can't move the TX LO to %.4f MHz: %s\n", to / 1e6, dev->error);
             return false;
@@ -6028,6 +6048,7 @@ static struct {
     long long made;
     char err[160];
 } RAW;
+static bool raw_holding(void) { return atomic_load(&RAW.fill); }
 static bool fx_resync; /* the block started again: its next frame carries on from the count so far */
 static long long fx_raw_made; /* channel frames of silence made while a raw capture had the receiver */
 static long long fx_owe;      /* and the frames its silence came short of (the loop's lag said so after): made up */
@@ -9766,8 +9787,9 @@ int main(int argc, char **argv)
                  * left out or made up) are each a few ms off, and they took the ring from 34 ms to 0-10 (Pluto,
                  * 2026-12-06), so the writer ran dry twice a second and padded zeros, keyed or not. Unkeyed, the ring
                  * holds zeros: as many more at its newest end put the floor back where it was after the start, and
-                 * what's sent goes out that much later, back at its place. */
-                if (!hot && R.ring_floor0 >= 0 && R.ring_min < R.ring_floor0 - (int64_t)txrate / 500 &&
+                 * what's sent goes out that much later, back at its place. 10 ms off at least: the floor moves 5-8 ms
+                 * from window to window, and a 2 ms bound put zeros in and took them out again every few seconds. */
+                if (!hot && R.ring_floor0 >= 0 && R.ring_min < R.ring_floor0 - (int64_t)txrate / 100 &&
                     RING - fill > R.ring_floor0 - R.ring_min) {
                     const int64_t add = R.ring_floor0 - R.ring_min;
                     for (int64_t i = 0; i < add; i++)
@@ -9776,7 +9798,7 @@ int main(int argc, char **argv)
                     pthread_cond_broadcast(&W.cv);
                     say("transmit: %.1f ms of lead put back (the ring had run short)\n", 1e3 * (double)add / txrate);
                 } else if (!hot && R.ring_floor0 >= 0 && R.ring_ref < 0 &&
-                           R.ring_min > R.ring_floor0 + (int64_t)txrate / 500) {
+                           R.ring_min > R.ring_floor0 + (int64_t)txrate / 100) {
                     /* and too much: a key held through a raw capture took it to 245 ms (its restore filled the ring
                      * to a timeline the silence had run 210 ms past), and the reference taken again there kept it */
                     int64_t cut = R.ring_min - R.ring_floor0;
