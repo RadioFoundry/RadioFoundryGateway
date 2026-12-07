@@ -101,6 +101,8 @@ typedef struct {
     uint8_t *ob_late;
     long ob_voice[3], ob_vskips; /* voice bursts reported a slot; skips told about */
     long id;
+    bool txh_on;              /* the transmitter's health when it was first taken (txh0): the exit reports the change */
+    rdof_bl_txhealth_t txh0;
     char note[200], done[200];
     char esc[7000];           /* an out line, as a JSON string */
 } job_t;
@@ -213,6 +215,7 @@ typedef struct {
     double opened;
     int sess;                 /* the session this request is for, -1 none; for OP_SESSION the one it holds */
     int port;                 /* the receive port it hears on: 1 the receiver's own (0 until it's asked: 1) */
+    int txport;               /* a transmit job's port: 1 the transmitter's own (0 until it's asked: 1) */
     /* a wait (claim, hold, run) */
     int wait;
     long seq;
@@ -262,6 +265,9 @@ typedef struct {
     struct envx *ex;          /* bursts with "envelope": its segments waiting for their bursts, the figures */
     struct sigtx *stx;        /* tx */
     bool in_eof;              /* the client shut its sending side (a tx stream's end): nothing more is read */
+    bool tx_wait;             /* a tx request held back (a retune first): its stream waits unread, not dropped */
+    uint8_t *held;            /* tx_wait: the stream's bytes that came in the request line's read, for the job */
+    size_t nheld;
     char tail[64];            /* a line after a run's, listen's or bursts' request ({"op":"end"}) */
     int tn;
     bool stop_early;          /* {"op":"end"} came while a retune held the request back: it ends as it starts */
@@ -805,8 +811,15 @@ void rdof_bl_input(rdof_bl_t *bl, int ci, const char *data, size_t n, double now
         }
     }
     /* After the request only a tx op's stream counts (the rest is dropped); closing is what counts. */
-    if (i < n && c->stx)
+    if (i < n && c->stx) {
         stx_input(bl, c, (const uint8_t *)data + i, n - i);
+    } else if (i < n && c->tx_wait && (c->rerun || c->autotune)) { /* the stream's first bytes, kept for the job */
+        uint8_t *h = RDOF_BL_REALLOC(c->held, c->nheld + (n - i));
+        if (h) {
+            memcpy(h + c->nheld, data + i, n - i);
+            c->held = h, c->nheld += n - i;
+        }
+    }
     else if (i < n && c->state == C_ACTIVE && (c->op == OP_RUN || c->op == OP_BURSTS || c->op == OP_LISTEN || c->rerun || c->autotune))
         tail_input(bl, c, data + i, n - i, now);
     unlock(bl);
@@ -858,6 +871,8 @@ void rdof_bl_closed(rdof_bl_t *bl, int ci, double now)
             T->wait = -1;
     }
     c->autotune = c->rerun = false;
+    free(c->held);
+    c->held = NULL, c->nheld = 0;
     c->raw_b = false;
     if (c->op == OP_RX)
         bl->n_iq--;
@@ -1004,6 +1019,37 @@ static int req_rx_port(rdof_bl_t *bl, conn_t *c, int root, bool raw)
     }
     c->port = 2;
     return 2;
+}
+
+/* A transmit request's "tx_port" (bench-api.md 14.2), into c->txport: 1 when it isn't given, 2 on a front end with a
+ * second transmit port. Returns it, or 0 with the request failed. */
+static int req_tx_port(rdof_bl_t *bl, conn_t *c, int root)
+{
+    c->txport = 1;
+    if (!jhas(bl, root, "tx_port"))
+        return 1;
+    const double v = jnum(bl, root, "tx_port", NAN);
+    if (v != 1 && v != 2) {
+        fail(bl, c, "bad_request", "tx_port is 1 or 2");
+        return 0;
+    }
+    if (v == 2) {
+        rdof_bl_window_t w;
+        get_window(bl, &w);
+        if (w.tx_ports < 2 || !bl->p.tx_port) {
+            fail(bl, c, "unsupported", "tx_port 2: this bench's transmitter has one port");
+            return 0;
+        }
+    }
+    c->txport = (int)v;
+    return c->txport;
+}
+
+/* the port the next open keys on: the request's */
+static void set_tx_port(rdof_bl_t *bl, const conn_t *c)
+{
+    if (bl->p.tx_port)
+        bl->p.tx_port(bl->p.ctx, c && c->txport == 2 ? 2 : 1);
 }
 
 /* A gain for a record: dB, or null when it isn't known */
@@ -1162,6 +1208,35 @@ static bool noise_of(rdof_bl_t *bl, conn_t *c, int obj, double power_dbm, bool a
 
 /* A job's noise as JSON members (",\"noise_bw\":..."), "" with none. level: the carrier's dBm (alone: the noise's),
  * under the bench's max_dbm. */
+/* The transmitter's health now (false: the platform doesn't say). */
+static bool txh_get(rdof_bl_t *bl, rdof_bl_txhealth_t *h)
+{
+    memset(h, 0, sizeof *h);
+    h->last_zeros_ago_s = NAN;
+    return bl->p.tx_health && bl->p.tx_health(bl->p.ctx, h);
+}
+
+/* "tx_fault":{...}: what went wrong with the transmit stream since h0 (ok: nothing). */
+static void txh_fault(rdof_bl_t *bl, const rdof_bl_txhealth_t *h0, char *out, size_t cap)
+{
+    rdof_bl_txhealth_t h;
+    if (!txh_get(bl, &h)) {
+        out[0] = 0;
+        return;
+    }
+    const double z = h.zeros_s - h0->zeros_s;
+    const long g = h.gaps - h0->gaps, d = h.dry - h0->dry, sl = h.slips - h0->slips;
+    snprintf(out, cap, "\"tx_fault\":{\"ok\":%s,\"zeros_ms\":%.1f,\"gaps\":%ld,\"dry\":%ld,\"slips\":%ld}",
+             g || d || sl || z > 0 ? "false" : "true", z > 0 ? 1e3 * z : 0.0, g, d, sl);
+}
+
+/* A run job took the transmitter (or a repeater's, an outbound's): its health from here on goes in the exit. */
+static void txh_mark(rdof_bl_t *bl, job_t *J)
+{
+    if (!J->txh_on)
+        J->txh_on = txh_get(bl, &J->txh0);
+}
+
 static void noise_json(rdof_bl_t *bl, const rdof_bench_power_t *p, char *out, size_t cap)
 {
     out[0] = 0;
@@ -1348,7 +1423,7 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               "\"bands\":[],\"held_by\":%s,\"waiting\":%s}],"
                               "\"modem\":{\"held_by\":%s,\"waiting\":%s,\"next_job_eta\":{\"eta_s\":%.1f,"
                               "\"worst_s\":%.1f}},\"signal_modes\":{\"tx\":%s,\"rx\":%s},\"jobs\":%s,"
-                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s,\"rx_port_stream\":%s,\"measure\":%s},\"rx_ports\":%d,\"default_caps\":[]}",
+                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s,\"rx_port_stream\":%s,\"measure\":%s,\"tx_port\":%s},\"rx_ports\":%d,\"tx_ports\":%d,\"default_caps\":[]}",
                               txl, bands, st_kind ? st_kind : "sdrmodem", qmodel, notx ? "false" : "true",
                               notx ? "false" : "true", why, modes, held, wq, held, wq, eta, eta, stx, srx, jobs,
                               bl->p.rpt_open ? modes : "[]", bl->p.raw_start ? "true" : "false",
@@ -1357,7 +1432,9 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               bl->p.tx_noise && BL_NOISE ? "true" : "false",
                               bl->p.tx_lead && BL_LEAD && !cannot(bl, "lead") ? "true" : "false",
                               raw_ports(bl) > 1 || live_ports(&w) > 1 ? "true" : "false",
-                              live_ports(&w) > 1 ? "true" : "false", meas, raw_ports(bl));
+                              live_ports(&w) > 1 ? "true" : "false", meas,
+                              w.tx_ports > 1 && bl->p.tx_port ? "true" : "false", raw_ports(bl),
+                              w.tx_ports > 1 && bl->p.tx_port ? 2 : 1);
     if (k >= line_cap) {
         fail(bl, c, "internal", "info doesn't fit");
         return;
@@ -1386,10 +1463,23 @@ static void op_status(rdof_bl_t *bl, conn_t *c, double now)
     const size_t line_cap = sizeof bl->info_line;
     size_t k = (size_t)snprintf(line, line_cap,
                                 "{\"sdr\":\"%s\",\"receiver\":{\"seconds\":%.1f,\"overflows\":%ld,\"clip_pct\":%.2f,"
-                                "\"dsp_skipped\":%ld,\"decode_dropped\":%ld,\"captures\":%d,\"queue_drops\":%ld},"
-                                "\"held\":[",
+                                "\"dsp_skipped\":%ld,\"decode_dropped\":%ld,\"captures\":%d,\"queue_drops\":%ld},",
                                 w.running ? "shared" : "stopped", secs, ovf, clip, skip, drop + bl->qdrops, captures,
                                 bl->qdrops);
+    rdof_bl_txhealth_t th;
+    if (txh_get(bl, &th)) { /* since start: a client checks it before a run (a stream stuck on zeros, idle too) */
+        char ago[32] = "null";
+        if (isfinite(th.last_zeros_ago_s))
+            snprintf(ago, sizeof ago, "%.1f", th.last_zeros_ago_s);
+        k += (size_t)snprintf(line + k, line_cap - k,
+                              "\"transmitter\":{\"zeros_ms\":%.1f,\"gaps\":%ld,\"dry\":%ld,\"slips\":%ld,"
+                              "\"last_zeros_ago_s\":%s},",
+                              1e3 * th.zeros_s, th.gaps, th.dry, th.slips, ago);
+    } else {
+        k += (size_t)snprintf(line + k, line_cap - k, "\"transmitter\":null,");
+    }
+    if (k < line_cap)
+        k += (size_t)snprintf(line + k, line_cap - k, "\"held\":[");
     bool first = true;
     if (bl->holder >= 0) {
         const session_t *s = &bl->s[bl->holder];
@@ -2560,6 +2650,13 @@ static void dev_note(rdof_bl_t *bl, conn_t *c, double now, const rdof_bj_job_t *
 
 static void run_exit(rdof_bl_t *bl, conn_t *c, int code, const char *killed)
 {
+    if (c->job && c->job->txh_on) { /* how the transmit stream did, a record of its own before the exit */
+        char f[200];
+        txh_fault(bl, &c->job->txh0, f, sizeof f);
+        if (f[0])
+            emit(bl, c, "{%s}", f);
+        c->job->txh_on = false;
+    }
     if (killed) {
         char q[200];
         jstr(killed, q, sizeof q);
@@ -2896,6 +2993,15 @@ static void op_run(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
         fail(bl, c, "unsupported", "rx_port 2: a repeater or outbound job hears on the receiver's own port");
         return;
     }
+    if (!req_tx_port(bl, c, root)) {
+        free(J);
+        return;
+    }
+    if (c->txport == 2 && j->cmd == RDOF_BJ_REPEATER) {
+        free(J);
+        fail(bl, c, "unsupported", "tx_port 2: a repeater job sends on the transmitter's own port");
+        return;
+    }
     if (j->cmd == RDOF_BJ_REPEATER) {
         rpt_run(bl, c, J, root, now);
         return;
@@ -3112,12 +3218,14 @@ static void tick_rpt(rdof_bl_t *bl, conn_t *c, double now)
                                        {.dbm = j->power_dbm, .level = j->power, .dev_scale = j->dev_scale},
                                        j->hang, j->call_hang, j->slots, j->rpt_mode};
         J->rpt.mode = j->rpt_mode;
+        set_tx_port(bl, NULL);
         if (!bl->p.rpt_open(bl->p.ctx, &cfg, why, sizeof why)) {
             run_log(bl, c, now, "can't run the repeater: %s", why[0] ? why : "the transmitter is busy");
             run_exit(bl, c, 1, NULL);
             return;
         }
         J->rpt_open = true;
+        txh_mark(bl, J);
         if (why[0])
             run_log(bl, c, now, "%s", why);
         dev_note(bl, c, now, j);
@@ -3371,12 +3479,14 @@ static void tick_ob(rdof_bl_t *bl, conn_t *c, double now)
     if (J->state == J_OPEN) {
         const rdof_bl_ob_cfg_t cfg = {(uint32_t)lround(j->freq_mhz * 1e6), j->cc,
                                       {j->power_dbm, j->power, j->dev_scale, j->noise}, j->seconds};
+        set_tx_port(bl, c);
         if (!bl->p.ob_open(bl->p.ctx, &cfg, why, sizeof why)) {
             run_log(bl, c, now, "can't transmit: %s", why[0] ? why : "the transmitter is busy");
             run_exit(bl, c, 1, NULL);
             return;
         }
         J->ob_open = true;
+        txh_mark(bl, J);
         if (why[0])
             run_log(bl, c, now, "%s", why);
         dev_note(bl, c, now, j);
@@ -3493,12 +3603,14 @@ static void tick_run(rdof_bl_t *bl, conn_t *c, int ci, double now)
             return;
         }
         const rdof_bench_power_t pw = {j->power_dbm, j->power, j->dev_scale, j->noise};
+        set_tx_port(bl, c);
         if (!bl->p.tx_open(bl->p.ctx, (uint32_t)lround(j->freq_mhz * 1e6), j->cc, pw, as_built(j), why, sizeof why)) {
             run_log(bl, c, now, "can't transmit: %s", why[0] ? why : "the transmitter is busy");
             run_exit(bl, c, 1, NULL);
             return;
         }
         J->tx_open = true;
+        txh_mark(bl, J);
         if (why[0])
             run_log(bl, c, now, "%s", why);
         dev_note(bl, c, now, j);
@@ -3602,6 +3714,8 @@ typedef struct sigtx {
     uint64_t taken;           /* stream bytes the mode took */
     bool in_eof, in_ended;    /* the client shut its sending side; the mode was told, after the bytes held */
     char why[200];
+    bool txh_on;              /* the transmitter's health as it opened: the done record has the change */
+    rdof_bl_txhealth_t txh0;
 } sigtx_t;
 
 /* A channel cut from the wideband history: mixed down, a Hamming-windowed sinc low-pass, decimated to about
@@ -3801,6 +3915,8 @@ static size_t stx_room(const conn_t *c)
     const sigtx_t *t = c->stx;
     if (c->in_eof)
         return 0;
+    if (!t && c->tx_wait && (c->rerun || c->autotune))
+        return 0; /* the stream stays in the socket until the job can take it (a client may send it all at once) */
     if (c->state == C_LINE || !t || !t->m->tx_in_want || !t->m->tx_in_want(t->tx))
         return 1024; /* the request line, or bytes dropped (a close still counts) */
     /* no more than the mode has room for: its own buffer (a stream's ahead_s) paces the client */
@@ -3857,6 +3973,7 @@ static void stx_input(rdof_bl_t *bl, conn_t *c, const uint8_t *b, size_t n)
 /* {"op":"tx","mode":M,"freq":MHz,"power":0-255, the mode's parameters}: the stream follows the line. */
 static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
 {
+    c->tx_wait = true; /* read nothing of the stream while a retune holds the request (stx_room) */
     if (!req_session(bl, c, root, false))
         return;
     if (!bl->p.sig_open) {
@@ -3876,6 +3993,8 @@ static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
         fail(bl, c, "refused", "%.4f MHz isn't a transmit frequency of this bench", mhz);
         return;
     }
+    if (!req_tx_port(bl, c, root))
+        return;
     if (reach_tune(bl, c, root, mhz, false, true, now))
         return;
     /* carriers: the frequencies the source puts power on, each one the bench may send on and claimed with freq; the
@@ -4008,6 +4127,11 @@ static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
     t->id = ++bl->next_seq;
     c->stx = t;
     c->op = OP_TX;
+    if (c->nheld) { /* what came with the request line while a retune held it */
+        stx_input(bl, c, c->held, c->nheld);
+        free(c->held);
+        c->held = NULL, c->nheld = 0;
+    }
     c->nfreqs = 1;
     c->freqs[0] = mhz;
     char cl[16 * RDOF_BL_CLAIMS] = "";
@@ -4044,6 +4168,7 @@ static void stx_open(rdof_bl_t *bl, conn_t *c, double now)
 {
     sigtx_t *t = c->stx;
     t->why[0] = 0;
+    set_tx_port(bl, c);
     const int r = bl->p.sig_open(bl->p.ctx, t->freq_hz, t->power, t->seconds, &t->src, t->why, sizeof t->why);
     if (r == 0 && (!t->retry_until || now < t->retry_until)) {
         if (!t->retry_until) {
@@ -4059,6 +4184,7 @@ static void stx_open(rdof_bl_t *bl, conn_t *c, double now)
     t->retry_until = 0;
     t->started = now;
     t->open = true;
+    t->txh_on = txh_get(bl, &t->txh0);
     char q[220] = "null";
     if (t->why[0])
         jstr(t->why, q, sizeof q);
@@ -4100,9 +4226,16 @@ static void tick_tx(rdof_bl_t *bl, conn_t *c, double now)
     put_ppm_at(pp, sizeof pp, &w, t->freq_hz);
     char nj[160];
     noise_json(bl, &t->power, nj, sizeof nj);
-    emit(bl, c, "{\"done\":{\"mode\":\"%s\",\"freq\":%.6f,\"on_air_s\":%.3f,\"input_bytes\":%llu,\"cut\":%s,%s%s%s}}",
+    char fj[200] = "";
+    if (t->txh_on) {
+        fj[0] = ',';
+        txh_fault(bl, &t->txh0, fj + 1, sizeof fj - 1);
+        if (!fj[1])
+            fj[0] = 0;
+    }
+    emit(bl, c, "{\"done\":{\"mode\":\"%s\",\"freq\":%.6f,\"on_air_s\":%.3f,\"input_bytes\":%llu,\"cut\":%s,%s%s%s%s}}",
          t->name, t->freq_hz / 1e6, now - t->started, (unsigned long long)t->taken, late ? "true" : "false", pp, rep,
-         nj);
+         nj, fj);
     c->state = C_DONE;
 }
 
@@ -4844,9 +4977,12 @@ static void ig_arm(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
     const int cc = (int)jnum(bl, root, "cc", 1);
     const double id = jnum(bl, root, "id", 0);
     const double listen = jnum(bl, root, "listen", 0);
+    const double pre = jnum(bl, root, "preambles", 0);
     if (!(seconds > 0 && seconds <= IG_MAX_S) || cc < 0 || cc > 15 || id < 0 || id > 16776415 ||
-        listen != (int)listen || listen < 0 || listen > 65535) {
-        fail(bl, c, "bad_request", "seconds 1 to %.0f, cc 0 to 15, id a DMR id, listen a port (0: any)", IG_MAX_S);
+        listen != (int)listen || listen < 0 || listen > 65535 || pre != (int)pre || pre < 0 ||
+        pre > RDOF_IPGW_MAX_PREAMBLES) {
+        fail(bl, c, "bad_request", "seconds 1 to %.0f, cc 0 to 15, id a DMR id, listen a port (0: any), preambles 0 to %d",
+             IG_MAX_S, RDOF_IPGW_MAX_PREAMBLES);
         return;
     }
     rdof_ipgw_config_t cfg;
@@ -4919,6 +5055,7 @@ static void ig_arm(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
     }
     cfg.on = true;
     cfg.id = (uint32_t)id;
+    cfg.preambles = (int)pre;
     cfg.routed = routed;
     cfg.nroutes = !routed;
     rdof_ipgw_route_t *r = &cfg.routes[0];
@@ -5047,6 +5184,7 @@ static void tick_ipgw(rdof_bl_t *bl, double now)
         }
         if (!I->qn || bl->tx_conn >= 0 || (bl->holder >= 0 && bl->holder != I->sess) || modem_next(bl) >= 0)
             return; /* another job has the modem: the packet waits, IG_WAIT_S at most */
+        set_tx_port(bl, NULL);
         if (!bl->p.tx_open(bl->p.ctx, I->freq_hz, I->cc, I->power, true, why, sizeof why)) {
             ig_why(I, why);
             ig_drop_head(I);

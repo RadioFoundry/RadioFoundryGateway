@@ -723,7 +723,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
+    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false,\"tx_port\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.6}", now);
     drain(bl, c, out, sizeof out);
@@ -1845,7 +1845,7 @@ static void test_raw_rx_port(void)
     rdof_bl_t *bl = rdof_bl_new(&p);
     int c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, info, sizeof info);
-    CHECK(strstr(info, "\"capture_raw\":true,\"bursts_raw\":true,") && strstr(info, "\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false},\"rx_ports\":1,"),
+    CHECK(strstr(info, "\"capture_raw\":true,\"bursts_raw\":true,") && strstr(info, "\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false,\"tx_port\":false},\"rx_ports\":1,"),
           "one port: %.300s",
           strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
     rdof_bl_closed(bl, c, now);
@@ -1865,7 +1865,7 @@ static void test_raw_rx_port(void)
     bl = rdof_bl_new(&p);
     c = ask(bl, "{\"op\":\"info\"}", now);
     drain(bl, c, info, sizeof info);
-    CHECK(strstr(info, "\"bursts_raw\":true,") && strstr(info, "\"rx_port\":true,\"rx_port_stream\":false,\"measure\":false},\"rx_ports\":2,"), "two ports: %.300s",
+    CHECK(strstr(info, "\"bursts_raw\":true,") && strstr(info, "\"rx_port\":true,\"rx_port_stream\":false,\"measure\":false,\"tx_port\":false},\"rx_ports\":2,"), "two ports: %.300s",
           strstr(info, "\"features\"") ? strstr(info, "\"features\"") : info);
     rdof_bl_closed(bl, c, now);
     raw_f.starts = 0;
@@ -3500,7 +3500,7 @@ static void test_repeater(void)
                 "\"mode\":\"dstar\",\"seconds\":1,\"json\":true}}", now);
     rdof_bl_rpt_ev_t hd = {.kind = RDOF_BL_RPT_FRAME, .duid = -1, .nac = -1, .rssi = 77,
                            .cmd = RDOF_MMDVM_DSTAR_HEADER, .frame_len = 41};
-    memcpy(hd.frame, "\0\0\0DIRECT  DIRECT  CQCQCQ  N4NQV   DM32", 39);
+    memcpy(hd.frame, "\0\0\0DIRECT  DIRECT  CQCQCQ  N0CALL  DM32", 39);
     const uint16_t crc = dstar_crc(hd.frame, 39);
     hd.frame[39] = (uint8_t)crc, hd.frame[40] = (uint8_t)(crc >> 8);
     n = 0;
@@ -3531,7 +3531,7 @@ static void test_repeater(void)
               strstr(out, "\"exit\":0"), "the D-STAR job: mode %d %.300s", rp.cfg.mode, out);
     CHECK(strstr(out, "rfg D-STAR parrot 438.1125 MHz"), "its log: %.600s", out);
 #if defined(RDOF_RUST) && RDOF_RUST
-    CHECK(strstr(out, "\\\"my\\\": \\\"N4NQV   \\\", \\\"sfx\\\": \\\"DM32\\\", \\\"ur\\\": \\\"CQCQCQ  \\\"") &&
+    CHECK(strstr(out, "\\\"my\\\": \\\"N0CALL  \\\", \\\"sfx\\\": \\\"DM32\\\", \\\"ur\\\": \\\"CQCQCQ  \\\"") &&
               strstr(out, "\\\"crc_ok\\\": true") && strstr(out, "\\\"crc_ok\\\": false"),
           "the headers: %.2000s", out);
 #endif
@@ -4271,7 +4271,7 @@ static void test_dual(void)
     CHECK(strstr(out, "\"port_mode\":\"software\",\"ports_max\":2,\"ports\":[{\"rx_port\":1,\"gain\":20.0,\"agc\":false,\"tune\":null,"
                       "\"taps_free\":4,\"requests\":0},{\"rx_port\":2,\"gain\":35.0,\"agc\":false,\"tune\":null,"
                       "\"taps_free\":8,\"requests\":0}]") &&
-              strstr(out, "\"rx_port\":true,\"rx_port_stream\":true,\"measure\":false}"),
+              strstr(out, "\"rx_port\":true,\"rx_port_stream\":true,\"measure\":false,\"tx_port\":false}"),
           "info's ports: %s", out);
     rdof_bl_closed(bl, c, now);
     const int sa = ask(bl, "{\"op\": \"session\", \"label\": \"rx1\"}", now);

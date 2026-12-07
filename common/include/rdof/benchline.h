@@ -146,7 +146,19 @@ typedef struct {
      * (iq_read answers nothing); the ops take a channel's own outputs (ch_open). */
     int ports_max;
     bool ports_tuned, no_wide;
+    /* tx_ports: the transmit ports a job's "tx_port" picks from (0 or 1: the transmitter's own alone) */
+    int tx_ports;
 } rdof_bl_window_t;
+
+/* The transmit stream's health since the platform started (tx_health): zeros the device sent in place of samples
+ * that came late (seconds, and how many times), times the device ran dry (the stream went out later from then on),
+ * losses let go (the stream fell behind for good: everything after would have gone out as zeros), and how long ago
+ * the last zeros went (NAN: never). Counts only grow. */
+typedef struct {
+    double zeros_s;
+    long gaps, dry, slips;
+    double last_zeros_ago_s;
+} rdof_bl_txhealth_t;
 
 /* Where a carrier truly at f shows in the window's samples: Hz from the center as they count it. */
 static inline double rdof_bl_seen_hz(const rdof_bl_window_t *w, double f)
@@ -316,6 +328,10 @@ typedef struct {
      * power at the antenna in dBm (NAN: none set), the highest RF level 0-255 (-1: none, a dBm limit or an SDR's
      * --tx-power instead). A job whose seconds are longer is refused before it starts. */
     void (*tx_limits)(void *ctx, double *max_key_s, double *max_dbm, int *power);
+    /* Optional: the transmit stream's health (rdof_bl_txhealth_t). A key's end record has its "tx_fault" (what changed
+     * over the key) and status its "transmitter" from it; NULL or false (this front end doesn't keep them): neither
+     * is known ("tx_fault" left out, "transmitter": null). */
+    bool (*tx_health)(void *ctx, rdof_bl_txhealth_t *h);
     void *ctx;
     /* Transmit jobs (NULL: none), called from the engine's thread with its lock held. tx_open: take the transmitter
      * for a job on freq_hz at the job's power (bench_tx --power-dbm, or the older --power 0-255: the platform says in
@@ -327,6 +343,9 @@ typedef struct {
      * tx_close: the job is over (or cancelled): give the transmitter back. */
     bool (*tx_open)(void *ctx, uint32_t freq_hz, int cc, rdof_bench_power_t power, bool as_built, char *why,
                     size_t cap);
+    /* Optional: the transmit port (1, 2; the window's tx_ports) the next tx_open, sig_open or ob_open keys on, set
+     * just before each. NULL hook: port 1 alone. */
+    void (*tx_port)(void *ctx, int port);
     int (*tx_space)(void *ctx, char *why, size_t cap);
     void (*tx_push)(void *ctx, uint8_t control, const uint8_t burst[33]);
     void (*tx_unkey)(void *ctx);

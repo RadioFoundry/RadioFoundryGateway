@@ -1109,7 +1109,7 @@ int rdofradio_t3_sim(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, vol
  * decoded as a radio would) and what they send goes to the site as if heard on carrier 1's inbound, beside the real
  * radios on the air: a radio can register next to them, call them, hear their calls on the payload channel. Driven by
  * --sim-script and --sim-talk as --sim-air, and by MQTT: ROOT/node/NODE/air-ms, a script line without its time ("ID
- * private 3105738 5000"). Carriers 2 to 4 too when the SDR sends them (their outbound heard, their inbound sent; not
+ * private 3109999 5000"). Carriers 2 to 4 too when the SDR sends them (their outbound heard, their inbound sent; not
  * a split's beside them), and every carrier when all are splits (each slot as its pump sent it to the half). */
 static struct {
     int n;
@@ -1817,7 +1817,7 @@ static int sim_split_open(pt_t *x, const char *port, char *err, size_t cap)
         if (!strstr(port, "nometa"))
             x->fake->split_caps |= RDOF_OPS_RX_META;
     } else {
-        x->fake->split_caps |= RDOF_OPS_CACH; /* as RadioFoundry's (radiofoundry-handoff.md 1.4) */
+        x->fake->split_caps |= RDOF_OPS_CACH; /* as RadioFoundry's (proposed) */
     }
     x->fake->clock = &x->sim_clock;
     x->fake->clock_offset_us = 1234567.0 * (c + 1) + (x->rx ? 777777.0 : 0); /* each its own modem clock */

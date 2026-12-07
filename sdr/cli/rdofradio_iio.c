@@ -13,7 +13,9 @@
  *                              FPGA channelizer (words_rate), every scan element on, so a DMA sample is one 64-bit
  *                              word of its frames (a 2r2t design: voltage0..3; voltage2 and voltage3 are the
  *                              second port's I, Q)
- *   cf-ad9361-dds-core-lpc     the transmit DMA: voltage0 and voltage1, 16 bits, the DAC takes the top 12
+ *   cf-ad9361-dds-core-lpc     the transmit DMA: voltage0 and voltage1, 16 bits, the DAC takes the top 12; with
+ *                              a second transmit port (tx_ports 2: ad9361-phy voltage1 out, the TX2 attenuation),
+ *                              voltage2 and voltage3 are TX2's I, Q, and the port not in use gets zeros
  *
  * The rate: with libad9361 (RDOF_AD9361), ad9361_set_bb_rate, which loads the chip's own FIR for the rates under
  * 2.083 MS/s (down to 521 kS/s); without it, the chip's rate as is, which the driver refuses there. The FPGA's
@@ -23,6 +25,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -45,8 +48,14 @@ typedef struct {
     rdofradio_dev_t d;
     struct iio_context *ctx;
     struct iio_device *phy, *rxd, *txd;
+    char ensm[24]; /* the chip's state machine mode at the start ("fdd"), or "" (not known: no check) */
     struct iio_channel *rx_ch, *tx_ch, *rx_lo, *tx_lo, *rx_i, *rx_q, *tx_i, *tx_q;
     struct iio_channel *rx2_ch, *rx2_i, *rx2_q; /* the second receive port (two-receiver mode), or NULL */
+    struct iio_channel *tx2_ch, *tx2_i, *tx2_q; /* the second transmit port, or NULL */
+    bool tx4;            /* both transmit ports' channels on: a sample is voltage0..3 (tx_ports 2) */
+    int txport;          /* the port write's samples go to; the other gets zeros, its attenuation all the way */
+    double tx_db;        /* the TX gain set, the port's in use */
+    pthread_mutex_t tx_mu; /* txport and the attenuations (set_tx_gain from the loop, set_tx_port from the writer) */
     int raw_from;                               /* the port a raw capture takes: 2, else the receiver's */
     bool was2;                                  /* the second port's gain control and gain, as raw_port found them */
     char was2_mode[32];
@@ -85,20 +94,71 @@ static int put_ll(rdofradio_dev_t *d, struct iio_channel *c, const char *attr, l
     return r < 0 ? -1 : 0;
 }
 
+/* The driver can leave the chip's state machine in alert after an LO or rate change (seen on a Pluto, 2026-12-06:
+   a TX LO jump of 325 MHz during a raw capture). In alert the receiver gives zeros and the transmitter falls behind
+   until the mode is set back; after each change, put it back to the mode it started in. */
+static void ensm_back(iio_t *s)
+{
+    char m[24];
+    if (!s->phy || !s->ensm[0] || iio_device_attr_read(s->phy, "ensm_mode", m, sizeof m) <= 0)
+        return;
+    m[strcspn(m, "\n")] = 0;
+    if (strcmp(m, "alert"))
+        return;
+    if (iio_device_attr_write(s->phy, "ensm_mode", s->ensm) >= 0)
+        fprintf(stderr, "iio: the chip was left in alert (no RX, no TX): back to %s\n", s->ensm);
+    else
+        fprintf(stderr, "iio: the chip was left in alert and can't be set back to %s\n", s->ensm);
+}
+
 static int set_rx_freq(rdofradio_dev_t *d, double hz)
 {
-    return put_ll(d, ((iio_t *)d)->rx_lo, "frequency", llround(hz));
+    const int r = put_ll(d, ((iio_t *)d)->rx_lo, "frequency", llround(hz));
+    ensm_back((iio_t *)d);
+    return r;
 }
 static int set_tx_freq(rdofradio_dev_t *d, double hz)
 {
-    return put_ll(d, ((iio_t *)d)->tx_lo, "frequency", llround(hz));
+    const int r = put_ll(d, ((iio_t *)d)->tx_lo, "frequency", llround(hz));
+    ensm_back((iio_t *)d);
+    return r;
 }
 
 static int set_tx_gain(rdofradio_dev_t *d, double db)
 {
-    const int r = iio_channel_attr_write_double(((iio_t *)d)->tx_ch, "hardwaregain", db - TX_ATTEN_MAX);
+    iio_t *s = (iio_t *)d;
+    pthread_mutex_lock(&s->tx_mu);
+    s->tx_db = db;
+    const int r = iio_channel_attr_write_double(s->txport == 2 ? s->tx2_ch : s->tx_ch, "hardwaregain", db - TX_ATTEN_MAX);
+    pthread_mutex_unlock(&s->tx_mu);
     if (r < 0)
         fail(d, "TX gain", r);
+    return r < 0 ? -1 : 0;
+}
+
+/* The samples written from now on go out on port (rdofradio_dev.h): the gain set moves to it, the other port all
+ * the way down */
+static int set_tx_port(rdofradio_dev_t *d, int port)
+{
+    iio_t *s = (iio_t *)d;
+    if (port != 1 && port != 2)
+        return -1;
+    if (port == 2 && !s->tx4) {
+        snprintf(d->error, sizeof d->error, "no second transmit port");
+        return -1;
+    }
+    pthread_mutex_lock(&s->tx_mu);
+    int r = 0;
+    if (port != s->txport) {
+        struct iio_channel *was = s->txport == 2 ? s->tx2_ch : s->tx_ch, *now = port == 2 ? s->tx2_ch : s->tx_ch;
+        r = iio_channel_attr_write_double(was, "hardwaregain", d->tx_gain_min - TX_ATTEN_MAX);
+        if (r >= 0)
+            r = iio_channel_attr_write_double(now, "hardwaregain", s->tx_db - TX_ATTEN_MAX);
+        s->txport = port; /* the samples move even if an attenuation failed: they go where they were asked */
+    }
+    pthread_mutex_unlock(&s->tx_mu);
+    if (r < 0)
+        fail(d, "TX port's gain", r);
     return r < 0 ? -1 : 0;
 }
 
@@ -503,6 +563,7 @@ static int raw_tune(rdofradio_dev_t *d, double rate, double lo_hz, double *got, 
         }
         s->cur_lo = llround(lo_hz);
     }
+    ensm_back(s);
     long long g = 0;
     *got = iio_channel_attr_read_longlong(s->rx_ch, "sampling_frequency", &g) < 0 ? rate : (double)g;
     return 0;
@@ -537,6 +598,7 @@ static int raw_untune(rdofradio_dev_t *d)
         r |= set_rate(d, s->was_rate);
     r |= put_ll(d, s->rx_ch, "rf_bandwidth", s->was_rx_bw) | put_ll(d, s->tx_ch, "rf_bandwidth", s->was_tx_bw) |
          put_ll(d, s->rx_lo, "frequency", s->was_lo);
+    ensm_back(s);
     return r ? -1 : 0;
 }
 
@@ -579,11 +641,22 @@ static int wr(rdofradio_dev_t *d, const rdof_cf_t *x, int n, long timeout_us)
     if (!s->txb)
         return n;
     const int k = (size_t)n < s->w_left ? n : (int)s->w_left;
-    for (int i = 0; i < k; i++) {
-        s->wp[2 * i] = dac(x[i].re);
-        s->wp[2 * i + 1] = dac(x[i].im);
+    if (s->tx4) { /* I1, Q1, I2, Q2: the port's, zeros on the other */
+        const int at = s->txport == 2 ? 2 : 0;
+        for (int i = 0; i < k; i++) {
+            int16_t *p = s->wp + 4 * i;
+            p[0] = p[1] = p[2] = p[3] = 0;
+            p[at] = dac(x[i].re);
+            p[at + 1] = dac(x[i].im);
+        }
+        s->wp += 4 * k;
+    } else {
+        for (int i = 0; i < k; i++) {
+            s->wp[2 * i] = dac(x[i].re);
+            s->wp[2 * i + 1] = dac(x[i].im);
+        }
+        s->wp += 2 * k;
     }
-    s->wp += 2 * k;
     s->w_left -= (size_t)k;
     if (!s->w_left) {
         const double t0 = mono_s();
@@ -630,6 +703,7 @@ static void close_dev(rdofradio_dev_t *d)
         lo_power(d, s->rx_lo, false);
     if (s->ctx)
         iio_context_destroy(s->ctx);
+    pthread_mutex_destroy(&s->tx_mu);
     free(s);
 }
 
@@ -661,6 +735,8 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         snprintf(err, cap, "out of memory");
         return NULL;
     }
+    pthread_mutex_init(&s->tx_mu, NULL);
+    s->txport = 1;
     rdofradio_dev_t *d = &s->d;
     d->set_rx_freq = set_rx_freq;
     d->set_tx_freq = set_tx_freq;
@@ -692,6 +768,11 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
         s->tx_ch = iio_device_find_channel(s->phy, "voltage0", true);
         s->rx_lo = iio_device_find_channel(s->phy, "altvoltage0", true);
         s->tx_lo = iio_device_find_channel(s->phy, "altvoltage1", true);
+        if (iio_device_attr_read(s->phy, "ensm_mode", s->ensm, sizeof s->ensm) <= 0)
+            s->ensm[0] = 0;
+        s->ensm[strcspn(s->ensm, "\n")] = 0;
+        if (!strcmp(s->ensm, "alert"))
+            s->ensm[0] = 0;
     }
     if (s->rxd) {
         s->rx_i = iio_device_find_channel(s->rxd, "voltage0", false);
@@ -719,6 +800,13 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
     if (s->txd) {
         s->tx_i = iio_device_find_channel(s->txd, "voltage0", true);
         s->tx_q = iio_device_find_channel(s->txd, "voltage1", true);
+        /* the second transmit port: TX2's attenuation (the chip's two-transmitter mode) and the DMA's channels */
+        s->tx2_ch = s->phy ? iio_device_find_channel(s->phy, "voltage1", true) : NULL;
+        s->tx2_i = iio_device_find_channel(s->txd, "voltage2", true);
+        s->tx2_q = iio_device_find_channel(s->txd, "voltage3", true);
+        if (!s->tx2_ch || !s->tx2_i || !s->tx2_q || !iio_channel_is_scan_element(s->tx2_i) ||
+            !iio_channel_is_scan_element(s->tx2_q))
+            s->tx2_ch = s->tx2_i = s->tx2_q = NULL;
     }
     if (!s->rx_ch || !s->tx_ch || !s->rx_lo || !s->tx_lo || !s->rx_i || !s->rx_q || !s->tx_i || !s->tx_q) {
         snprintf(err, cap, "iio %s: no AD9361 there (ad9361-phy, cf-ad9361-lpc, cf-ad9361-dds-core-lpc)",
@@ -808,6 +896,18 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
     if (!s->rx_only) {
         iio_channel_enable(s->tx_i);
         iio_channel_enable(s->tx_q);
+        if (su->tx_ports >= 2 && s->tx2_ch) { /* both ports stream; TX2 at its least until a job takes it */
+            if (iio_channel_attr_write_double(s->tx2_ch, "hardwaregain", d->tx_gain_min - TX_ATTEN_MAX) < 0) {
+                fprintf(stderr, "iio: TX2's attenuation can't be set: port 1 alone\n");
+            } else {
+                iio_channel_enable(s->tx2_i);
+                iio_channel_enable(s->tx2_q);
+                s->tx4 = true;
+                d->tx_ports = 2, d->set_tx_port = set_tx_port;
+            }
+        } else if (su->tx_ports >= 2) {
+            fprintf(stderr, "iio: one transmit port here (not the chip's two-transmitter mode): port 1 alone\n");
+        }
     }
     s->len = s->rx_len = s->len_plain = stream_len(su->stream, d->rate);
     d->tx_rate = d->rate;

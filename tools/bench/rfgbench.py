@@ -21,12 +21,14 @@ the daemon's client only changes the command it runs.
                                 [--rx-port N] [--raw [--rate R] [--gain dB]]
     rfgbench.py ... listen --freq MHz [--seconds S]
     rfgbench.py ... measure --plan FILE.json [--out FILE] [--repeat N] [--iq-dir DIR] [--on-capture CMD] [--hops]
+    rfgbench.py ... loopcal --freqs MHz [MHz...] --power-dbm P --gain dB [--seconds S] [--tx-port N] [--rx-port N]
+                                [--out FILE]      a TX port cabled to an RX port: each frequency's loop gain
     rfgbench.py ... capture-trigger --freq MHz --out FILE [--bw Hz] [--pre S] [--post S] [--timeout S] ...
     rfgbench.py ... track --freq MHz [--mode fm|4fsk] [--interval-ms MS] [--timeout S] [--max-s S] [--out FILE]
     rfgbench.py ... tx fm --freq MHz [SEGMENT...] [--pcm FILE] [--ctcss HZ | --dcs 023N] [--dev HZ] [--sub-dev HZ] ...
     rfgbench.py ... rx fm --freq MHz --seconds S [--audio FILE.wav] [--disc FILE.wav] [--records FILE] [--dtmf] [--tones] [--aprs] ...
     rfgbench.py ... tx am --freq MHz [SEGMENT...] [--pcm FILE] [--depth 0-1] [--offset HZ] ...
-    rfgbench.py ... tx fsk4 --freq MHz --dibits FILE|--hex HEX [--shape c4fm|rrc|rc|nrz|gauss] [--rolloff A] ...
+    rfgbench.py ... tx fsk4 --freq MHz --dibits FILE|--hex HEX [--shape c4fm|rrc|rc|nrz|gauss|nxdn] [--rolloff A] ...
     rfgbench.py ... tx fsk4 --freq MHz --carrier MHz:FILE[:start_s=S:level=L...] --carrier ...   several at once
     rfgbench.py ... tx iq --freq MHz --rate S/s --iq FILE.cs16|- [--carriers MHz...] [--ahead S] [--seconds S]
     rfgbench.py ... tx noise --freq MHz --noise-bw HZ --seconds S --power-dbm DBM [--noise-offset HZ]
@@ -60,14 +62,23 @@ A frequency past where the gateway can receive now (its window) or transmit (a W
 receiver's center; a Pluto's isn't) gets a warning on stderr first, with the session and tune commands that move the
 receiver there. So does a transmit frequency the gateway's settings don't allow (bench.tx's freqs_hz or bands_hz).
 
+--tx-port N on any tx command and on run (a bench_tx job): the transmit port it keys on, where the gateway has two
+(info's tx_ports, a two-transmitter SDR); the other port sends nothing meanwhile.
+
 --rx-port N on any receive command (claim, release, tune, capture, capture-trigger, dmr-bursts, listen, track, rx,
 run): the receive port it hears on (info's ports; 1, the receiver's own, by default). Port 2 shares port 1's center
 and rate: its tune sets its taps and gain only. Two clients can work port 1 and port 2 at once; while port 2 is in use,
 a port-1 tune that moves the center is refused busy. A raw capture (--raw) takes port 2 on a front end that has one
 (info's rx_ports) at a fixed --gain.
 
-Exit codes: 0; 1 an error; 3 nothing heard; 69 the gateway can't be reached or can't do it; 75 busy or timed out;
-77 refused.
+A transmit fault (bench-api.md 14.6, "tx_fault"): a key whose stream the gateway padded with zeros (it fell behind),
+whose device ran dry or that fell behind for good ends with exit 74 and a note on stderr; so does a tx or run when
+status shows the transmitter sent zeros in the last 5 s before it (a stream stuck on zeros, nothing keyed). With
+--continue-on-bench-error (anywhere before run's --) it's a warning and the exit is the job's own. A gateway that
+keeps no such counts (a W12, SoapySDR) says nothing either way.
+
+Exit codes: 0; 1 an error; 3 nothing heard; 69 the gateway can't be reached or can't do it; 74 a transmit fault;
+75 busy or timed out; 77 refused.
 """
 from __future__ import annotations
 
@@ -85,7 +96,8 @@ import wave
 from typing import Callable, Iterator, Optional, Tuple
 
 PORT = 7373
-EX_NO_SIGNAL, EX_UNAVAILABLE, EX_TEMPFAIL, EX_NOPERM = 3, 69, 75, 77
+EX_NO_SIGNAL, EX_UNAVAILABLE, EX_TX_FAULT, EX_TEMPFAIL, EX_NOPERM = 3, 69, 74, 75, 77
+TX_FAULT_RECENT_S = 5.0       # status's transmitter sent zeros this recently, nothing keyed: stuck
 EXIT = {"timeout": EX_TEMPFAIL, "busy": EX_TEMPFAIL, "deadlock": EX_TEMPFAIL, "refused": EX_NOPERM,
         "no_signal": EX_NO_SIGNAL, "unavailable": EX_UNAVAILABLE, "unsupported": EX_UNAVAILABLE}
 NOTE = "rfoundry-bench:"      # the daemon client's prefix, which the HIL tools look for
@@ -244,6 +256,54 @@ def stream(where, req: dict, on_line: Callable[[dict, Optional[bytes]], Optional
 
 def printer(d, data):
     print(json.dumps(d), flush=True)
+
+
+def tx_fault_text(f: Optional[dict]) -> Optional[str]:
+    """What a done record's (or a run's) tx_fault says went wrong; None when it ran clean or the gateway doesn't say."""
+    if not isinstance(f, dict) or f.get("ok", True):
+        return None
+    parts = [f"{f.get('zeros_ms', 0):.1f} ms of zeros in {f.get('gaps', 0)} gaps (the stream fell behind)"]
+    if f.get("dry"):
+        parts.append(f"the device ran dry {f['dry']} times (the stream went out later)")
+    if f.get("slips"):
+        parts.append(f"{f['slips']} times behind for good")
+    return "; ".join(parts)
+
+
+def tx_stuck_text(st: dict) -> Optional[str]:
+    """status's transmitter: why it isn't fit to key now (zeros sent lately with nothing keyed), or None."""
+    t = st.get("transmitter") if isinstance(st, dict) else None
+    ago = t.get("last_zeros_ago_s") if isinstance(t, dict) else None
+    if ago is None or ago > TX_FAULT_RECENT_S:
+        return None
+    return (f"the gateway's transmit stream sent zeros {ago:.1f} s ago ({t.get('zeros_ms', 0):.0f} ms, "
+            f"{t.get('gaps', 0)} gaps since it started): it's falling behind, keys would go out as gaps")
+
+
+def tx_fault_rc(a, why: Optional[str], rc: int) -> int:
+    """rc, or EX_TX_FAULT for a transmit fault (a warning instead with --continue-on-bench-error)."""
+    if not why:
+        return rc
+    if getattr(a, "continue_on_bench_error", False):
+        print(f"{NOTE} warning: transmit fault: {why} (going on: --continue-on-bench-error)", file=sys.stderr, flush=True)
+        return rc
+    print(f"{NOTE} transmit fault: {why} (stopping; --continue-on-bench-error goes on)", file=sys.stderr, flush=True)
+    return rc or EX_TX_FAULT
+
+
+def tx_preflight(a) -> int:
+    """Before a key: 0, or EX_TX_FAULT when status shows the transmitter stuck (see tx_fault_rc)."""
+    try:
+        st = request(a.where, {"op": "status"})
+    except OSError:
+        return 0                                          # the job itself says what's wrong with the gateway
+    rc = tx_fault_rc(a, tx_stuck_text(st), 0)
+    return rc
+
+
+def tx_done_rc(a, done: dict, rc: int) -> int:
+    """A tx job's exit from its done record: rc (cut, underruns) or the transmit fault's."""
+    return tx_fault_rc(a, tx_fault_text(done.get("tx_fault")), rc)
 
 
 def tx_listed(d: dict, mhz: float) -> bool:
@@ -945,15 +1005,22 @@ def cmd_measure(a) -> int:
         os.makedirs(a.iq_dir, exist_ok=True)
     out = open(a.out, "w") if a.out else sys.stdout
     cur = {"f": None, "name": None}
+    seen = set()
 
     def on_line(d, data):
         if "capture" in d:
             c = d["capture"]
+            # a channel step's line comes again when the duplex calibration started it over: the new t0 stands
+            k = (c["step"], c["pass"], c["sub"])
+            again = k in seen
+            seen.add(k)
             print(f"{NOTE} capture step {c['step']} pass {c['pass']} sub {c['sub']}: {c['center_hz'] / 1e6:.4f} MHz "
-                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s", file=sys.stderr, flush=True)
+                  f"from {c['t0']:.3f} for {c['seconds']:.3f} s{' (again: started over)' if again else ''}",
+                  file=sys.stderr, flush=True)
             if a.on_capture:
                 import subprocess
-                subprocess.Popen(a.on_capture, shell=True, env=dict(os.environ, RDOF_CAPTURE=json.dumps(c)))
+                env = dict(os.environ, RDOF_CAPTURE=json.dumps(c), RDOF_CAPTURE_AGAIN="1" if again else "0")
+                subprocess.Popen(a.on_capture, shell=True, env=env)
             if cur["f"]:
                 cur["f"].close()
                 cur["f"] = None
@@ -979,6 +1046,136 @@ def cmd_measure(a) -> int:
             cur["f"].close()
         if a.out:
             out.close()
+
+
+def _until(c: Conn, keys) -> list:
+    out = []
+    for d, _ in c.lines():
+        out.append(d)
+        if any(k in d for k in keys):
+            break
+    return out
+
+
+def _chan_step(where, mhz: float, port: int, seconds: float) -> dict:
+    """One channel step (bench-api.md 14.12): the record, or {"error": why}"""
+    plan = {"steps": [{"freq_hz": round(mhz * 1e6), "rx_port": port, "source": "channel", "seconds": seconds,
+                       "threshold_dbfs": -150, "analyses": ["power", "fm"]}]}
+    c = Conn(where)
+    try:
+        c.send({"op": "measure", "plan": plan})
+        for d in _until(c, ("done", "error")):
+            if "record" in d:
+                r = d["record"]
+                return r if r.get("channel_dbfs") is not None else {"error": r.get("error") or json.dumps(r)[:200]}
+            if "error" in d:
+                return {"error": d["error"]}
+        return {"error": "no record"}
+    finally:
+        c.close()
+
+
+def cmd_loopcal(a) -> int:
+    """A loopback: --tx-port cabled (through a pad) to --rx-port. At each frequency the receiver is tuned there (both
+    ports, a tap on the RX port at --gain), its channel's floor measured, the TX port keyed at --power-dbm (an FM carrier,
+    no modulation), and the channel measured once the carrier is 10 dB over that floor. A JSON line a frequency: rx_dbfs
+    (the channel's mean), loop_db (rx_dbfs - gain - power_dbm: the loop's gain, the pad's loss in it), snr_db,
+    spread_db (top less floor of the 1 ms envelope over the keyed capture), cfo_hz, clip_pct, the job's tx_fault. Relative
+    only: nothing is stored on the board."""
+    where = a.where
+    out = open(a.out, "w") if a.out else sys.stdout
+    sess = Conn(where)
+    sess.send({"op": "session", "label": a.label or "loopcal", "expect_s": 15 * len(a.freqs), "max_s": 60 + 30 * len(a.freqs)})
+    first = next(sess.lines(), (None, None))[0]
+    if not first or "error" in first:
+        print(f"{NOTE} session: {json.dumps(first)}", file=sys.stderr)
+        return 1
+    sid = first["session"]
+    rc = 0
+    try:
+        for mhz in a.freqs:
+            rec: dict = {"freq_mhz": mhz, "tx_port": a.tx_port, "rx_port": a.rx_port, "power_dbm": a.power_dbm,
+                         "gain_db": a.gain}
+            tune = {"op": "tune", "session": sid, "center": round(mhz + 0.2, 6)}
+            if a.rx_port == 2:
+                tune["ports"] = [1, 2]
+            else:
+                tune["taps"], tune["gain"] = [mhz], a.gain
+            steps = [tune]
+            if a.rx_port == 2:
+                steps.append({"op": "tune", "session": sid, "rx_port": 2, "gain": a.gain, "taps": [mhz]})
+            for req in steps:
+                c = Conn(where)
+                try:
+                    c.send(req)
+                    last = (_until(c, ("tuned", "error")) or [{}])[-1]
+                finally:
+                    c.close()
+                if "tuned" not in last:
+                    rec["error"] = f"tune: {last.get('error') or json.dumps(last)[:200]}"
+                    break
+            if "error" not in rec:
+                time.sleep(0.5)
+                fl = _chan_step(where, mhz, a.rx_port, 0.3)
+                if "error" in fl:
+                    rec["error"] = f"floor: {fl['error']}"
+            if "error" in rec:
+                print(json.dumps(rec), file=out, flush=True)
+                rc = 1
+                continue
+            floor = fl["channel_dbfs"]
+            tx: dict = {}
+
+            def run_tx():
+                req = {"op": "tx", "mode": "fm", "freq": mhz, "session": sid, "label": a.label or "loopcal",
+                       "power_dbm": a.power_dbm, "program": [{"kind": "silence", "s": a.seconds + 4.0}]}
+                if a.tx_port is not None:
+                    req["tx_port"] = a.tx_port
+                c = Conn(where)
+                try:
+                    c.send(req)
+                    for d in _until(c, ("done", "error")):
+                        if "done" in d:
+                            tx["done"] = d["done"]
+                        elif "error" in d:
+                            tx["error"] = d["error"]
+                finally:
+                    c.close()
+            th = threading.Thread(target=run_tx, daemon=True)
+            th.start()
+            got, t_end = None, time.time() + 6.0
+            while time.time() < t_end and th.is_alive():    # the carrier up: 10 dB over the floor
+                r = _chan_step(where, mhz, a.rx_port, 0.1)
+                if r.get("channel_dbfs") is not None and r["channel_dbfs"] > floor + 10:
+                    got = _chan_step(where, mhz, a.rx_port, a.seconds)
+                    break
+            if got is None or "error" in got:
+                rec["error"] = (f"measure: {got['error']}" if got else
+                                f"no carrier 10 dB over the floor ({floor:.1f} dBFS) on rx_port {a.rx_port}")
+            th.join(a.seconds + 15)    # the job runs out (its tx_fault comes with its done)
+            if tx.get("error"):
+                rec["error"] = f"tx: {tx['error']}"
+            f = (tx.get("done") or {}).get("tx_fault")
+            rec["tx_fault"] = f
+            if got and "error" not in got:
+                p = got["channel_dbfs"]
+                rec.update(rx_dbfs=p, loop_db=round(p - a.gain - a.power_dbm, 2), floor_dbfs=floor,
+                           snr_db=round(p - floor, 1),
+                           spread_db=round((got.get("top_dbfs") or p) - (got.get("floor_dbfs") or p), 2),
+                           cfo_hz=(got.get("fm") or {}).get("cfo_hz"), clip_pct=got.get("clip_pct"))
+            if "error" in rec or (f and not f.get("ok", True)):
+                rc = 1
+            print(json.dumps(rec), file=out, flush=True)
+            if "loop_db" in rec:
+                print(f"{NOTE} {mhz:.4f} MHz: {rec['rx_dbfs']:.2f} dBFS at {a.gain:g} dB, loop {rec['loop_db']:+.2f} dB, "
+                      f"SNR {rec['snr_db']:.1f} dB, spread {rec['spread_db']:.2f} dB", file=sys.stderr, flush=True)
+            else:
+                print(f"{NOTE} {mhz:.4f} MHz: {rec.get('error')}", file=sys.stderr, flush=True)
+    finally:
+        sess.close()
+        if a.out:
+            out.close()
+    return rc
 
 
 def cmd_capture_trigger(a) -> int:
@@ -1137,12 +1334,14 @@ NOISE_FIELDS = (("noise_bw", "noise_bw"), ("cn_db", "cn_db"), ("noise_dbm", "noi
 
 
 def noise_fields(a) -> list:
-    """A tx command's noise options as the request's fields (bench-api.md 14.6)."""
-    return [(k, getattr(a, attr, None)) for k, attr in NOISE_FIELDS]
+    """A tx command's noise options and --tx-port as the request's fields (bench-api.md 14.6)."""
+    return [(k, getattr(a, attr, None)) for k, attr in NOISE_FIELDS] + [("tx_port", getattr(a, "tx_port", None))]
 
 
 def add_noise_args(s, alone: bool = False) -> None:
-    """The noise options on a tx command: under the carrier, or alone (tx noise)."""
+    """The noise options on a tx command (under the carrier, or alone: tx noise), and its --tx-port."""
+    s.add_argument("--tx-port", type=int, default=None, choices=(1, 2),
+                   help="the transmit port (info's tx_ports; 1 by default)")
     s.add_argument("--noise-bw", type=float, default=None, required=alone,
                    help="Hz: the band the noise fills, around the carrier (1000-50000)")
     if not alone:
@@ -1162,11 +1361,14 @@ def cmd_tx_noise(a) -> int:
         if v is not None:
             req[k] = v
     check_reach(a, a.freq, tx=True)
+    rc = tx_preflight(a)
+    if rc:
+        return rc
 
     def on(d, _):
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") else 0)
         return None
     return stream(a.where, req, on)
 
@@ -1204,6 +1406,9 @@ def cmd_tx_sig(a) -> int:
     elif any(s.get("kind") == "pcm" for s in prog):
         print(f"{NOTE} a pcm segment needs --pcm FILE", file=sys.stderr)
         return 1
+    rc = tx_preflight(a)
+    if rc:
+        return rc
     hold: dict = {}
 
     def send_pcm():    # TCP's flow control paces it: the gateway reads as its buffer empties
@@ -1217,7 +1422,7 @@ def cmd_tx_sig(a) -> int:
             threading.Thread(target=send_pcm, daemon=True).start()
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") else 0)
         return None
     return stream(a.where, req, on, hold)
 
@@ -1280,6 +1485,9 @@ def cmd_tx_fsk4(a) -> int:
             req[k] = v
     for mhz in [a.freq] + [c["freq"] for c in req.get("carriers", [])]:
         check_reach(a, mhz, tx=True)
+    rc = tx_preflight(a)
+    if rc:
+        return rc
     hold: dict = {}
 
     def send():    # all at once: TCP's flow control paces it
@@ -1308,7 +1516,7 @@ def cmd_tx_fsk4(a) -> int:
             threading.Thread(target=send, daemon=True).start()
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") else 0)
         return None
     return stream(a.where, req, on, hold)
 
@@ -1329,6 +1537,9 @@ def cmd_tx_iq(a) -> int:
     except OSError as e:
         print(f"{NOTE} {e}", file=sys.stderr)
         return 1
+    rc = tx_preflight(a)
+    if rc:
+        return rc
     hold: dict = {}
 
     def send():    # as it comes; the gateway reads as its ahead_s ring empties, a half-close at the end
@@ -1348,7 +1559,7 @@ def cmd_tx_iq(a) -> int:
             threading.Thread(target=send, daemon=True).start()
         print(json.dumps(d), flush=True)
         if "done" in d:
-            return 1 if d["done"].get("cut") or d["done"].get("underruns") else 0
+            return tx_done_rc(a, d["done"], 1 if d["done"].get("cut") or d["done"].get("underruns") else 0)
         return None
     return stream(a.where, req, on, hold)
 
@@ -1382,7 +1593,7 @@ def cmd_rx_sig(a) -> int:
         fields += [("block_s", a.block_s), ("spectrum_hz", a.spectrum_hz)]
     if a.mode_name == "fsk4":
         fields += [("shape", a.shape), ("filter", a.filter), ("baud", a.baud), ("sync", a.sync),
-                   ("sync_len", a.sync_len), ("sync_min", a.sync_min)]
+                   ("sync_len", a.sync_len), ("sync_min", a.sync_min), ("frame", a.frame)]
     elif a.mode_name == "fm":
         fields += [("deemph_us", a.deemph_us), ("nominal_dev_hz", a.nominal_dev), ("audio_full_hz", a.audio_full_hz)]
         fields += [(k, True) for k in ("dtmf", "tones", "aprs") if getattr(a, k)]
@@ -1479,6 +1690,8 @@ def cmd_ipgw(a) -> int:
             req["listen"] = a.listen
         if a.hosts:
             req["hosts"] = a.hosts
+        if a.preambles:
+            req["preambles"] = a.preambles
         if a.to:
             req["to"] = a.to
         if a.power_dbm is not None:
@@ -1652,10 +1865,19 @@ def cmd_run(a) -> int:
             print(f"{NOTE} this gateway doesn't apply --dev-scale (an older build, or a transmitter that keeps its own "
                   f"deviation): not sent", file=sys.stderr)
             return EX_UNAVAILABLE
+    keys = job["tool"] == "bench_repeater" or job.get("cmd") != "listen"
+    if keys:
+        rc = tx_preflight(a)
+        if rc:
+            return rc
     files = {}
+    fault: dict = {}
 
     def on(d, data):
-        if "out" in d:
+        if "tx_fault" in d:                                 # how the transmit stream did, just before the exit
+            print(json.dumps(d), file=sys.stderr, flush=True)
+            fault["why"] = tx_fault_text(d["tx_fault"])
+        elif "out" in d:
             sys.stdout.write(d["out"] + "\n")
             sys.stdout.flush()
         elif "err" in d:
@@ -1672,11 +1894,13 @@ def cmd_run(a) -> int:
             if d.get("killed"):
                 print(f"{NOTE} {d['killed']}", file=sys.stderr)
             rc = d["exit"]
-            return rc if rc >= 0 else 128 - rc
+            return tx_fault_rc(a, fault.get("why"), rc if rc >= 0 else 128 - rc)
         return None
-    return stream(a.where, on_port(a, {"op": "run", "session": a.session, "job": job, "argv": argv, "modem": a.modem,
-                                       "kind": a.kind, "label": a.label, "expect_s": a.expect, "max_s": a.max,
-                                       "wait_max": a.wait_max}), on, soft_end=True)
+    req = {"op": "run", "session": a.session, "job": job, "argv": argv, "modem": a.modem, "kind": a.kind,
+           "label": a.label, "expect_s": a.expect, "max_s": a.max, "wait_max": a.wait_max}
+    if a.tx_port is not None:                             # sent only when given: a null tx_port is a bad request
+        req["tx_port"] = a.tx_port
+    return stream(a.where, on_port(a, req), on, soft_end=True)
 
 
 def main(argv=None) -> int:
@@ -1684,6 +1908,9 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bench", default=None, help="HOST[:PORT] of the gateway (default $RDOF_BENCH_LINE)")
     ap.add_argument("--socket", default=None, help=argparse.SUPPRESS)      # the daemon client's; not used here
+    ap.add_argument("--continue-on-bench-error", action="store_true",
+                    help="a transmit fault (the gateway's stream fell behind: zeros on the air) warns, not stops "
+                         "(anywhere before run's --)")
     sub = ap.add_subparsers(dest="cmd_name", required=True)
 
     def rx_port(s, raw=False):
@@ -1745,6 +1972,8 @@ def main(argv=None) -> int:
     s.add_argument("--station", action="append")
     s.add_argument("--tx", type=float, action="append")
     s.add_argument("--mode", default=None)
+    s.add_argument("--tx-port", type=int, default=None, choices=(1, 2),
+                   help="a bench_tx job's transmit port (info's tx_ports; 1 by default); a repeater keys on port 1")
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s = p("capture", cmd_capture)
     s.add_argument("--raw", action="store_true",
@@ -1799,9 +2028,19 @@ def main(argv=None) -> int:
     s.add_argument("--iq-dir", default=None,
                    help="each capture's samples (cs16, the ADC's counts) here as stepS_passP_subU.cs16 (keep_iq)")
     s.add_argument("--on-capture", default=None,
-                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter)")
+                   help="a shell command run as each capture starts, its line in $RDOF_CAPTURE (key a transmitter); "
+                        "again when a channel step starts over ($RDOF_CAPTURE_AGAIN 1, the new t0 in the line)")
     s.add_argument("--captures", action="store_true", help="the capture lines on stdout too")
     s.add_argument("--hops", action="store_true", help="a sweep's hop lines on stdout too")
+    s = p("loopcal", cmd_loopcal, False)
+    s.add_argument("--freqs", type=float, nargs="+", required=True, help="MHz")
+    s.add_argument("--power-dbm", type=float, required=True, help="the TX port's level (as tx --power-dbm)")
+    s.add_argument("--gain", type=float, required=True, help="the RX port's gain, dB")
+    s.add_argument("--seconds", type=float, default=1.0, help="each measurement (default 1)")
+    s.add_argument("--tx-port", type=int, choices=(1, 2), default=2)
+    s.add_argument("--rx-port", type=int, choices=(1, 2), default=2)
+    s.add_argument("--label", default=None)
+    s.add_argument("--out", default=None, help="the JSON lines here, not stdout")
     s = p("capture-trigger", cmd_capture_trigger, port=True)
     s.add_argument("--freq", type=float, required=True)
     s.add_argument("--out", required=True)
@@ -1854,6 +2093,8 @@ def main(argv=None) -> int:
     s.add_argument("--hosts", nargs="+", default=None, metavar="NET",
                    help="routed: the LAN hosts let in, a.b.c.d/n (default: the bench's own subnet)")
     s.add_argument("--listen", type=int, default=0, help="the bench's UDP port (0: any free one)")
+    s.add_argument("--preambles", type=int, default=0,
+                   help="data preamble CSBKs before each packet down, 0-16 (wake a radio, cover the key-up)")
     s.add_argument("--to", default=None, help="the host, IPv4[:port] (default: this client's address; the port the "
                    "first datagram came from)")
     s.add_argument("--power", type=int, default=None, help="0-255 on the transmitter's range")
@@ -1958,15 +2199,16 @@ def main(argv=None) -> int:
                            help="--stream: bytes played whole while it runs dry (default: level 0)")
             s.add_argument("--symbols", type=int, default=None, help="how many of the bytes' dibits (all)")
             s.add_argument("--baud", type=float, default=None, help="symbols a second (4800)")
-            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz", "gauss"), default=None,
+            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz", "gauss", "nxdn"), default=None,
                            help="pulse shape (c4fm); gauss: GMSK's, one bit a symbol by default")
-            s.add_argument("--rolloff", type=float, default=None, help="c4fm, rrc, rc: the roll-off (0.2; M17 0.5)")
+            s.add_argument("--rolloff", type=float, default=None,
+                           help="c4fm, rrc, rc, nxdn: the roll-off (0.2; M17 0.5)")
             s.add_argument("--bt", type=float, default=None, help="gauss: bandwidth-time (0.5)")
             s.add_argument("--bits", type=int, choices=(1, 2), default=None,
                            help="bits a symbol: 2 (dibits) or 1 (two levels, 8 a byte, 1 = +dev)")
             s.add_argument("--invert", action="store_true", help="the deviation's sign flipped")
             s.add_argument("--dev", type=float, default=None,
-                           help="the outer level's deviation, Hz (1800; 1944 with rrc)")
+                           help="the outer level's deviation, Hz (1800; 1944 with rrc, 2400 with nxdn)")
             s.add_argument("--dev-scale", type=float, default=None, help="percent of --dev (100)")
             s.add_argument("--offset", type=float, default=None, help="carrier offset, Hz")
             s.add_argument("--clip", type=float, default=None,
@@ -2021,10 +2263,12 @@ def main(argv=None) -> int:
                            help="the sync's dibits as hex (P25 5575f5ff77ff; NXDN cdf59 with --sync-len 10)")
             s.add_argument("--sync-len", type=int, default=None, help="its symbols (all the hex's)")
             s.add_argument("--sync-min", type=float, default=None, help="the correlation a sync needs (0.9)")
+            s.add_argument("--frame", type=int, default=None,
+                           help="the sync's period, symbols (NXDN 192): a later sync only whole frames after the last")
             s.add_argument("--baud", type=float, default=None, help="symbols a second (4800)")
-            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz"), default=None,
-                           help="what's sent: picks the filter (c4fm: iad, rrc: rrc, else none)")
-            s.add_argument("--filter", choices=("none", "iad", "rrc"), default=None, help="the receive filter")
+            s.add_argument("--shape", choices=("c4fm", "rrc", "rc", "nrz", "nxdn"), default=None,
+                           help="what's sent: picks the filter (c4fm: iad, rrc: rrc, nxdn: nxdn, else none)")
+            s.add_argument("--filter", choices=("none", "iad", "rrc", "nxdn"), default=None, help="the receive filter")
             s.add_argument("--disc", default=None, help="write the raw discriminator to this WAV")
             s.add_argument("--filt", default=None, help="write the filtered discriminator to this WAV")
             s.add_argument("--records", default=None, help="write every line (records, gaps, done) to this file")
@@ -2035,7 +2279,12 @@ def main(argv=None) -> int:
     for name in ("activity", "burstlog", "bridge"):
         s = p(name, cmd_unsupported, False)
         s.add_argument("rest", nargs=argparse.REMAINDER)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cut = argv.index("--") if "--" in argv else len(argv)       # run's job keeps its own arguments
+    cont = "--continue-on-bench-error" in argv[:cut]
+    argv = [x for i, x in enumerate(argv) if i >= cut or x != "--continue-on-bench-error"]
     a, extra = ap.parse_known_args(argv)
+    a.continue_on_bench_error = cont
     if extra and a.cmd_name not in ("activity", "burstlog", "bridge"):
         ap.error(f"unrecognized arguments: {' '.join(extra)}")
     if a.cmd_name == "dmr-bursts" and a.freq is None and not a.file:

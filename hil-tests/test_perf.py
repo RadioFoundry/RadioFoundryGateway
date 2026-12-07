@@ -21,6 +21,12 @@ Each job prints its `cpu_s` split (rx), the cores' load and the worst poll, so a
 `RDOF_PERF_TX=<MHz>` adds an FM transmission there at RDOF_PERF_TX_DBM (0) dBm and a DMR voice call whose bursts
 must all go out on time (lease the frequency first; nothing else here transmits). The
 frequencies received are RDOF_PERF_FREQ (446.075) and 25 kHz above it.
+
+The 4FSK receiver (`fsk4` `rx`) keeps real time with each receive filter at 2400 and 4800 baud: its header within
+FSK4_HEADER_S, no gap, the job's end on time. `RDOF_PERF_FSK4_TX=<another board>` with `RDOF_PERF_TX` has that
+board send 4FSK during the job (at RDOF_PERF_TX_DBM): the keying's `t_on` and first sync must then sit within
+FSK4_LATE_S of the key-up and its record come within a second of the carrier's end. RDOF_PERF_FSK4_SQUELCH_DB (10)
+is the receiver's squelch over its floor. Not yet seen on air: W12-1 at full power went unheard by W12-3 (2026-12-03).
 """
 
 import json
@@ -99,9 +105,10 @@ class Watch:
         self.t.join(30)
 
 
-def job(req, body=b"", timeout=180):
-    """Runs one bench-line request to its end: (frames by kind, the gap frames, the last frame, wall seconds)."""
-    s = socket.create_connection((BOARD, 7373), 10)
+def job(req, body=b"", timeout=180, seen=None, board=None):
+    """Runs one bench-line request to its end: (frames by kind, the gap frames, the last frame, wall seconds). seen,
+    a list, gets (monotonic time, frame) for each frame."""
+    s = socket.create_connection((board or BOARD, 7373), 10)
     s.settimeout(timeout)
     s.sendall((json.dumps(req) + "\n").encode() + body)
     f = s.makefile("rb")
@@ -112,6 +119,8 @@ def job(req, body=b"", timeout=180):
             if not line:
                 break
             d = json.loads(line)
+            if seen is not None:
+                seen.append((time.monotonic(), d))
             k = next(iter(d))
             kinds[k] = kinds.get(k, 0) + 1
             if "bytes" in d:
@@ -130,12 +139,12 @@ def job(req, body=b"", timeout=180):
 NOTHING_LOST = {"stalls": [], "flash_writes": 0, "fifo_losses": 0, "ring_overflows": 0, "bytes_lost": 0}
 
 
-def gated(req, body=b"", timeout=180, allow=None):
+def gated(req, body=b"", timeout=180, allow=None, seen=None):
     """A job between two counter reads, watched: returns what job() does and the counters' differences. allow(lost,
     status) passes losses the job itself explains (a half-duplex board's transmission)."""
     before = Counters(status()[0])
     with Watch() as w:
-        kinds, gaps, last, wall = job(req, body, timeout)
+        kinds, gaps, last, wall = job(req, body, timeout, seen)
     time.sleep(1)  # the status counts the job's last second
     d_after = status()[0]
     after = Counters(d_after)
@@ -260,3 +269,65 @@ def test_dmr_voice_on_time():
     runs, late, early, failed = map(int, t.groups())
     print(f"\ndmr voice: {bursts} bursts, {runs} runs, {late} late, {early} early, {failed} failed")
     assert late == 0 and failed == 0 and runs + early == bursts, lines[-1]
+
+
+FSK4_TX = os.environ.get("RDOF_PERF_FSK4_TX")
+# the request to the stream's header (2026-12-03, a W12: 1.0 s with none and iad; rrc 3.1 s and nxdn 7.4 s while
+# their receivers built whole pulse tables)
+FSK4_HEADER_S = 1.5
+FSK4_LATE_S = 0.4    # the key-up to the keying's t_on and to its first sync
+FSK4_SYNC = "5575f5ff77ff"
+FSK4_SHAPE = {"none": "rc", "iad": "c4fm", "rrc": "rrc", "nxdn": "nxdn"}  # the pulse each filter is exact behind
+
+
+@pytest.mark.parametrize("baud", [2400, 4800])
+@pytest.mark.parametrize("filt", ["none", "iad", "rrc", "nxdn"])
+def test_fsk4_rx_real_time(filt, baud):
+    keyed = bool(FSK4_TX and TX_FREQ)
+    secs = 6 if keyed else 4
+    req = {"op": "rx", "mode": "fsk4", "freq": float(TX_FREQ) if keyed else FREQ, "seconds": secs, "baud": baud,
+           "filter": filt, "shape": FSK4_SHAPE[filt], "sync": FSK4_SYNC,
+           "squelch_over_db": float(os.environ.get("RDOF_PERF_FSK4_SQUELCH_DB", "10"))}
+    seen, tx_seen, out = [], [], {}
+    t_req = time.monotonic()
+
+    def receive():
+        out["r"] = gated(req, timeout=60, seen=seen)
+
+    th = threading.Thread(target=receive)
+    th.start()
+    if keyed:  # about 1.5 s of symbols, 1.5 s into the job: the sync, then random dibits
+        time.sleep(1.5)
+        body = os.urandom(baud * 3 // 2 // 4 - 6).hex()
+        tx = {"op": "tx", "mode": "fsk4", "freq": float(TX_FREQ), "baud": baud, "shape": FSK4_SHAPE[filt],
+              "dev_hz": 2400 if baud == 4800 else 1050, "lead_s": 0.05, "tail_s": 0.05,
+              "power_dbm": float(os.environ.get("RDOF_PERF_TX_DBM", "0")), "max_s": 10, "clip_hz": 4064,
+              "hex": FSK4_SYNC + body}
+        job(tx, timeout=30, seen=tx_seen, board=FSK4_TX)
+    th.join()
+    kinds, gaps, last, wall = out["r"]
+    assert "done" in last, last
+    done = last["done"]
+    header = seen[0][0] - t_req
+    print(f"fsk4 {filt} {baud}: header {header:.2f} s, wall {wall:.2f} s, gap_samples {done.get('gap_samples')}")
+    assert header < FSK4_HEADER_S, f"the header {header:.2f} s after the request: the receiver's setup is slow"
+    assert not gaps and done["gap_samples"] == 0, (gaps[:5], done.get("gap_samples"))
+    assert abs(done["seconds"] - secs) < 0.1, done
+    assert wall < secs + 1.5, f"{wall:.1f} s for {secs} s: not real time"
+    if not keyed:
+        return
+    started = next((t for t, d in tx_seen if "started" in d), None)
+    tx_done = next((t for t, d in tx_seen if "done" in d), None)
+    keyings = [(t, d["keying"]) for t, d in seen if "keying" in d]
+    print("  tx:", [d for _, d in tx_seen if "tx" not in d][-2:])
+    assert started and tx_done, tx_seen[-1:]
+    assert keyings, f"no keying record: {last}"
+    t_rec, k = keyings[0]
+    # the stream's time 0 is about the header's arrival; the key-up about the tx job's started
+    key_t = started - seen[0][0]
+    print(f"  keying t_on {k['t_on']:.3f} (key-up ~{key_t:.3f}), sync_ms {k.get('sync_ms')}, record "
+          f"{t_rec - tx_done:+.2f} s after the tx's done, evm {k.get('evm_pct')}")
+    assert k.get("syncs", 0) >= 1, k
+    assert abs(k["t_on"] - key_t) < FSK4_LATE_S + 0.3, k
+    assert k["sync_ms"] < FSK4_LATE_S * 1000, k
+    assert t_rec - tx_done < 1.0, f"the keying record {t_rec - tx_done:.2f} s after the carrier's end"

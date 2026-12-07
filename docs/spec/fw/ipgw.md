@@ -101,6 +101,10 @@ Nothing matched and NAT off: dropped (`no_route`).
   twice that (at least one). Down is the tighter one: every reply is airtime, and a RadioFoundry radio wants
   250 ms or more between separate transmissions to it, which 2 a second keeps on average (two in a burst can come
   closer; the transmitter's own call setup, §11, spaces them further).
+- **Preambles:** `preambles` (default 0, at most 16) data preamble CSBKs go before each packet down, each counting
+  the bursts still to come (TS 102 361-2's "data content follows"). A radio saving its battery wakes on them, and they
+  take the key-up's loss in place of the header (a W12 loses about its first 30 ms). A packet too long for them all
+  among the 128 bursts gets fewer.
 - **Size:** `max_bytes` (default 1500) either way: at most 3044 up (127 rate 1 blocks, the longest DMR message:
   Blocks to Follow is 7 bits) and 1520 down (127 rate 1/2 blocks: the gateway sends rate 1/2).
 - **Flows:** `max_flows` (default 8, at most `CONFIG_RDOF_IPGW_MAX_SOCKETS`); one closes after `idle_s` (default

@@ -535,17 +535,17 @@ mod tests {
 
     #[test]
     fn dstar_header_fields_and_crc() {
-        let mut v = dheader(b"N4NQV   ", b"CQCQCQ  ");
+        let mut v = dheader(b"N0CALL  ", b"CQCQCQ  ");
         let h = dstar_header(&v).unwrap();
         assert!(h.crc_ok);
-        assert_eq!(cstr(&h.my), "N4NQV   ");
+        assert_eq!(cstr(&h.my), "N0CALL  ");
         assert_eq!(cstr(&h.ur), "CQCQCQ  ");
         assert_eq!(cstr(&h.rpt1), "DIRECT  ");
         assert_eq!(cstr(&h.sfx), "DM32");
         v[30] = b'"';
         let h = dstar_header(&v).unwrap();
         assert!(!h.crc_ok);
-        assert_eq!(cstr(&h.my), "N4N?V   ");
+        assert_eq!(cstr(&h.my), "N0C?LL  ");
         assert!(dstar_header(&v[..40]).is_none());
     }
 
@@ -553,7 +553,7 @@ mod tests {
     fn dstar_relayed_as_heard() {
         let mut r = relay(MODE_DSTAR);
         let mut out = [0u8; 256];
-        let mut hdr = dheader(b"N4NQV   ", b"CQCQCQ  ");
+        let mut hdr = dheader(b"N0CALL  ", b"CQCQCQ  ");
         hdr.extend_from_slice(&[0x01, 0x20]);
         let (c, n, h) = r.heard(DSTAR_HEADER, &hdr, &mut out).unwrap();
         assert_eq!((c, n, h.start, h.send, h.rssi), (DSTAR_HEADER, 41, true, true, 0x120));
@@ -582,7 +582,7 @@ mod tests {
         let mut r = blank();
         rdof_mrelay_init_parrot(&mut r, MODE_DSTAR, store.as_mut_ptr(), store.len());
         let mut out = [0u8; 256];
-        let hdr = dheader(b"N4NQV   ", b"CQCQCQ  ");
+        let hdr = dheader(b"N0CALL  ", b"CQCQCQ  ");
         let (_, n, h) = r.heard(DSTAR_HEADER, &hdr, &mut out).unwrap();
         assert!(h.start && !h.send && n == 0);
         let frames: std::vec::Vec<_> = (0..20).map(|k| dframe(k, Some(5))).collect();
