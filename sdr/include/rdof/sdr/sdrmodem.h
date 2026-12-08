@@ -356,6 +356,11 @@ bool rdof_sdrmodem_lead_from(rdof_sdrmodem_t *m, uint32_t from, const rdof_keyle
  * then the pulls render src from the next one on. Refused (false, why) while DMR is keyed or queued, in duplex or a
  * split role, or where tx_tune can't reach hz. src NULL ends it (at once) and tunes back to SET_FREQ's frequency. */
 bool rdof_sdrmodem_signal(rdof_sdrmodem_t *m, uint32_t hz, const rdof_sig_src_t *src, char *why, size_t cap);
+/* Ends a signal with no tune back: the transmitter stays where the signal put it (a bench's next job may want it
+ * there), until rdof_sdrmodem_tune_back. */
+void rdof_sdrmodem_signal_end(rdof_sdrmodem_t *m);
+/* The transmitter back to SET_FREQ's frequency (what ending a signal does), if SET_FREQ set one. */
+void rdof_sdrmodem_tune_back(rdof_sdrmodem_t *m);
 /* The rate for a signal's source (its rate): tx_fs, or a fast stream's divided down to about 48 kS/s. The pulls spread
  * each of a slower source's samples over tx_fs / its rate of the stream's, linearly. */
 double rdof_sdrmodem_signal_rate(const rdof_sdrmodem_t *m);

@@ -1667,14 +1667,22 @@ static bool keyed_in(const rdof_sdrmodem_t *m, const float *env, const rdof_cf_t
 
 /* ── a signal mode's transmission ── */
 
+void rdof_sdrmodem_tune_back(rdof_sdrmodem_t *m)
+{
+    if (m->tuned && m->io.tx_tune) { /* back where DMR was */
+        double off = 0;
+        if (m->io.tx_tune(m->io.ctx, m->tx_hz, &off))
+            rdof_mod_set_offset(&m->mod, carrier_off(m, (double)m->tx_hz, off));
+    }
+}
+
+void rdof_sdrmodem_signal_end(rdof_sdrmodem_t *m) { m->sig_on = false; }
+
 bool rdof_sdrmodem_signal(rdof_sdrmodem_t *m, uint32_t hz, const rdof_sig_src_t *src, char *why, size_t cap)
 {
     if (!src) {
-        if (m->sig_on && m->tuned && m->io.tx_tune) { /* back where DMR was */
-            double off = 0;
-            if (m->io.tx_tune(m->io.ctx, m->tx_hz, &off))
-                rdof_mod_set_offset(&m->mod, carrier_off(m, (double)m->tx_hz, off));
-        }
+        if (m->sig_on)
+            rdof_sdrmodem_tune_back(m);
         m->sig_on = false;
         return true;
     }

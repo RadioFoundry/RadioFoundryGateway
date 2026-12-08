@@ -892,6 +892,7 @@ static struct {
     /* the hand-back after a job, put off (owner_resume): back-to-back jobs keep the transmitter and the TX LO where
        the last one left it. pending: one is due; txvr: a job set the modem up its own way; busy: a job has it again */
     bool pending, txvr, busy;
+    bool tune_back; /* a signal job left the transmitter on its frequency: back to the modem's at the hand-back */
     double done_at;
 } RP;
 /* A repeater hears on its RX channel. A transceiver hears on any channel the receiver has, and may go where none
@@ -3433,6 +3434,10 @@ static void owner_resume_now(bool txvr)
 {
     const bool was = RP.on;
     RP.on = false;
+    if (RP.tune_back) { /* before the owner starts: a transceiver's start finds it where SET_FREQ put it */
+        RP.tune_back = false;
+        rdof_sdrmodem_tune_back(&R.m);
+    }
 #ifdef RDOF_TIER3
     if (hat_on) {
         if (!rdof_modem_start(&R.client, 1) || !hat_modem_up())
@@ -3478,9 +3483,10 @@ static bool owner_pending(double now)
 {
     if (!RP.pending || RP.busy)
         return false;
-    if (rdof_bl_modem_wanted(BL.bl)) /* the grace counts from the hold's end */
+    const int wanted = rdof_bl_modem_wanted(BL.bl);
+    if (wanted > 0) /* the grace counts from the hold's end */
         RP.done_at = now;
-    if (now - RP.done_at < OWNER_GRACE_S)
+    if (now - RP.done_at < OWNER_GRACE_S || wanted < 0) /* not known: asked again next turn */
         return true;
     const bool txvr = RP.txvr;
     RP.pending = false, RP.txvr = false;
@@ -3715,7 +3721,8 @@ static bool bench_sig_poll(double now)
         }
     }
     if (BS.active && BS.want == 2) {
-        rdof_sdrmodem_signal(&R.m, 0, NULL, BS.why, sizeof BS.why);
+        rdof_sdrmodem_signal_end(&R.m); /* the TX LO stays for a next job: owner_resume_now tunes back */
+        RP.tune_back = true;
         BS.want = 0, BS.active = false;
         bench_power_off();
         pthread_mutex_unlock(&BS.mu);

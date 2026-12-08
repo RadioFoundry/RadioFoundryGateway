@@ -2544,6 +2544,38 @@ static void test_signal(bool slow)
     rdof_sdrmodem_free(&m);
 }
 
+/* A signal's end tunes back to SET_FREQ's frequency; rdof_sdrmodem_signal_end leaves the transmitter where the signal
+ * put it (a bench's next job), until rdof_sdrmodem_tune_back. */
+static uint32_t tb_last;
+static int tb_n;
+static bool tb_tune(void *ctx, uint32_t hz, double *off)
+{
+    tb_last = hz, tb_n++;
+    *off = SG_OFF;
+    return true;
+}
+static void test_signal_tune_back(void)
+{
+    static rdof_sdrmodem_t m;
+    const rdof_sdrmodem_io_t io = {no_reply, NULL, tb_tune, NULL, NULL};
+    CHECK(rdof_sdrmodem_init(&m, &io, SG_FS, SG_FS, false) == 0, "init");
+    m.tuned = true, m.tx_hz = 461087500; /* as SET_FREQ leaves it */
+    sg_src_t s = {SG_FS, SG_N * 18, 0};
+    const rdof_sig_src_t src = {.freq = sg_freq, .done = sg_done, .peak_hz = 2500, .ctx = &s};
+    char why[96];
+    tb_n = 0;
+    CHECK(rdof_sdrmodem_signal(&m, 155100000, &src, why, sizeof why) && tb_n == 1 && tb_last == 155100000,
+          "the signal tunes: %d, %u", tb_n, (unsigned)tb_last);
+    rdof_sdrmodem_signal_end(&m);
+    CHECK(tb_n == 1 && rdof_sdrmodem_signal_state(&m) == 0, "signal_end ends it with no tune: %d", tb_n);
+    rdof_sdrmodem_tune_back(&m);
+    CHECK(tb_n == 2 && tb_last == 461087500, "tune_back: SET_FREQ's frequency, %u", (unsigned)tb_last);
+    CHECK(rdof_sdrmodem_signal(&m, 155100000, &src, why, sizeof why), "signal: %s", why);
+    rdof_sdrmodem_signal(&m, 0, NULL, why, sizeof why);
+    CHECK(tb_n == 4 && tb_last == 461087500, "ending with src NULL tunes back: %d, %u", tb_n, (unsigned)tb_last);
+    rdof_sdrmodem_free(&m);
+}
+
 /* A crystal 2 ppm fast: the signal mode's carrier asked for f / (1 + 2 ppm), as DMR's (rdof_sdrmodem_carrier_ppm) */
 static void test_signal_ppm(void)
 {
@@ -2660,6 +2692,7 @@ int main(void)
     test_write_from_reply();
     test_signal(true);
     test_signal_ppm();
+    test_signal_tune_back();
     test_signal_span();
     test_signal(false);
     for (int full = 0; full < 2; full++) {

@@ -627,7 +627,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, w, now);
 
     /* the modem: a hold, then the other session waits for it and times out */
-    CHECK(!rdof_bl_modem_wanted(bl), "nobody wants the modem yet");
+    CHECK(rdof_bl_modem_wanted(bl) == 0, "nobody wants the modem yet");
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
     CHECK(strstr(out, "\"hold\":true"), "info says a hold keeps the transmitter: %s", out);
@@ -637,7 +637,7 @@ static void test_ops(void)
     rdof_bl_tick(bl, now);
     drain(bl, c, out, sizeof out);
     CHECK(field(out, "held", v, sizeof v) && atoi(v) > 0, "hold: %s", out);
-    CHECK(rdof_bl_modem_wanted(bl), "a hold wants the modem (its owner stays paused)");
+    CHECK(rdof_bl_modem_wanted(bl) == 1, "a hold wants the modem (its owner stays paused)");
     rdof_bl_closed(bl, c, now);
     snprintf(req, sizeof req, "{\"op\": \"hold\", \"session\": \"%s\", \"wait_max\": 2}", id1);
     c = ask(bl, req, now);
@@ -651,7 +651,7 @@ static void test_ops(void)
 
     /* the session's connection closes: its claims and hold go */
     rdof_bl_closed(bl, s2, now + 4);
-    CHECK(!rdof_bl_modem_wanted(bl), "the hold went with its session");
+    CHECK(rdof_bl_modem_wanted(bl) == 0, "the hold went with its session");
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
     CHECK(!strstr(out, "hil-b"), "the session's claims went with it: %s", out);

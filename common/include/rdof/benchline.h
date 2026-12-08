@@ -532,8 +532,9 @@ void rdof_bl_udp_input(rdof_bl_t *bl, uint32_t ip, uint16_t port, const uint8_t 
 bool rdof_bl_wants_bursts(const rdof_bl_t *bl);
 /* Whether a capture is open (the receiver keeps the history then). */
 bool rdof_bl_wants_iq(const rdof_bl_t *bl);
-/* Whether a session holds the modem (a hold) or a request waits for it: its owner may stay paused between jobs. */
-bool rdof_bl_modem_wanted(rdof_bl_t *bl);
+/* Whether a session holds the modem (a hold) or a request waits for it: its owner may stay paused between jobs.
+ * 1 yes, 0 no, -1 not known now (the engine is busy: never waits for it). */
+int rdof_bl_modem_wanted(rdof_bl_t *bl);
 /* The history's cs8 gain (rdof_bl_ring_t.scale) for a front end whose native samples run to native_full_scale (127
  * or 128: an RTL-SDR's 8 bits, 2048: a 12-bit ADC): the ADC's own 8 bits at 1, its low bits, where a bench signal
  * is, for a wider ADC (16 at most: a 16-bit front end keeps the same 24 dB of headroom). 0 or less: not known, 1. */

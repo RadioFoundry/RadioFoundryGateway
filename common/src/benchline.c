@@ -924,11 +924,14 @@ bool rdof_bl_finished(rdof_bl_t *bl, int ci)
 bool rdof_bl_wants_bursts(const rdof_bl_t *bl) { return bl && bl->n_bursts > 0; }
 bool rdof_bl_wants_iq(const rdof_bl_t *bl) { return bl && bl->n_iq > 0; }
 
-bool rdof_bl_modem_wanted(rdof_bl_t *bl)
+int rdof_bl_modem_wanted(rdof_bl_t *bl)
 {
     if (!bl)
-        return false;
-    lock(bl);
+        return 0;
+    /* never waits: the engine holds its lock while it sets a job up (a source rendered: 45-61 ms on a Pluto), and the
+       caller is a transmit loop with 30 ms of lead (2026-12-08) */
+    if (pthread_mutex_trylock(&bl->mu))
+        return -1;
     bool w = bl->holder >= 0;
     for (int i = 0; i < RDOF_BL_CONNS && !w; i++)
         w = bl->c[i].state == C_ACTIVE && bl->c[i].wait == W_MODEM;
