@@ -2548,6 +2548,18 @@ static struct {
     float *nco;       /* [cap][C]: each channel's NCO offset (wideband Hz from the center) */
 } BLH;
 
+/* Where each channel's outputs start meaning where it points now (a wideband sample): a tune re-points one (a tap, its
+ * end, an LO move), and its outputs before the block takes that, and while its filter settles after, are another
+ * frequency's (another port's: a full-scale transient on the simulated block) and no op's history (bl_ch_read). The
+ * instant it takes effect (ch_at, fx_from's count) is known when the tune is applied, its wideband sample when the
+ * instant comes (bench_chan_feed); until then the channel is pending and its tune not done (bl_tune_state). The AFC's
+ * NCO steps don't move it. */
+#define CH_SETTLE_N 1440 /* instants: 30 ms */
+static uint64_t ch_from[RDOF_CHZFX_MAX_CH];
+static long long ch_at[RDOF_CHZFX_MAX_CH];
+static atomic_uint ch_pending; /* a bit a channel */
+static int64_t fx_from(void);
+
 /* The channel hz is in on a receive port: port 2's are its taps' (P2.fx), port 1's the rest */
 static int ch_open_on(int port, double hz, double *bw)
 {
@@ -2573,10 +2585,17 @@ static long bl_ch_read(void *ctx, int c, uint64_t sc, rdof_bl_chs_t *out, long n
     const uint64_t cap = (uint64_t)BLH.cap, first = BLH.n > cap ? BLH.n - cap : 0;
     *next = BL.ring.w;
     *oldest = first < BLH.n ? BLH.sc[first % cap] : BL.ring.w;
-    if (*oldest < TU.hist_from) /* the history from before the LO moved isn't this window's */
-        *oldest = TU.hist_from;
-    if (sc < TU.hist_from)
-        sc = TU.hist_from;
+    uint64_t from = TU.hist_from > ch_from[c] ? TU.hist_from : ch_from[c]; /* the history from before the LO moved
+                                                 isn't this window's, nor a channel's from before a tune pointed it
+                                                 where it is */
+    if (atomic_load(&ch_pending) >> c & 1 && from < BL.ring.w) /* the block not on it yet: nothing from before now */
+        from = BL.ring.w;
+    if (*oldest < from)
+        *oldest = from;
+    if (*next < from) /* none before it to come: an op starts there, its length whole */
+        *next = from;
+    if (sc < from)
+        sc = from;
     uint64_t lo = first, hi = BLH.n; /* the first instant at or after sc: they run in order */
     while (lo < hi) {
         const uint64_t mid = lo + (hi - lo) / 2;
@@ -2618,6 +2637,12 @@ static void bench_chan_feed(int k)
         pthread_mutex_lock(&BL.mu);
     for (int i = 0; i < k; i++) {
         const long long at = FX.base + FX.turn + i;
+        const unsigned pend = atomic_load(&ch_pending);
+        for (int c = 0; pend && c < FX.C; c++) /* a re-pointed channel's outputs mean where it points from here */
+            if (pend >> c & 1 && ch_at[c] <= at) {
+                ch_from[c] = BL.ring.w + (uint64_t)i * FX.step;
+                atomic_fetch_and(&ch_pending, ~(1u << c));
+            }
         for (int c = 0; c < FX.C; c++) { /* the NCO steps as they take effect, kept or not */
             struct fx_nco *q = &FX.nco[c];
             while (q->n && q->q[0].from <= at) {
@@ -4755,6 +4780,10 @@ static void on_burst(void *ctx, int c, const rdof_sdr_burst_t *b, double t)
 /* Channel c mixed from where CH says, against the center now, its correction its frequency's (--ppm) */
 static void chan_point(int c)
 {
+    if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH) {
+        ch_at[c] = fx_from() + CH_SETTLE_N;
+        atomic_fetch_or(&ch_pending, 1u << c);
+    }
     const double off = CH[c].freq_hz - R.rx.center_hz;
     if (FX.on)
         FX.off[c] = off; /* fx_correction takes it to the block with the correction */
@@ -5180,7 +5209,9 @@ static int bl_tune_state(void *ctx, int rx_port, char *why, size_t cap)
     (void)ctx;
     pthread_mutex_lock(&TU.mu);
     const bool two = rx_port == 2;
-    const int st = (two ? P2.want : TU.want) ? 0 : two ? P2.state : TU.state;
+    int st = (two ? P2.want : TU.want) ? 0 : two ? P2.state : TU.state;
+    if (st == 1 && atomic_load(&ch_pending)) /* applied, the block not on it yet (ch_from) */
+        st = 0;
     snprintf(why, cap, "%s", two ? P2.why : TU.why);
     pthread_mutex_unlock(&TU.mu);
     return st;

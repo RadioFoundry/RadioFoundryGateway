@@ -145,7 +145,15 @@ try:
         check(ready is not None and done(out).get("samples", 0) > 40000 and len(iq) > 160000,
               "capture on port %d: %d bytes: %s" % (port, len(iq), json.dumps(out[-1:])[:300]))
     p1, p2 = power(caps[1][1]), power(caps[2][1])
-    check(p2 > 10 * max(p1, 1e-9), "port 2's capture hears port 2's carrier, port 1's none: %.1f against %.1f" % (p2, p1))
+    # port 1's tap borrows the channel port 2's tap just left at the same frequency: none of its outputs from before
+    # the block takes the tap may come (port 2's carrier, and the block's full-scale transient as it re-points: 2e9
+    # in port 1's first 20 ms before rdofradio's ch_from). What's left on port 1 is its own bursts 25 kHz away through
+    # the channel's skirt, a key-on's splatter the most: about 27 dB under port 2 (400-500x; 100x leaves margin)
+    first = power(caps[1][1][:960 * 4])
+    check(len(caps[1][1]) == 48000 * 4, "port 1's capture whole: %d bytes" % len(caps[1][1]))
+    check(p2 > 100 * max(p1, 1e-9) and p2 > 100 * max(first, 1e-9),
+          "port 2's capture hears port 2's carrier, port 1's none: %.3g against %.3g (its first 20 ms %.3g)"
+          % (p2, p1, first))
     check(abs(b.info()["window"]["center"] - center0) < 1e-6, "the center stayed: %s" % b.info()["window"]["center"])
     for mode in ("fm", "fsk4"):
         out = b.ask({"op": "rx", "mode": mode, "freq": F2, "rx_port": 2, "seconds": 1}, 12)[0]
