@@ -37,7 +37,7 @@ So the gateway becomes a Homebrew client: the same `DMRD` bursts it sends HBlink
 | Peer ID | any ID the master's patterns allow | a registered ID. Hotspot: the owner's 7-digit DMR ID plus a 2-digit suffix 01..99 (9 digits, more than 24 bits). Repeater: a 6-digit ID registered with BrandMeister, with its own device password |
 | Same ID twice | allowed | one login per ID: a second login with that ID replaces the first. Several paths need several IDs |
 | Talkgroups | the master's routing rules | dynamic: keying a TG subscribes the slot for a while. Static: set in SelfCare or through BrandMeister's API. TG 4000 drops the dynamic ones |
-| Simplex | slots `'4'` in `DMRC` | a simplex hotspot is "slot 0" for statics; check on the first login which slot its `DMRD` carry |
+| Simplex | slots `'4'` in `DMRC` | SelfCare statics and auto-static use slot 0; Homebrew (DL5DI) DMO `DMRD` carry an unset slot bit ([wiki correction](https://wiki.brandmeister.network/index.php/Homebrew_repeater_protocol)) |
 | Services | the master's | 9990 parrot (private call), 262993 SMS / APRS gateway, 4000 unlink |
 | Source IDs | anything | registered DMR IDs expected (check what happens to others) |
 
@@ -209,14 +209,14 @@ Steps 1-7 and 10-11 are done (commits from 2026-11-06); 8 has one open item, 9 i
    as it does MQTT's.
 5. **Peers on the board.** Done: `roam_hblink.c` and `sdr_hblink.c`.
 6. **rdofradio.** Done: `rdofradio_net.c`.
-7. **Slots.** Done: a simplex login (slots `'4'`) sends its `DMRD` up on slot 2 (`rdof_hb_peer_up`), as a simplex
-   hotspot does, and transmits what comes down on its own channel whatever the slot. A repeater maps slot to slot:
-   a call from the master goes out only on the slot it came down on, whatever the repeater's slot policies carry
-   (`rdof_siteroute_burst`; until 2026-11-23 it went to every slot whose policy carried the talkgroup, so with `"*"`
-   on both, each call went out, and into last heard, twice). One the master sends down on both slots (a talkgroup on
-   both there) goes out on both, even when both copies have one stream ID. A Tier III site plays it once (tier3.md
-   §5.11).
-   Check on the first real login that BrandMeister sends down on slot 2.
+7. **Slots.** Done: a simplex login (slots `'4'`) on the 2015 dialect clears the `DMRD` slot bit (`rdof_hb_peer_up`),
+   as BrandMeister's Homebrew DMO rule requires (SelfCare slot 0 / auto-static). An HBlink-dialect simplex login
+   still forces slot 2. Either way the gateway transmits what comes down on its own channel whatever the slot. A
+   repeater maps slot to slot: a call from the master goes out only on the slot it came down on, whatever the
+   repeater's slot policies carry (`rdof_siteroute_burst`; until 2026-11-23 it went to every slot whose policy
+   carried the talkgroup, so with `"*"` on both, each call went out, and into last heard, twice). One the master
+   sends down on both slots (a talkgroup on both there) goes out on both, even when both copies have one stream ID.
+   A Tier III site plays it once (tier3.md §5.11).
 8. **Data.** BrandMeister answers confirmed data itself (§7). The gaps found against the capture (2026-11-06), and
    where they stand:
    - Done: a rate 3/4 block the trellis corrected counted as bad (`fec_ok` was `errors == 0`); CRC-9 and CRC-32
@@ -256,10 +256,10 @@ Tests:
   tests' fake radio. It plays a radio's calls and texts into `rdofradio --allow-tx --mmdvm <pty> --config ...`
   (`--call 9990:private:3`, `--call 91:group:2`, `--text 262993:hi`) and logs every burst rdofradio has it send,
   decoded (slot, kind, LC or header addresses, the embedded LC). With `fakebm` on 127.0.0.1 this checks the login,
-  calls up on slot 2, the parrot's echo and the TMS ACK and answer back on RF. A group call goes up only when the
-  path carries the TG (`tg` or `ptt`; none by default; a repeater's slots don't take `defaults`, so each slot needs
-  its own). `fakemodem --kind mmdvm` is a duplex modem, and `--slot 1|2` sets the slot of the calls and texts after
-  it: a repeater on it checks both slots.
+  calls up (DL5DI DMO: slot bit unset; HBlink dialect: slot 2), the parrot's echo and the TMS ACK and answer back on
+  RF. A group call goes up only when the path carries the TG (`tg` or `ptt`; none by default; a repeater's slots
+  don't take `defaults`, so each slot needs its own). `fakemodem --kind mmdvm` is a duplex modem, and `--slot 1|2`
+  sets the slot of the calls and texts after it: a repeater on it checks both slots.
 - **Duplex, no RF (2026-11-06):** rdofradio as a repeater (438.75 in, 438.25 out) on `fakemodem --kind mmdvm`, and
   a simplex hotspot beside it, both logged in to `fakebm`. The repeater's `RPTC`: RX 438750000, TX 438250000, slots
   `3`, package MMDVM. A private call to 9990 on each slot went up on that slot and came back on it; a text to 262993
@@ -270,6 +270,9 @@ Tests:
   with the results written here. For the first build, in order: rdofradio as one simplex hotspot (a spare 9-digit
   hotspot ID) with the bench's radios (parrot 9990, a TG, a private call, an SMS to 262993); then two simplex
   logins at once; then a W12; then a repeater (a duplex login: slots `3`, its RX and TX).
+- **DMO slot bit (2026-12-07):** an ESP32-S3 simplex hotspot on port 62030. With uplink forced to slot 2, SelfCare
+  static TG 91 on slot 0 had downlink, but keyed talkgroups filed as dynamics on slot 1/2 with no usable auto-static.
+  Clearing the DL5DI slot bit made keyed TGs auto-static on slot 0 and brought network audio back.
 
 ## 7. Observed: a radio's text message through a BrandMeister hotspot (2026-11-06)
 
@@ -349,7 +352,6 @@ What the gateway takes from it:
 
 ## 8. Open questions
 
-- Which slot a simplex hotspot's `DMRD` use, both ways.
 - On port 62031 (HBlink's dialect) BrandMeister takes only package `MMDVM`, and refused software `RadioFoundry
   Gateway hotspot` with `MMDVM`, power 21 and our own location and description (2026-11-06). Port 62030 took our own
   IDs (§3.1); whether it checks anything else in `RPTC` is open.
