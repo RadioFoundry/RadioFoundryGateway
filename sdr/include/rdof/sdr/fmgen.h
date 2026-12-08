@@ -91,6 +91,12 @@ typedef struct {
     uint64_t seg_at, seg_len;   /* the segment's first sample, its length */
     uint32_t ph[RDOF_FMG_TONES];
     double sweep_ph;
+    /* phase increments by frequency, remembered (inc_of's double division costs an MCU without double hardware
+     * several us a sample): a tone segment's, DTMF's eight, FSK's two */
+    float inc_hz[8];
+    uint32_t inc_v[8];
+    uint8_t inc_n, inc_next;
+    uint64_t q_at, q_next;      /* the program's sample for render's next pos (q_at), counted on: no 64-bit modulo */
     uint32_t fsk_bit;           /* fsk: the bit playing */
     bool fsk_tone;              /* fsk: mark */
     uint32_t rng;
@@ -123,6 +129,8 @@ int rdof_fmg_init(rdof_fmg_t *g, const rdof_fmg_cfg_t *c, double fs, int16_t *ri
 double rdof_fmg_seconds(const rdof_fmg_cfg_t *c);
 /* The largest deviation it can ask for, Hz (with pre-emphasis, at a segment's highest tone). */
 double rdof_fmg_peak_hz(const rdof_fmg_cfg_t *c);
+/* The highest frequency in the deviation (Hz) at output rate fs: the program's and the subaudio's (noise: fs / 2). */
+double rdof_fmg_bw_hz(const rdof_fmg_cfg_t *c, double fs);
 /* The next n samples: deviation (Hz) and envelope (0..1). Returns how many of them are keyed (the rest are zeros:
  * the end). */
 int rdof_fmg_render(rdof_fmg_t *g, float *dev_hz, float *env, int n);

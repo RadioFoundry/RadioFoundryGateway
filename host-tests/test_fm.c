@@ -163,6 +163,18 @@ static void t_generator(void)
     CHECK(!rdof_fmg_check(&c), "a tone with CTCSS");
     NEAR(rdof_fmg_seconds(&c), 1.2 + RDOF_FMG_RAMP_S, 1e-6, "length");
     NEAR(rdof_fmg_peak_hz(&c), 3000, 1e-3, "peak");
+    NEAR(rdof_fmg_bw_hz(&c, FS), 1000, 1e-3, "band: the tone");
+    {
+        rdof_fmg_cfg_t b = c;
+        b.seg[b.nseg++] = (rdof_fmg_seg_t){.kind = RDOF_FMG_FSK, .level = 1, .hz = {1200, 2200}, .baud = 1200, .n = 8};
+        NEAR(rdof_fmg_bw_hz(&b, FS), 3400, 1e-3, "band: AFSK to its first null past 2200");
+        b.seg[b.nseg++] = (rdof_fmg_seg_t){.kind = RDOF_FMG_NOISE, .level = 0.1f, .seconds = 1};
+        NEAR(rdof_fmg_bw_hz(&b, FS), FS / 2, 1e-3, "band: noise is white");
+        b = c;
+        b.nseg = 0;
+        b.sub = RDOF_FMG_SUB_DCS;
+        NEAR(rdof_fmg_bw_hz(&b, FS), 3 * RDOF_FMG_DCS_BAUD, 1e-3, "band: DCS alone");
+    }
     rdof_fmg_t g;
     CHECK(rdof_fmg_init(&g, &c, FS, NULL, 0) == 0, "init");
     float dev[4800], env[4800];

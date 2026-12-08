@@ -157,8 +157,12 @@ static bool iq_now(void *ctx) { return sig_iq; }
 static volatile bool sig_on;
 static bool continuous(void *ctx) { return sig_on; }
 
-static const rdof_fe_tx_source_t source = {pull_iq,     pull_freq,   NULL, try_pull_freq, iq_now, try_pull_iq,
-                                           carrier_off, continuous};
+/* The bench signal's band (rdof_sig_src_t.bw_hz), set as sig_on is */
+static volatile double sig_bw;
+static double freq_bw(void *ctx) { return sig_bw; }
+
+static const rdof_fe_tx_source_t source = {pull_iq,     pull_freq,   NULL,       try_pull_freq, iq_now, try_pull_iq,
+                                           carrier_off, continuous, freq_bw};
 
 /* A frequency no receive channel hears is still one the modem may transmit on (a bench job's, a bench.tx band's):
  * it hears nothing there. A -1 would NAK the SET_FREQ ("isn't one of the SDR's channels"). */
@@ -365,6 +369,7 @@ const char *sdr_modem_bench_signal(uint32_t hz, const rdof_sig_src_t *src, char 
         no = why;
     sig_iq = !no && mdm && rdof_sdrmodem_signal_iq(mdm);
     sig_on = !no && src != NULL;
+    sig_bw = sig_on && src->freq ? src->bw_hz : 0;
     GIVE();
     if (no && no != why)
         snprintf(why, cap, "%s", no);

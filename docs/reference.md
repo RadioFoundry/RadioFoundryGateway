@@ -406,6 +406,7 @@ internal RAM (DIRAM and IRAM, statically) goes over the profile's budget in `too
 
 | Build | Date | App image | Free in its slot | DIRAM used (of 334 KB) |
 |---|---|---|---|---|
+| `16mb` + `w12` (the Rust modules) | 2026-12-08 | 2587 KB | 1.5 MB of 4 MB | 186 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-26 | 2555 KB | 1.5 MB of 4 MB | 185 KB |
 | `16mb` + `w12` + `lab` | 2026-11-26 | 2574 KB | 1.5 MB of 4 MB | 187 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-25 | 2571 KB | 1.5 MB of 4 MB | 188 KB |
@@ -864,9 +865,11 @@ Modes, by the settings' `sample_rate`:
 - **Hum on FM transmit:** the W12's signal carries 120 Hz (twice the mains) at UHF-low: about 15% AM, and FM lines
   of 30-40 Hz at 461 MHz but 3-4 Hz at 438.8 MHz; none at 915 MHz. A plain carrier has it too, so it isn't the
   transmit software (R2.43, R2.44). Open: a battery-only board.
-- **FM without seams (lab only):** the PLL's word written from a DMA ring the SPI loops over carries FM with no
-  FIFO, so no seam clicks and no deviation limit, for under 1% of a core at 8-16 kS/s (R3.64, R3.65). The
-  transmit path doesn't use it yet; FM there is still frequency samples.
+- **FM without seams:** a long key-up whose signal fits in 4 kHz (the source's `bw_hz`: a tone, CTCSS or DCS,
+  AFSK, DTMF) goes out as a carrier whose PLL word a DMA ring the SPI loops over rewrites at 16 kS/s, each word the
+  mean of three 48 kS/s frequency samples: no FIFO, so no seams and no deviation steps. The ring costs about 2% of
+  a core; the whole key-up about 27%, mostly the signal generator. Wider signals, DMR and I/Q, or no internal DMA
+  memory for the ring, go as frequency or I/Q samples in runs (R3.64-R3.66).
 
 `CONFIG_RDOF_SDR_LR2021` builds it; "LR2021 pins and options" in menuconfig defaults to the W12's pins: NSS 8, SCK 9,
 MOSI 10, MISO 11, NRESET 12, BUSY 13, IRQ (DIO7) 7, PA_EN 4, SPI at 16 MHz (20 and 26.67 MHz read clean, R2.23;
