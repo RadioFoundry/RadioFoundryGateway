@@ -277,11 +277,13 @@ static void board_setup(void)
 }
 
 #if CONFIG_RDOF_LR2021_LAB
-/* The RF switch for a frequency, for the experiments (the session sets its own). */
+/* The RF switch for a frequency, for the experiments (the session sets its own): always the bypass, never the
+ * GC1109's PA near the bench. */
 static void rf_switch(double hz)
 {
+    (void)hz;
     uint8_t dio[LR2021_BOARD_RFSW_MAX], modes[LR2021_BOARD_RFSW_MAX], f[12];
-    const int n = lr2021_board_rfsw(&st.board, hz, dio, modes);
+    const int n = lr2021_board_rfsw_path(&st.board, false, dio, modes);
     for (int i = 0; i < n; i++) {
         cmd(f, lr2021_cmd_set_dio_function(f, dio[i], LR2021_DIO_RF_SWITCH, 0));
         cmd(f, lr2021_cmd_set_dio_rf_switch(f, dio[i], modes[i]));
@@ -2006,7 +2008,7 @@ static size_t tx_pull(void *ctx, uint8_t *buf, size_t max)
 }
 
 int fe_lr2021_tx_mode(const lr2021_tx_setup_t *s, const uint8_t *data, size_t n, uint32_t timeout, int max_ms,
-                      lr2021_tx_stream_stats_t *stats, int *setup_ok)
+                      int chunk, lr2021_tx_stream_stats_t *stats, int *setup_ok)
 {
     if (!st.dev || !st.held)
         return -1;
@@ -2021,6 +2023,7 @@ int fe_lr2021_tx_mode(const lr2021_tx_setup_t *s, const uint8_t *data, size_t n,
     UBaseType_t prio = uxTaskPriorityGet(NULL);
     vTaskPrioritySet(NULL, 24);
     lock();
+    rf_switch(s->freq_hz); /* the board's front end in TX for it (the session's own isn't set on a held chip) */
     esp_err_t e = ESP_OK;
     for (int i = 0; i < nf && e == ESP_OK; i++)
         if ((e = cmd(frames[i], lens[i])) == ESP_OK)
@@ -2035,6 +2038,7 @@ int fe_lr2021_tx_mode(const lr2021_tx_setup_t *s, const uint8_t *data, size_t n,
             .run_bytes = s->mode == LR2021_TX_CW ? 0 : (uint32_t)s->n * (uint32_t)(bps ? bps : 1),
             .bytes_per_s = s->mode == LR2021_TX_FSK4 ? s->rate / 8 : s->rate * (uint32_t)bps,
             .max_ms = max_ms,
+            .chunk = chunk,
             .buf = buf,
             .buf_len = sizeof buf,
         };
@@ -2043,6 +2047,61 @@ int fe_lr2021_tx_mode(const lr2021_tx_setup_t *s, const uint8_t *data, size_t n,
     unlock();
     vTaskPrioritySet(NULL, prio);
     return e == ESP_OK ? 0 : failed("TX", e);
+}
+
+/* FM by the PLL's word (spec R3.30): a carrier (SetTxTestMode, no FIFO, no runs), then the word written at rate
+ * from dev (Hz off s->freq_hz, n of them), each write timed on esp_timer, then standby. Lab: the seams and the
+ * deviation limit of frequency samples don't apply. */
+int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, uint32_t rate, fe_lr2021_pll_fm_t *r)
+{
+    if (!st.dev || !st.held || !rate)
+        return -1;
+    EXT_RAM_BSS_ATTR static uint8_t frames[LR2021_TX_FRAMES_MAX][LR2021_TX_FRAME_MAX];
+    size_t lens[LR2021_TX_FRAMES_MAX];
+    lr2021_tx_setup_t c = *s;
+    c.mode = LR2021_TX_CW;
+    const int nf = lr2021_tx_frames(&c, frames, lens);
+    memset(r, 0, sizeof *r);
+    if (nf < 0) {
+        snprintf(st.error, sizeof st.error, "bad TX setup");
+        return -1;
+    }
+    UBaseType_t prio = uxTaskPriorityGet(NULL);
+    vTaskPrioritySet(NULL, 24);
+    lock();
+    rf_switch(c.freq_hz);
+    esp_err_t e = ESP_OK;
+    for (int i = 0; i < nf && e == ESP_OK; i++)
+        e = cmd(frames[i], lens[i]);
+    uint8_t f[16];
+    if (e == ESP_OK)
+        e = cmd(f, lr2021_tx_start_frame(&c, f, 0));
+    if (e == ESP_OK) {
+        const int64_t t0 = esp_timer_get_time() + 200;
+        for (size_t i = 0; i < n && e == ESP_OK; i++) {
+            const int64_t due = t0 + (int64_t)i * 1000000 / rate;
+            int64_t now;
+            while ((now = esp_timer_get_time()) < due)
+                ;
+            const int late = (int)(now - due);
+            if (late > r->late_max_us)
+                r->late_max_us = late;
+            r->late_sum_us += late;
+            e = cmd(f, lr2021_cmd_retune(f, (uint32_t)((int64_t)c.freq_hz + dev[i])));
+            const int w = (int)(esp_timer_get_time() - now);
+            if (w > r->write_max_us)
+                r->write_max_us = w;
+            r->write_sum_us += w;
+            r->sent++;
+            if ((i & 4095) == 4095)
+                vTaskDelay(1); /* the idle task's watchdog: one tick each 4096 writes */
+        }
+        r->air_us = esp_timer_get_time() - t0;
+    }
+    cmd(f, lr2021_cmd_u8(f, LR2021_SET_STANDBY, 0));
+    unlock();
+    vTaskPrioritySet(NULL, prio);
+    return e == ESP_OK ? 0 : failed("PLL FM", e);
 }
 
 /* One packet with the chip's modem (lr2021_packet_send / _receive) on the held chip, set up by fe_lr2021_seq first. */
