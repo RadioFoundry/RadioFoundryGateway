@@ -12,6 +12,7 @@
 #include "driver/gpio.h"
 #include "esp_timer.h"
 #include "driver/spi_master.h"
+#include "esp_private/spi_master_internal.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -27,6 +28,7 @@ typedef struct {
     SemaphoreHandle_t irq_sem; /* given by the IRQ pin's rising edge */
     uint32_t bounces;          /* transfers whose rx the SPI driver had to bounce */
     uint32_t worst_us;         /* the longest transfer since lr2021_hal_esp_worst_us last asked */
+    int input_delay_ns;        /* the last set_clock's, to put the device back after an SCT run */
 } esp_hal_t;
 
 static IRAM_ATTR lr2021_err_t xfer(void *ctx, const uint8_t *tx, uint8_t *rx, size_t len, size_t rx_len)
@@ -102,8 +104,64 @@ static lr2021_err_t set_clock(void *ctx, int hz, int input_delay_ns)
         h->spi = NULL;
     }
     h->cfg.clock_hz = hz;
+    h->input_delay_ns = input_delay_ns;
     return add_device(h, hz, input_delay_ns);
 }
+
+static esp_err_t bus_init(esp_hal_t *h, int max_transfer_sz)
+{
+    spi_bus_config_t bus = {.mosi_io_num = h->cfg.mosi, .miso_io_num = h->cfg.miso, .sclk_io_num = h->cfg.sck,
+                            .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = max_transfer_sz};
+    return spi_bus_initialize(h->cfg.spi_host, &bus, SPI_DMA_CH_AUTO);
+}
+
+#if SOC_SPI_SCT_SUPPORTED
+/* The bus again with descs DMA descriptors (each segment of an SCT takes two: its conf buffer and its frame) and a
+ * half-duplex device, which SCT mode needs; the normal device and bus back at the end. */
+esp_err_t lr2021_hal_esp_sct_begin(lr2021_hal_t *hal, int descs, int queue, int cmd_bits, int addr_bits,
+                                  spi_device_handle_t *dev, int *step)
+{
+    esp_hal_t *h = hal->ctx;
+    *dev = NULL;
+    *step = 0;
+    if (!h->own_bus || !h->spi)
+        return ESP_ERR_INVALID_STATE;
+    esp_err_t e = spi_bus_remove_device(h->spi);
+    if (e != ESP_OK)
+        return e;
+    h->spi = NULL;
+    *step = 1;
+    if ((e = spi_bus_free(h->cfg.spi_host)) != ESP_OK)
+        return e;
+    *step = 2;
+    if ((e = bus_init(h, descs * 4092)) != ESP_OK)
+        return e;
+    *step = 3;
+    spi_device_interface_config_t c = {.mode = 0, .clock_speed_hz = h->cfg.clock_hz, .spics_io_num = h->cfg.nss,
+                                       .queue_size = queue, .cs_ena_pretrans = 1, .flags = SPI_DEVICE_HALFDUPLEX,
+                                       .command_bits = (uint8_t)cmd_bits, .address_bits = (uint8_t)addr_bits};
+    if ((e = spi_bus_add_device(h->cfg.spi_host, &c, dev)) != ESP_OK)
+        return e;
+    *step = 4;
+    return spi_bus_multi_trans_mode_enable(*dev, true);
+}
+
+esp_err_t lr2021_hal_esp_sct_end(lr2021_hal_t *hal, spi_device_handle_t dev)
+{
+    esp_hal_t *h = hal->ctx;
+    if (dev) {
+        spi_bus_multi_trans_mode_enable(dev, false);
+        spi_bus_remove_device(dev);
+    }
+    if (h->spi)
+        return ESP_OK; /* _sct_begin failed before it took the device */
+    spi_bus_free(h->cfg.spi_host); /* fails harmlessly when _sct_begin's own free failed or came after */
+    esp_err_t e = bus_init(h, MAX_FIFO_FRAME);
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE)
+        return e;
+    return add_device(h, h->cfg.clock_hz, h->input_delay_ns);
+}
+#endif
 
 static void hal_close(void *ctx)
 {
@@ -155,9 +213,7 @@ lr2021_err_t lr2021_hal_esp_open(const lr2021_esp_cfg_t *cfg, lr2021_hal_t *hal)
     gpio_set_level(cfg->nreset, 1);
     esp_err_t e = ESP_OK;
     if (!cfg->bus_initialized) {
-        spi_bus_config_t bus = {.mosi_io_num = cfg->mosi, .miso_io_num = cfg->miso, .sclk_io_num = cfg->sck,
-                                .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = MAX_FIFO_FRAME};
-        e = spi_bus_initialize(cfg->spi_host, &bus, SPI_DMA_CH_AUTO);
+        e = bus_init(h, MAX_FIFO_FRAME);
         h->own_bus = e == ESP_OK;
     }
     if (e == ESP_OK)

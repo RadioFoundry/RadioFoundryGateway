@@ -779,7 +779,7 @@ static esp_err_t post_lr2021_packet(httpd_req_t *req)
 }
 
 /* POST /api/lr2021/txmode?mode=cw|freq|phase|iqphase|polar|fsk4&hz=&calib=&dbm=&ramp=&duty=&slices=&fallback=
- *   &rate=&fdev=&shape=&rxbw=&n=&timeout=&max_ms=&chunk=&pll=  plus, for polar, float=1&rmin=&peak=&table=w12|none, and for
+ *   &rate=&fdev=&shape=&rxbw=&n=&timeout=&max_ms=&chunk=&pll=&how=&seg=&gap=&head=  plus, for polar, float=1&rmin=&peak=&table=w12|none, and for
  *   fsk4, dmr=1. The driver's TX modes (lr2021_tx.h) on the held chip; the body is the FIFO bytes (whole runs of n
  *   samples), or for float=1 float32 I then Q that the board turns into polar samples itself. */
 static esp_err_t post_lr2021_txmode(httpd_req_t *req)
@@ -791,7 +791,7 @@ static esp_err_t post_lr2021_txmode(httpd_req_t *req)
                            .rx_bw = 0x1C};
     double dbm = -9.5, rmin = 0.2, peak = 0;
     uint32_t timeout = 64000;
-    int max_ms = 5000, is_float = 0, dmr = 0, table = 1, chunk = 0, pll = 0;
+    int max_ms = 5000, is_float = 0, dmr = 0, table = 1, chunk = 0, pll = 0, how = 0, seg = 0, gap = 0, head = 1;
     if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK) {
 #define NUM(name) (httpd_query_key_value(q, name, v, sizeof v) == ESP_OK)
         if (NUM("mode")) {
@@ -821,6 +821,10 @@ static esp_err_t post_lr2021_txmode(httpd_req_t *req)
         if (NUM("dmr")) dmr = atoi(v);
         if (NUM("chunk")) chunk = atoi(v);
         if (NUM("pll")) pll = atoi(v);
+        if (NUM("how")) how = atoi(v);
+        if (NUM("seg")) seg = atoi(v);
+        if (NUM("gap")) gap = atoi(v);
+        if (NUM("head")) head = atoi(v);
 #undef NUM
     }
     s.power_code = lr2021_tx_power_code(dbm);
@@ -835,15 +839,19 @@ static esp_err_t post_lr2021_txmode(httpd_req_t *req)
         if (!b)
             return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body: int16 Hz, 1 byte to 256 KB");
         static fe_lr2021_pll_fm_t r;
-        const int rc = fe_lr2021_pll_fm(&s, (const int16_t *)b, req->content_len / 2, (uint32_t)pll, &r);
+        const int rc = fe_lr2021_pll_fm(&s, (const int16_t *)b, req->content_len / 2, (uint32_t)pll, how, seg, gap,
+                                        head, &r);
         free(b);
-        char j[320];
+        char j[512];
         snprintf(j, sizeof j,
                  "{\"ok\":%s,\"error\":\"%s\",\"sent\":%u,\"late_max_us\":%d,\"late_mean_us\":%.1f,"
-                 "\"write_max_us\":%d,\"write_mean_us\":%.1f,\"air_us\":%lld}\n",
+                 "\"write_max_us\":%d,\"write_mean_us\":%.1f,\"air_us\":%lld,\"cpu_us\":%lld,\"scts\":%u,"
+                 "\"gap\":%d,\"busy_seen\":%u,\"busy_max_ns\":%d,\"busy_mean_ns\":%.0f,\"status\":\"0x%04x\",\"step\":%d,\"esp_err\":\"%s\",\"rate\":%.1f}\n",
                  rc ? "false" : "true", rc ? fe_lr2021_error() : "", r.sent, r.late_max_us,
                  r.sent ? (double)r.late_sum_us / r.sent : 0.0, r.write_max_us,
-                 r.sent ? (double)r.write_sum_us / r.sent : 0.0, (long long)r.air_us);
+                 r.sent ? (double)r.write_sum_us / r.sent : 0.0, (long long)r.air_us, (long long)r.cpu_us, r.scts,
+                 r.gap, r.busy_seen, r.busy_max_ns, r.busy_seen ? (double)r.busy_sum_ns / r.busy_seen : 0.0,
+                 (unsigned)r.status, r.step, esp_err_to_name(r.esp_err), r.rate_x10 / 10.0);
         httpd_resp_set_type(req, "application/json");
         return httpd_resp_sendstr(req, j);
     }

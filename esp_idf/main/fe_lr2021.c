@@ -28,6 +28,13 @@
 #include "app.h"
 #include "driver/gpio.h"
 #include "esp_attr.h"
+#include "esp_cpu.h"
+#include "esp_private/gdma.h"
+#include "esp_private/spi_common_internal.h"
+#include "esp_private/spi_master_internal.h"
+#include "hal/dma_types.h"
+#include "hal/gdma_ll.h"
+#include "hal/spi_ll.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
@@ -2052,7 +2059,323 @@ int fe_lr2021_tx_mode(const lr2021_tx_setup_t *s, const uint8_t *data, size_t n,
 /* FM by the PLL's word (spec R3.30): a carrier (SetTxTestMode, no FIFO, no runs), then the word written at rate
  * from dev (Hz off s->freq_hz, n of them), each write timed on esp_timer, then standby. Lab: the seams and the
  * deviation limit of frequency samples don't apply. */
-int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, uint32_t rate, fe_lr2021_pll_fm_t *r)
+/* how 1: the frame alone (no status read after it), then BUSY timed on the CPU's cycle counter: up to 2 us for it to
+ * rise, then until it drops. */
+static esp_err_t pll_raw(const uint8_t *f, size_t len, fe_lr2021_pll_fm_t *r)
+{
+    esp_err_t e = lr2021_send(st.dev, f, len);
+    if (e != ESP_OK)
+        return e;
+    const uint32_t mhz = esp_rom_get_cpu_ticks_per_us(), c0 = esp_cpu_get_cycle_count();
+    int b;
+    while (!(b = st.hal.busy(st.hal.ctx)) && esp_cpu_get_cycle_count() - c0 < 2 * mhz)
+        ;
+    if (!b)
+        return ESP_OK;
+    while (st.hal.busy(st.hal.ctx) && esp_cpu_get_cycle_count() - c0 < 1000 * mhz)
+        ;
+    const int ns = (int)((uint64_t)(esp_cpu_get_cycle_count() - c0) * 1000 / mhz);
+    r->busy_seen++;
+    r->busy_sum_ns += ns;
+    if (ns > r->busy_max_ns)
+        r->busy_max_ns = ns;
+    return ESP_OK;
+}
+
+/* how 2: the words go out as SPI segmented transfers (SCT): seg frames a transfer, the peripheral's DMA sends them
+ * gap APB clocks apart with NSS high between, the task asleep. A frame is WriteRegMem32's opcode in the command phase,
+ * the PLL register in the address phase and the word as the data: SCT's one DMA stream carries each segment's conf
+ * buffer and then its data, and data that isn't a multiple of 4 bytes (a whole 9-byte frame) shifts the conf
+ * buffers after it (2026-12-08: the chip answered PERR and the carrier dipped thousands of times). Two transfers are
+ * queued at a time; with head each starts with the previous word again. Nothing waits on BUSY: the gap covers it. */
+static esp_err_t pll_sct(const lr2021_tx_setup_t *c, const int16_t *dev, size_t n, uint32_t rate, int seg, int gap,
+                         int head, fe_lr2021_pll_fm_t *r)
+{
+    if (seg < 2)
+        seg = 16;
+    if (seg > 128)
+        seg = 128;
+    /* the gap counts APB clocks (80 MHz), not SPI clocks; a segment takes its frame (NSS lead and 72 bits at the SPI
+     * clock) and about 2 us more (measured: 30.7 us a segment with a 1927-clock gap at 16 MHz) */
+    const int64_t apb = 80000000, frame_apb = (int64_t)(1 + 9 * 8) * apb / st.clock_hz, extra_apb = 164;
+    if (gap <= 0)
+        gap = (int)(apb / rate - frame_apb - extra_apb);
+    if (gap < 8)
+        gap = 8;
+    r->gap = gap;
+    uint8_t *fr = heap_caps_aligned_calloc(4, 2 * seg, 4, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    /* the list in PSRAM: internal DMA memory (about 5 KB free) goes to the descriptors and the driver's conf buffers */
+    spi_multi_transaction_t *t = heap_caps_calloc(2 * seg, sizeof *t, MALLOC_CAP_SPIRAM);
+    spi_device_handle_t sd = NULL;
+    esp_err_t e = fr && t ? ESP_OK : ESP_ERR_NO_MEM;
+    bool begun = false;
+    if (e == ESP_OK) {
+        e = lr2021_hal_esp_sct_begin(&st.hal, 2 * 2 * seg + 4, 2, 16, 24, &sd, &r->step);
+        begun = true;
+    }
+    uint32_t last = lr2021_pll_word(c->freq_hz);
+    size_t i = 0;
+    int out = 0, slot = 0;
+    int64_t t0 = 0;
+    while (e == ESP_OK && (i < n || out)) {
+        const int64_t a = esp_timer_get_time();
+        if (i < n && out < 2) {
+            spi_multi_transaction_t *ts = t + slot * seg;
+            uint8_t *fs = fr + (size_t)slot * seg * 4;
+            int m = 0;
+            for (; m < seg && (i < n || (head && m == 0)); m++) {
+                if (!(head && m == 0))
+                    last = lr2021_pll_word((uint32_t)((int64_t)c->freq_hz + dev[i++]));
+                uint8_t *w = fs + (size_t)m * 4;
+                w[0] = (uint8_t)(last >> 24), w[1] = (uint8_t)(last >> 16), w[2] = (uint8_t)(last >> 8);
+                w[3] = (uint8_t)last;
+                ts[m] = (spi_multi_transaction_t){.base = {.cmd = LR2021_WRITE_REG_MEM32, .addr = LR2021_REG_PLL_FREQ,
+                                                           .length = 32, .tx_buffer = w},
+                                                  .sct_gap_len = (uint32_t)gap};
+            }
+            if (!t0)
+                t0 = esp_timer_get_time();
+            e = spi_device_queue_multi_trans(sd, ts, (uint32_t)m, portMAX_DELAY);
+            if (e != ESP_OK) {
+                r->step = 6;
+                break;
+            }
+            r->sent += (unsigned)(m - head);
+            r->scts++;
+            out++;
+            slot ^= 1;
+            r->cpu_us += esp_timer_get_time() - a;
+            continue;
+        }
+        spi_multi_transaction_t *done;
+        e = spi_device_get_multi_trans_result(sd, &done, pdMS_TO_TICKS(1000));
+        if (e != ESP_OK)
+            r->step = 5;
+        out--;
+    }
+    r->air_us = t0 ? esp_timer_get_time() - t0 : 0;
+    if (e != ESP_OK && !r->esp_err)
+        r->esp_err = e;
+    if (begun) {
+        const esp_err_t e2 = lr2021_hal_esp_sct_end(&st.hal, sd);
+        if (e2 != ESP_OK)
+            r->step = 10 + r->step;
+        if (e == ESP_OK)
+            e = e2;
+    }
+    free(t);
+    free(fr);
+    return e;
+}
+
+/* how 3: a ring the SPI's DMA never leaves. One SCT segment through the driver leaves the SPI's registers set for a
+ * frame (WriteRegMem32's opcode and the PLL register in the command and address phases, the word as 32 data bits);
+ * they go into a full conf buffer with "next segment" set, at the head of the DMA chain. Then a ring of seg records,
+ * each a conf buffer of its bitmap word alone (no register changes: the SPI repeats the head's frame, gap APB clocks
+ * apart) and the next word. The chain loops, so the transfer never ends and nothing interrupts; the task wakes
+ * every few ms and writes words ahead of where the DMA is (by time: the SPI's clock and esp_timer share the crystal).
+ * At the end it clears "next segment" in the SPI's USER register and waits for the last one. */
+typedef struct {
+    uint32_t bitmap;
+    uint8_t word[4];
+} pll_rec_t;
+
+/* lr2021_pll_word(hz + dev) without double math (software on the S3, several us a word): the carrier's word split
+ * once into its whole part and fraction, then a float multiply-add a sample, within 0.01 of a step of the exact. */
+typedef struct {
+    uint32_t base;
+    float frac;
+} pll_map_t;
+
+static pll_map_t pll_map(uint32_t hz)
+{
+    const uint64_t a = (uint64_t)hz * 1048576u;
+    return (pll_map_t){(uint32_t)(a / 1000000u), (float)(uint32_t)(a % 1000000u) / 1e6f};
+}
+
+static inline uint32_t pll_map_word(const pll_map_t *m, int dev)
+{
+    return m->base + (uint32_t)(int32_t)lrintf(m->frac + (float)dev * 1.048576f);
+}
+
+static esp_err_t pll_ring(const lr2021_tx_setup_t *c, const int16_t *dev, size_t n, uint32_t rate, int seg, int gap,
+                          int extra, fe_lr2021_pll_fm_t *r)
+{
+    enum { DR = 8, CR = 64, CHUNKS = 16 }; /* records a descriptor (where the DMA is, to 64 bytes) and an allocation (the
+                                            * internal DMA heap is fragmented: 2 KB its largest block at times) */
+    if (seg < CR)
+        seg = 256;
+    if (seg > CR * CHUNKS)
+        seg = CR * CHUNKS;
+    seg -= seg % CR;
+    const int nd = seg / DR;
+    /* the gap counts APB clocks (80 MHz); a record's segment takes its frame at the SPI clock and about extra APB
+     * clocks more (0.3 us: 1014.1 Hz from a 1 kHz tone at 8 kS/s with 2 us assumed) */
+    const int64_t apb = 80000000, frame_apb = (int64_t)(1 + 9 * 8) * apb / st.clock_hz;
+    const int64_t extra_apb = extra > 0 ? extra : 25;
+    if (gap <= 0)
+        gap = (int)(apb / rate - frame_apb - extra_apb);
+    if (gap < 8)
+        gap = 8;
+    r->gap = gap;
+    pll_rec_t *chunk[CHUNKS] = {0};
+    bool have = true;
+    for (int k = 0; k < seg / CR; k++)
+        have &= (chunk[k] = heap_caps_aligned_calloc(16, CR, sizeof(pll_rec_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)) != NULL;
+#define REC(k) chunk[(k) / CR][(k) % CR]
+    uint32_t *head = heap_caps_aligned_calloc(16, 1, (SOC_SPI_SCT_BUFFER_NUM_MAX + 1) * 4, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    dma_descriptor_t *d = heap_caps_aligned_calloc(16, (size_t)nd + 1, sizeof *d, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    spi_device_handle_t sd = NULL;
+    esp_err_t e = have && head && d ? ESP_OK : ESP_ERR_NO_MEM;
+    bool begun = false;
+    if (e == ESP_OK) {
+        e = lr2021_hal_esp_sct_begin(&st.hal, 8, 1, 16, 24, &sd, &r->step);
+        begun = true;
+    }
+    spi_dev_t *hw = SPI_LL_GET_HW(CONFIG_RDOF_LR2021_SPI_HOST);
+    const uint32_t w0 = lr2021_pll_word(c->freq_hz);
+    uint8_t *one = (uint8_t *)&head[SOC_SPI_SCT_BUFFER_NUM_MAX]; /* the head's word slot, for the driver's run too */
+    one[0] = (uint8_t)(w0 >> 24), one[1] = (uint8_t)(w0 >> 16), one[2] = (uint8_t)(w0 >> 8), one[3] = (uint8_t)w0;
+    if (e == ESP_OK) { /* the driver's one segment: the carrier word, and the registers set for the ring */
+        spi_multi_transaction_t t = {.base = {.cmd = LR2021_WRITE_REG_MEM32, .addr = LR2021_REG_PLL_FREQ,
+                                              .length = 32, .tx_buffer = one},
+                                     .sct_gap_len = (uint32_t)gap};
+        spi_multi_transaction_t *done;
+        e = spi_device_queue_multi_trans(sd, &t, 1, portMAX_DELAY);
+        if (e == ESP_OK)
+            e = spi_device_get_multi_trans_result(sd, &done, pdMS_TO_TICKS(100));
+        if (e != ESP_OK)
+            r->step = 7;
+    }
+    const spi_dma_ctx_t *dc = spi_bus_get_dma_ctx(CONFIG_RDOF_LR2021_SPI_HOST);
+    int ch = 0;
+    if (e == ESP_OK && (e = gdma_get_group_channel_id(dc->tx_dma_chan, NULL, &ch)) != ESP_OK)
+        r->step = 8;
+    if (e == ESP_OK) {
+        spi_ll_init_conf_buffer(hw, head);
+        head[SPI_LL_USER_REG_POS + SPI_LL_CONF_BUFFER_OFFSET] |= SPI_USR_CONF_NXT_M;
+#define PUT(rec, w) ((rec).word[0] = (uint8_t)((w) >> 24), (rec).word[1] = (uint8_t)((w) >> 16), \
+                     (rec).word[2] = (uint8_t)((w) >> 8), (rec).word[3] = (uint8_t)(w))
+        /* sample s (from 0) goes out as record s - 1 of the ring, on lap (s - 1) / seg; sample 0 in the head */
+        const pll_map_t pm = pll_map(c->freq_hz);
+        uint32_t last = pll_map_word(&pm, n ? dev[0] : 0);
+        one[0] = (uint8_t)(last >> 24), one[1] = (uint8_t)(last >> 16), one[2] = (uint8_t)(last >> 8);
+        one[3] = (uint8_t)last;
+        size_t i = 1;
+        for (int k = 0; k < seg; k++, i++) {
+            if (i < n)
+                last = pll_map_word(&pm, dev[i]);
+            REC(k).bitmap = (uint32_t)SPI_LL_SCT_MAGIC_NUMBER << 28;
+            PUT(REC(k), last);
+        }
+        d[0] = (dma_descriptor_t){.dw0 = {.size = (SOC_SPI_SCT_BUFFER_NUM_MAX + 1) * 4,
+                                          .length = (SOC_SPI_SCT_BUFFER_NUM_MAX + 1) * 4,
+                                          .owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA},
+                                  .buffer = head, .next = &d[1]};
+        for (int k = 0; k < nd; k++)
+            d[1 + k] = (dma_descriptor_t){.dw0 = {.size = DR * sizeof(pll_rec_t), .length = DR * sizeof(pll_rec_t),
+                                                  .owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA},
+                                          .buffer = &REC(k * DR), .next = &d[1 + (k + 1) % nd]};
+        spi_ll_disable_intr(hw, SPI_LL_INTR_SEG_DONE); /* the driver's interrupt would find no SCT of its own */
+        spi_ll_clear_intr(hw, SPI_LL_INTR_SEG_DONE | SPI_LL_INTR_TRANS_DONE);
+        gdma_reset(dc->tx_dma_chan);
+        spi_ll_dma_tx_fifo_reset(hw);
+        spi_ll_outfifo_empty_clr(hw);
+        spi_ll_dma_tx_enable(hw, true);
+        e = gdma_start(dc->tx_dma_chan, (intptr_t)d);
+        const int64_t t0 = esp_timer_get_time();
+        if (e == ESP_OK) {
+            spi_ll_set_conf_phase_bits_len(hw, (uint32_t)gap);
+            spi_ll_apply_config(hw);
+            spi_ll_user_start(hw);
+        } else {
+            r->step = 8;
+        }
+        /* where the DMA is: the descriptor it prefetched, as records done counting laps (abs); the FIFO holds some
+         * past it, so words go in from two descriptors further on, and never into records not yet sent */
+        const int64_t seg_us = ((int64_t)gap + frame_apb + extra_apb) * 1000000 / apb;
+        TickType_t nap = pdMS_TO_TICKS((uint32_t)(seg * seg_us / 4000));
+        if (!nap)
+            nap = 1;
+        const int margin = seg / DR / 4 > 4 ? seg / DR / 4 : 4; /* descriptors kept behind the DMA */
+        int prev = 0, laps = 0;
+        int64_t abs0 = -1, ta = 0, abs_end = 0, tb = 0;
+        while (e == ESP_OK) {
+            vTaskDelay(nap);
+            const int64_t a = esp_timer_get_time();
+            const uint32_t at = gdma_ll_tx_get_prefetched_desc_addr(&GDMA, (uint32_t)ch);
+            int p = (int)(((dma_descriptor_t *)at - d)) - 1; /* the ring descriptor, 0..nd-1; -1: still the head */
+            if (p < 0 || p >= nd)
+                p = 0;
+            if (p < prev)
+                laps++;
+            prev = p;
+            const int64_t abs = (int64_t)laps * seg + (int64_t)p * DR; /* records the DMA has started on */
+            if (abs0 < 0)
+                abs0 = abs, ta = a;
+            abs_end = abs, tb = a;
+            if (abs >= (int64_t)n + DR)
+                break;
+            /* records free to write: [lo, hi). The SPI lags the prefetched descriptor by the GDMA's FIFO and
+             * prefetch: refilling up to one descriptor behind it overwrote unsent words (2026-12-08: sidebands at the
+             * task's wake rate, 200 Hz at 12 kS/s) */
+            const int64_t lo = abs + 2 * DR, hi = abs + seg - margin * DR;
+            if ((int64_t)i - 1 < lo) {
+                r->late_max_us++; /* words the task was too late for */
+                i = (size_t)(lo + 1);
+            }
+            while ((int64_t)i - 1 < hi) {
+                if (i < n)
+                    last = pll_map_word(&pm, dev[i]);
+                PUT(REC((i - 1) % (size_t)seg), last);
+                i++;
+            }
+            r->scts++; /* wakes */
+            r->cpu_us += esp_timer_get_time() - a;
+            if (a - t0 > (int64_t)n * 2000000 / rate + 1000000) {
+                e = ESP_ERR_TIMEOUT; /* the DMA isn't moving */
+                r->step = 11;
+            }
+        }
+#undef PUT
+        /* the end: no next segment; the current one finishes */
+        hw->user.usr_conf_nxt = 0;
+        spi_ll_apply_config(hw);
+        const int64_t until = esp_timer_get_time() + 20000;
+        while (!hw->dma_int_raw.dma_seg_trans_done && esp_timer_get_time() < until)
+            ;
+        r->air_us = esp_timer_get_time() - t0;
+        if (!hw->dma_int_raw.dma_seg_trans_done) {
+            r->step = 9;
+            if (e == ESP_OK)
+                e = ESP_ERR_TIMEOUT;
+        }
+        gdma_stop(dc->tx_dma_chan);
+        spi_ll_clear_intr(hw, SPI_LL_INTR_SEG_DONE | SPI_LL_INTR_TRANS_DONE);
+        spi_ll_enable_intr(hw, SPI_LL_INTR_SEG_DONE);
+        r->sent = (unsigned)n;
+        if (tb > ta)
+            r->rate_x10 = (int)((abs_end - abs0) * 10000000 / (tb - ta));
+    }
+    if (e != ESP_OK && !r->esp_err)
+        r->esp_err = e;
+    if (begun) {
+        const esp_err_t e2 = lr2021_hal_esp_sct_end(&st.hal, sd);
+        if (e2 != ESP_OK)
+            r->step = 10 + r->step;
+        if (e == ESP_OK)
+            e = e2;
+    }
+#undef REC
+    free(d);
+    free(head);
+    for (int k = 0; k < CHUNKS; k++)
+        free(chunk[k]);
+    return e;
+}
+
+int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, uint32_t rate, int how, int seg,
+                     int gap, int head, fe_lr2021_pll_fm_t *r)
 {
     if (!st.dev || !st.held || !rate)
         return -1;
@@ -2076,7 +2399,11 @@ int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, u
     uint8_t f[16];
     if (e == ESP_OK)
         e = cmd(f, lr2021_tx_start_frame(&c, f, 0));
-    if (e == ESP_OK) {
+    if (e == ESP_OK && how == 3) {
+        e = pll_ring(&c, dev, n, rate, seg, gap, head, r); /* head: the extra APB clocks a segment */
+    } else if (e == ESP_OK && how == 2) {
+        e = pll_sct(&c, dev, n, rate, seg, gap, head, r);
+    } else if (e == ESP_OK) {
         const int64_t t0 = esp_timer_get_time() + 200;
         for (size_t i = 0; i < n && e == ESP_OK; i++) {
             const int64_t due = t0 + (int64_t)i * 1000000 / rate;
@@ -2087,7 +2414,8 @@ int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, u
             if (late > r->late_max_us)
                 r->late_max_us = late;
             r->late_sum_us += late;
-            e = cmd(f, lr2021_cmd_retune(f, (uint32_t)((int64_t)c.freq_hz + dev[i])));
+            const size_t len = lr2021_cmd_retune(f, (uint32_t)((int64_t)c.freq_hz + dev[i]));
+            e = how == 1 ? pll_raw(f, len, r) : cmd(f, len);
             const int w = (int)(esp_timer_get_time() - now);
             if (w > r->write_max_us)
                 r->write_max_us = w;
@@ -2097,6 +2425,13 @@ int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, u
                 vTaskDelay(1); /* the idle task's watchdog: one tick each 4096 writes */
         }
         r->air_us = esp_timer_get_time() - t0;
+        r->cpu_us = r->air_us;
+    }
+    /* the chip's own word on how the transfers went: its mode (TX) and the last command's result */
+    if (e == ESP_OK) {
+        lr2021_status_t stt;
+        e = lr2021_get_status(st.dev, &stt);
+        r->status = (int)stt.cmd << 8 | (int)stt.mode;
     }
     cmd(f, lr2021_cmd_u8(f, LR2021_SET_STANDBY, 0));
     unlock();

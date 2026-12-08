@@ -14,7 +14,8 @@ if(ESP_PLATFORM)
         SRCS ${LR2021_PORTABLE_SRCS} ${LR2021_DRIVER_SRCS} port/esp_idf.c hal/esp_idf.c
         INCLUDE_DIRS include
         LDFRAGMENTS linker.lf
-        PRIV_REQUIRES esp_driver_spi esp_driver_gpio esp_timer)
+        REQUIRES esp_driver_spi
+        PRIV_REQUIRES esp_driver_gpio esp_timer)
     return()
 endif()
 

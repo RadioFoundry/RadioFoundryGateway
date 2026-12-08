@@ -864,6 +864,9 @@ Modes, by the settings' `sample_rate`:
 - **Hum on FM transmit:** the W12's signal carries 120 Hz (twice the mains) at UHF-low: about 15% AM, and FM lines
   of 30-40 Hz at 461 MHz but 3-4 Hz at 438.8 MHz; none at 915 MHz. A plain carrier has it too, so it isn't the
   transmit software (R2.43, R2.44). Open: a battery-only board.
+- **FM without seams (lab only):** the PLL's word written from a DMA ring the SPI loops over carries FM with no
+  FIFO, so no seam clicks and no deviation limit, for under 1% of a core at 8-16 kS/s (R3.64, R3.65). The
+  transmit path doesn't use it yet; FM there is still frequency samples.
 
 `CONFIG_RDOF_SDR_LR2021` builds it; "LR2021 pins and options" in menuconfig defaults to the W12's pins: NSS 8, SCK 9,
 MOSI 10, MISO 11, NRESET 12, BUSY 13, IRQ (DIO7) 7, PA_EN 4, SPI at 16 MHz (20 and 26.67 MHz read clean, R2.23;

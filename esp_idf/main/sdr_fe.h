@@ -91,12 +91,16 @@ int fe_lr2021_read_mem(uint32_t addr, uint32_t *words, int n);
 int fe_lr2021_tx_mode(const lr2021_tx_setup_t *s, const uint8_t *data, size_t n, uint32_t timeout, int max_ms,
                       int chunk, lr2021_tx_stream_stats_t *stats, int *setup_ok);
 typedef struct {
-    unsigned sent;
-    int late_max_us, write_max_us;
-    int64_t late_sum_us, write_sum_us, air_us;
+    unsigned sent, scts, busy_seen;
+    int late_max_us, write_max_us, busy_max_ns, gap, status, step, esp_err, rate_x10;
+    int64_t late_sum_us, write_sum_us, air_us, busy_sum_ns, cpu_us;
 } fe_lr2021_pll_fm_t;
-/* FM by the PLL's word on the held chip: a carrier, the word written at rate from dev (Hz off s->freq_hz). */
-int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, uint32_t rate, fe_lr2021_pll_fm_t *r);
+/* FM by the PLL's word on the held chip: a carrier, the word written at rate from dev (Hz off s->freq_hz). how 0:
+ * each word a command with its status read, paced on the CPU; 1: the frame alone, BUSY timed after it; 2: SPI
+ * segmented transfers of seg frames, gap APB clocks apart (0: from rate), head: each starts with the last word; 3: a
+ * DMA ring of seg records the SPI loops over, head the APB clocks a segment takes past its frame and gap (0: 25). */
+int fe_lr2021_pll_fm(const lr2021_tx_setup_t *s, const int16_t *dev, size_t n, uint32_t rate, int how, int seg,
+                     int gap, int head, fe_lr2021_pll_fm_t *r);
 /* One packet (lr2021_packet_send / _receive) on the held chip; *err is the driver's result. -1 if not held. */
 int fe_lr2021_packet(bool tx, uint8_t *data, size_t n, size_t *got, const lr2021_packet_cfg_t *c,
                      lr2021_packet_result_t *r, esp_err_t *err);
