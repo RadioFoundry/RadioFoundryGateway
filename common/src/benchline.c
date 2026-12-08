@@ -924,6 +924,18 @@ bool rdof_bl_finished(rdof_bl_t *bl, int ci)
 bool rdof_bl_wants_bursts(const rdof_bl_t *bl) { return bl && bl->n_bursts > 0; }
 bool rdof_bl_wants_iq(const rdof_bl_t *bl) { return bl && bl->n_iq > 0; }
 
+bool rdof_bl_modem_wanted(rdof_bl_t *bl)
+{
+    if (!bl)
+        return false;
+    lock(bl);
+    bool w = bl->holder >= 0;
+    for (int i = 0; i < RDOF_BL_CONNS && !w; i++)
+        w = bl->c[i].state == C_ACTIVE && bl->c[i].wait == W_MODEM;
+    unlock(bl);
+    return w;
+}
+
 void rdof_bl_burst(rdof_bl_t *bl, const rdof_bl_burst_t *b)
 {
     if (!bl || bl->n_bursts <= 0)
@@ -1423,7 +1435,7 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               "\"bands\":[],\"held_by\":%s,\"waiting\":%s}],"
                               "\"modem\":{\"held_by\":%s,\"waiting\":%s,\"next_job_eta\":{\"eta_s\":%.1f,"
                               "\"worst_s\":%.1f}},\"signal_modes\":{\"tx\":%s,\"rx\":%s},\"jobs\":%s,"
-                              "\"repeater_modes\":%s,\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s,\"rx_port_stream\":%s,\"measure\":%s,\"tx_port\":%s},\"rx_ports\":%d,\"tx_ports\":%d,\"default_caps\":[]}",
+                              "\"repeater_modes\":%s,\"features\":{\"hold\":true,\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s,\"rx_port_stream\":%s,\"measure\":%s,\"tx_port\":%s},\"rx_ports\":%d,\"tx_ports\":%d,\"default_caps\":[]}",
                               txl, bands, st_kind ? st_kind : "sdrmodem", qmodel, notx ? "false" : "true",
                               notx ? "false" : "true", why, modes, held, wq, held, wq, eta, eta, stx, srx, jobs,
                               bl->p.rpt_open ? modes : "[]", bl->p.raw_start ? "true" : "false",

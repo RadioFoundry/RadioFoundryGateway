@@ -889,6 +889,10 @@ static double plan_rate(const rdof_sdr_channel_t *c, int n, char *why, size_t ca
 static struct {
     bool on, tuned;
     double lo;
+    /* the hand-back after a job, put off (owner_resume): back-to-back jobs keep the transmitter and the TX LO where
+       the last one left it. pending: one is due; txvr: a job set the modem up its own way; busy: a job has it again */
+    bool pending, txvr, busy;
+    double done_at;
 } RP;
 /* A repeater hears on its RX channel. A transceiver hears on any channel the receiver has, and may go where none
  * hears it to transmit (the modem then hears nothing there); so does a repeater's modem while a bench job has it. */
@@ -927,11 +931,14 @@ static void io_tx_level(void *ctx, int level)
  * keys: the ring is set to 120 ms then, topped up with zeros or its newest zeros taken out. Adding 100 ms each time
  * instead took the ring to 2.1 s over back-to-back jobs (two moves each, no idle window between them to cut it). */
 static bool raw_holding(void);
-static void tx_lead_for_move(void)
+static bool lead_moved; /* the ring's lead is a move's: the drift's cut after it says so */
+static void tx_lead_for_move(double to)
 {
     if (raw_holding() || !R.tx_rate)
         return;
-    int64_t want = (int64_t)(R.tx_rate * 0.12);
+    /* past 100 MHz the AD9361 calibrates its TX quadrature again too, a longer stall: 250 ms */
+    int64_t want = (int64_t)(R.tx_rate * (fabs(to - R.tx_lo) > 100e6 ? 0.25 : 0.12));
+    lead_moved = true;
     if (want < CHUNK)
         want = CHUNK;
     pthread_mutex_lock(&W.mu);
@@ -961,14 +968,15 @@ static bool io_tune(void *ctx, uint32_t hz, double *off)
     if ((!R.full || RP.on) && fabs((double)hz - R.tx_lo) > R.tx_rate * 0.4 - 12.5e3) {
         /* past the modulator's reach: the TX LO moves, lo_off above (unkeyed: the gain is at its least) */
         const double lo = (double)hz + R.lo_off;
-        tx_lead_for_move();
+        tx_lead_for_move(lo);
+        const double t0 = now_s();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, lo)) {
             fprintf(stderr, "transmit: can't move the TX LO to %.4f MHz: %s\n", lo / 1e6, dev->error);
             return false;
         }
         R.tx_lo = lo;
         if (R.verbose)
-            fprintf(stderr, "transmit: the TX LO to %.4f MHz\n", lo / 1e6);
+            fprintf(stderr, "transmit: the TX LO to %.4f MHz (%.0f ms)\n", lo / 1e6, 1e3 * (now_s() - t0));
     }
     *off = (double)hz - R.tx_lo; /* the carrier from the TX LO */
     if (!R.full) {
@@ -1002,15 +1010,16 @@ static bool io_place(void *ctx, uint32_t hz, double lo, double hi, double *off)
         if (R.full && !RP.on)
             return false; /* the TX LO is the duplex modem's, fixed */
         const double to = (double)hz + (lo + hi) / 2;
-        tx_lead_for_move();
+        tx_lead_for_move(to);
+        const double t0 = now_s();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, to)) {
             fprintf(stderr, "transmit: can't move the TX LO to %.4f MHz: %s\n", to / 1e6, dev->error);
             return false;
         }
         R.tx_lo = to;
         if (R.verbose)
-            fprintf(stderr, "transmit: the TX LO to %.4f MHz, %.1f to %+.1f kHz from %.4f MHz in reach\n", to / 1e6,
-                    lo / 1e3, hi / 1e3, hz / 1e6);
+            fprintf(stderr, "transmit: the TX LO to %.4f MHz (%.0f ms), %.1f to %+.1f kHz from %.4f MHz in reach\n",
+                    to / 1e6, 1e3 * (now_s() - t0), lo / 1e3, hi / 1e3, hz / 1e6);
     }
     *off = (double)hz - R.tx_lo;
     if (!R.full) {
@@ -3364,7 +3373,7 @@ static void ob_clock(double now)
  * full duplex repeater stops, the modem goes simplex on the repeater's RX channel, and the TX LO may move for the job
  * (io_tune). Only an MMDVM modem's call is waited for (10 s at most): its queue isn't the program's to drop.
  * 1: the job may start; 0: not yet, the owner paused while the key-down ramps out; -1: not yet, the owner runs. */
-static int owner_yield(double now, double asked)
+static int owner_yield_(double now, double asked)
 {
 #ifdef RDOF_TIER3
     if (hat_on) { /* the site stops writing; what it queued plays out in a few slots */
@@ -3410,9 +3419,17 @@ static int owner_yield(double now, double asked)
     return 1;
 }
 
+static int owner_yield(double now, double asked)
+{
+    const int y = owner_yield_(now, asked);
+    if (y == 1)
+        RP.busy = true; /* a hand-back still put off (owner_pending) waits for this job's end */
+    return y;
+}
+
 /* The job is over: the transmitter back to its owner. A repeater's TX LO goes back and it starts again; a
  * transceiver starts again (txvr: after a DMR job, which set the modem up its own way). */
-static void owner_resume(bool txvr)
+static void owner_resume_now(bool txvr)
 {
     const bool was = RP.on;
     RP.on = false;
@@ -3443,6 +3460,32 @@ static void owner_resume(bool txvr)
         say("bench: the transceiver didn't start again: %s\n", R.client.error);
     else
         say("bench: the transmitter is the transceiver's again\n");
+}
+
+/* A job ends: the hand-back waits OWNER_GRACE_S, and while a session holds the modem or a request waits for it
+ * (owner_pending). Each hand-back moved a Pluto's TX LO back to the transceiver's channel and the next job moved it
+ * out again: 461 to 155 MHz and back is past the AD9361's 100 MHz quadrature calibration threshold, a stall of the
+ * loop each way, and a back-to-back job's key-up ran dry at its edge (2026-12-07). */
+#define OWNER_GRACE_S 3.0
+static void owner_resume(bool txvr)
+{
+    RP.pending = true, RP.busy = false;
+    RP.txvr |= txvr;
+    RP.done_at = now_s();
+}
+/* The main loop's turn: true while the hand-back waits (nobody else drives the modem meanwhile). */
+static bool owner_pending(double now)
+{
+    if (!RP.pending || RP.busy)
+        return false;
+    if (rdof_bl_modem_wanted(BL.bl)) /* the grace counts from the hold's end */
+        RP.done_at = now;
+    if (now - RP.done_at < OWNER_GRACE_S)
+        return true;
+    const bool txvr = RP.txvr;
+    RP.pending = false, RP.txvr = false;
+    owner_resume_now(txvr);
+    return false;
 }
 
 /* Each main loop turn while an outbound has the modem: the voice bursts pushed since the last turn go to the modem
@@ -8175,7 +8218,7 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
             if (R.parrot)
                 rdof_parrot_poll(R.parrot, now);
             gw_poll(now);
-            if (!bench_tx_poll(now) && !bench_rpt_poll(now) && !hat_on &&
+            if (!bench_tx_poll(now) && !bench_rpt_poll(now) && !owner_pending(now) && !hat_on &&
                 !(R.full ? rdof_repeater_poll(&R.r) : rdof_txvr_poll(&R.t)))
                 fprintf(stderr, "poll: %s\n", R.client.error);
             rdof_tracker_tick(&MT, wall_s());
@@ -9636,7 +9679,7 @@ int main(int argc, char **argv)
             if (R.parrot)
                 rdof_parrot_poll(R.parrot, now);
             gw_poll(now);
-            if (!bench_tx_poll(now) && !bench_rpt_poll(now) &&
+            if (!bench_tx_poll(now) && !bench_rpt_poll(now) && !owner_pending(now) &&
                 !(R.full ? rdof_repeater_poll(&R.r) : rdof_txvr_poll(&R.t)))
                 fprintf(stderr, "poll: %s\n", R.client.error);
             net_poll(now);
@@ -9860,11 +9903,14 @@ int main(int argc, char **argv)
                             if (W.port_at > W.head)
                                 W.port_at = W.head;
                             drift -= cut;
-                            say("transmit: %.1f ms of delay taken out (the writer had fallen behind)\n", 1e3 * (double)cut / txrate);
+                            say("transmit: %.1f ms of delay taken out (%s)\n", 1e3 * (double)cut / txrate,
+                                lead_moved ? "a TX LO move's lead" : "the writer had fallen behind");
                         }
                     }
                     if (R.full) /* half duplex: the modem's place is the air MS calibration's (ms_late) */
                         R.m.tx_late48 = R.cal48 + drift * 48000 / (int64_t)txrate;
+                    if (drift <= (int64_t)txrate / 500)
+                        lead_moved = false;
                 }
                 R.ring_min = INT64_MAX;
                 R.ring_win = (double)total / rate;

@@ -627,11 +627,17 @@ static void test_ops(void)
     rdof_bl_closed(bl, w, now);
 
     /* the modem: a hold, then the other session waits for it and times out */
+    CHECK(!rdof_bl_modem_wanted(bl), "nobody wants the modem yet");
+    c = ask(bl, "{\"op\": \"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"hold\":true"), "info says a hold keeps the transmitter: %s", out);
+    rdof_bl_closed(bl, c, now);
     snprintf(req, sizeof req, "{\"op\": \"hold\", \"session\": \"%s\", \"expect_s\": 20}", id2);
     c = ask(bl, req, now);
     rdof_bl_tick(bl, now);
     drain(bl, c, out, sizeof out);
     CHECK(field(out, "held", v, sizeof v) && atoi(v) > 0, "hold: %s", out);
+    CHECK(rdof_bl_modem_wanted(bl), "a hold wants the modem (its owner stays paused)");
     rdof_bl_closed(bl, c, now);
     snprintf(req, sizeof req, "{\"op\": \"hold\", \"session\": \"%s\", \"wait_max\": 2}", id1);
     c = ask(bl, req, now);
@@ -645,6 +651,7 @@ static void test_ops(void)
 
     /* the session's connection closes: its claims and hold go */
     rdof_bl_closed(bl, s2, now + 4);
+    CHECK(!rdof_bl_modem_wanted(bl), "the hold went with its session");
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
     CHECK(!strstr(out, "hil-b"), "the session's claims went with it: %s", out);
@@ -723,7 +730,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false,\"tx_port\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
+    CHECK(strstr(out, "\"features\":{\"hold\":true,\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false,\"tx_port\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.6}", now);
     drain(bl, c, out, sizeof out);

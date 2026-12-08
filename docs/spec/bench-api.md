@@ -899,7 +899,7 @@ session's own job extends nothing.
 
 On rdofradio, a TX job borrows the SDR modem from the roaming transceiver for its length: a bench job comes first,
 so the transceiver pauses at once (the network's calls wait; a call on the air is cut, what it queued dropped), the
-job drives the modem in DMO, and the modem is set up again for the transceiver after the job. Only on the transceiver of `--mmdvm` (a
+job drives the modem in DMO, and the modem is set up again for the transceiver after the job. The hand-back waits 3 s after a job, and for as long as a session holds the modem (`hold`) or a request waits for it: back-to-back jobs keep the transmitter, and the TX LO stays where the last one put it (a Pluto's LO moved 300 MHz back and out again between jobs, each move a stall of the loop, once over a second). `info`'s `features` says `hold`. Only on the transceiver of `--mmdvm` (a
 modem whose queue isn't the program's) does a call on the air end first, up to 10 s. A `bench_repeater` job does the same with a repeater in the transceiver's place:
 the modem goes duplex, and the job's first key-up, heard back in the receiver's band, sets the inbound slot timing
 (the transmit path's delay; the transceiver's own is restored after). An instance started as a duplex repeater

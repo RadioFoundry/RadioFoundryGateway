@@ -1262,6 +1262,11 @@ transmitting, the outbound on the 30 ms grid; half duplex sent back a whole call
   while keyed). A Pluto in half duplex kept every stall before (2026-12-01): up 8 hours, its ring held 2.7 s, and a
   bench job's gain went up and down that long before its samples went out. The TX gain stays keyed until the
   ring's last keyed sample is out (`-v`'s status line shows the ring).
+- **A TX LO move** stops the loop while the chip settles (`-v`: "the TX LO to ... MHz (N ms)"): about 30 ms on a
+  Pluto, more past 100 MHz (the AD9361 calibrates its TX quadrature again), once 1.05 s (2026-12-07: 936 ms of
+  zeros). The ring is set to 120 ms of lead before a move, 250 ms for one past 100 MHz; the cut after it says "a TX
+  LO move's lead". Back-to-back bench jobs don't move it back and forth: the hand-back to the transceiver waits
+  3 s, and while a session holds the modem ([bench-api.md](spec/bench-api.md) 14.4).
 - **Slots** are numbered by aligned timing ([slot-timing.md](spec/slot-timing.md)): a handheld's TSx burst falls
   under outbound TSx and is repeated on TSx.
 - **Bandwidth.** A Pluto over USB 2 streams about 3.5 to 4 MS/s each way in full duplex. The modulator's phase table
