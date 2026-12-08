@@ -581,7 +581,14 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   3.25 kHz of one) take that channel's I/Q from it, pre-roll and floor as from the wideband history: no filter, `bw`
   the channel's, the AFC's NCO steps taken out (a carrier stays where it is through a step). A `capture` there is the
   channel's: cs16 (or `cf32` with `fmt`) at about 48 kS/s, centered on `freq`, the ready line and meta with `fmt`,
-  `"channel": true`, `bw`, `wide_fs` and `wide_center`. Another frequency is `unsupported`.
+  `"channel": true`, `bw`, `wide_fs` and `wide_center`. At another frequency the request gets a tap of its own, as
+  `bursts` does: in the window, the center stays and a channel is put on the frequency (`{"note": "tuning the
+  receiver to F MHz for this request (a tap, the center as it is)"}`); outside it, the center moves as for any
+  request there. The tap lasts as long as the request, or as long as a request that found it meanwhile. `busy` while
+  another request uses that port's window, refused while a session's tune holds it (put the frequency in the tune's
+  `taps`), `unsupported` on a bench that can't tune. With `rx_port: 2` the same, from port 2's channels (its taps)
+  where the block has two inputs; port 2 shares port 1's center, so a frequency outside the window is tuned on
+  port 1 first.
 - `bursts` and `listen` send the receiver channel's bursts at `freq` as `dmr-bursts` records (section 6.3's fields
   with the daemon's names: `t`, `dt_prev_ms`, `grid_err_ms`, `slot_ab`, `sync`, `kind`, `cc`, `cfo_hz` (the burst's carrier
   from its true frequency, the crystal taken out: section 14.7), `cfo_tol_hz`, `level_dbfs`, `dev_hz`, `pi`, `lcss`, `fec`, `lc`, `raw_hex`; no `sym_err` yet), the summary the daemon's (`bursts`, `kinds`,

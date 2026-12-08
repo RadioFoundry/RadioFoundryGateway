@@ -2548,17 +2548,24 @@ static struct {
     float *nco;       /* [cap][C]: each channel's NCO offset (wideband Hz from the center) */
 } BLH;
 
-static int bl_ch_open(void *ctx, double hz, double off_hz, double seconds, double *bw)
+/* The channel hz is in on a receive port: port 2's are its taps' (P2.fx), port 1's the rest */
+static int ch_open_on(int port, double hz, double *bw)
 {
     int c = -1;
+    pthread_mutex_lock(&TU.mu); /* the taps, as the receiver's thread moves them */
     for (int k = 0; k < R.rx.C; k++)
-        if (fabs(CH[k].freq_hz - hz) <= BLH_EDGE - 3000 && (c < 0 || fabs(CH[k].freq_hz - hz) < fabs(CH[c].freq_hz - hz)))
+        if ((p2_tap_of(k) >= 0) == (port == 2) && fabs(CH[k].freq_hz - hz) <= BLH_EDGE - 3000 &&
+            (c < 0 || fabs(CH[k].freq_hz - hz) < fabs(CH[c].freq_hz - hz)))
             c = k;
+    pthread_mutex_unlock(&TU.mu);
     if (c < 0 || !FX.on || !BLH.cap)
         return -1;
     *bw = 2 * (BLH_EDGE - fabs(CH[c].freq_hz - hz));
     return c;
 }
+
+static int bl_ch_open(void *ctx, double hz, double off_hz, double seconds, double *bw) { return ch_open_on(1, hz, bw); }
+static int bl_ch_open2(void *ctx, double hz, double off_hz, double seconds, double *bw) { return ch_open_on(2, hz, bw); }
 
 static long bl_ch_read(void *ctx, int c, uint64_t sc, rdof_bl_chs_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
@@ -4596,7 +4603,7 @@ static void bench_start(void)
                              the ring stays, filler, for the sample count the bursts' times come from */
         p.iq_read = NULL, p.iq_filled = NULL, p.iq_warm = NULL;
     if (FX.on) /* with DM.can the wideband's too, while both ports stream (the window's no_wide says when) */
-        p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
+        p.ch_open = bl_ch_open, p.ch_open2 = bl_ch_open2, p.ch_read = bl_ch_read,
         p.ch_close = bl_ch_close, p.raw_start = bl_raw_start, p.raw_state = bl_raw_state, p.raw_read = bl_raw_read,
         p.raw_close = bl_raw_close, p.raw_end = bl_raw_end, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
 #if RDOF_MEAS

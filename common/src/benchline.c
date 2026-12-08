@@ -582,8 +582,8 @@ rdof_bl_t *rdof_bl_new(const rdof_bl_platform_t *p)
 /* ── a channel's own outputs (chsrc_t) ── */
 
 /* Opens the channel freq_hz is in, off_hz where its carrier truly shows: false when there's none (or no memory) */
-static bool chsrc_open(rdof_bl_t *bl, chsrc_t *s, double freq_hz, double off_hz, double fs, double seconds,
-                       double bw)
+static bool chsrc_open(rdof_bl_t *bl, chsrc_t *s, int port, double freq_hz, double off_hz, double fs,
+                       double seconds, double bw)
 {
     *s = (chsrc_t){.h = -1, .off_hz = off_hz, .fs = fs, .bw = bw};
     s->in = bl->p.ch_read_run ? NULL : RDOF_BL_MALLOC(sizeof *s->in * CHS_MAX); /* the run comes straight into y */
@@ -592,7 +592,8 @@ static bool chsrc_open(rdof_bl_t *bl, chsrc_t *s, double freq_hz, double off_hz,
     s->fill = RDOF_BL_MALLOC(sizeof(bool) * CHS_MAX);
     if ((!s->in && !bl->p.ch_read_run) || !s->y || !s->at || !s->fill)
         return false;
-    s->h = bl->p.ch_open(bl->p.ctx, freq_hz, off_hz, seconds, &s->bw);
+    int (*open)(void *, double, double, double, double *) = port == 2 ? bl->p.ch_open2 : bl->p.ch_open;
+    s->h = open ? open(bl->p.ctx, freq_hz, off_hz, seconds, &s->bw) : -1;
     return s->h >= 0;
 }
 
@@ -867,8 +868,18 @@ void rdof_bl_closed(rdof_bl_t *bl, int ci, double now)
         job_end(bl, c); /* a transmission unkeys */
     for (int p = 1; p <= 2; p++) {
         tune_t *T = &bl->tn[p - 1];
-        if (T->conn == ci) /* a trigger's or rx's own tune */
-            tune_end(bl, p, now);
+        if (T->conn == ci) { /* a trigger's or rx's own tune: kept for a request that reads that window now (its
+                                tap shared, as a request sent at once after it finds it), else ended */
+            int heir = -1;
+            for (int i = 0; heir < 0 && i < RDOF_BL_CONNS; i++)
+                if (i != ci && bl->c[i].state == C_ACTIVE && on_window(&bl->c[i]) && cport(&bl->c[i]) == p &&
+                    bl->c[i].sess < 0 && !T->retuning)
+                    heir = i;
+            if (heir >= 0)
+                T->conn = heir;
+            else
+                tune_end(bl, p, now);
+        }
         if (T->wait == ci)
             T->wait = -1;
     }
@@ -1825,9 +1836,14 @@ static bool big_out(conn_t *c, size_t want)
     return true;
 }
 
-/* A frequency no channel of the receiver's covers, where there's no wideband history */
-static void no_channel(rdof_bl_t *bl, conn_t *c, double mhz)
+/* A frequency no channel of the receiver's covers, where there's no wideband history: a tap of the request's own
+ * there where the bench tunes (outside(), as bursts does), else refused */
+static void no_channel(rdof_bl_t *bl, conn_t *c, int root, double mhz, const rdof_bl_window_t *w, double now)
 {
+    if (bl->p.tune && w && w->running && w->fs > 0) {
+        outside(bl, c, root, mhz, w, now);
+        return;
+    }
     fail(bl, c, "unsupported", "%.4f MHz isn't in one of the receiver's channels: this bench keeps their I/Q, not the "
          "wideband window's", mhz);
 }
@@ -1903,6 +1919,8 @@ static void op_capture(rdof_bl_t *bl, conn_t *c, int root, double now)
             op_capture_raw(bl, c, root, now, mhz, secs, &w, port);
         return;
     }
+    if (chan && rerun_after_tune(bl, c)) /* a tune or its end under way: the channels as they'll be */
+        return;
     if (!isfinite(mhz) || mhz * 1e6 < w.lo_hz || mhz * 1e6 > w.hi_hz) {
         outside(bl, c, root, mhz, &w, now); /* a tune of its own there for the capture, as a trigger's */
         return;
@@ -1911,7 +1929,7 @@ static void op_capture(rdof_bl_t *bl, conn_t *c, int root, double now)
         fail(bl, c, "bad_request", "seconds is 0-600");
         return;
     }
-    if (chan && port == 2) {
+    if (chan && port == 2 && !bl->p.ch_open2) {
         fail(bl, c, "unsupported", "rx_port 2: this receiver keeps its channels' I/Q, port 1's alone");
         return;
     }
@@ -1999,10 +2017,12 @@ static void op_trigger(rdof_bl_t *bl, conn_t *c, int root, double now, bool trac
     }
     if (!req_rx_port(bl, c, root, false))
         return;
-    if (chan && cport(c) == 2) {
+    if (chan && cport(c) == 2 && !bl->p.ch_open2) {
         fail(bl, c, "unsupported", "rx_port 2: this receiver keeps its channels' I/Q, port 1's alone");
         return;
     }
+    if (chan && rerun_after_tune(bl, c)) /* a tune or its end under way: the channels as they'll be */
+        return;
     rdof_bl_window_t w;
     get_window_on(bl, cport(c), &w);
     const double mhz = jnum(bl, root, "freq", NAN);
@@ -2081,9 +2101,9 @@ static void op_trigger(rdof_bl_t *bl, conn_t *c, int root, double now, bool trac
     }
     /* the pre-roll kept from now, and as much again for a reader behind */
     t->corr_hz = rdof_bl_seen_hz(&w, mhz * 1e6) - (mhz * 1e6 - w.center_hz);
-    if (chan && !chsrc_open(bl, &t->cs, mhz * 1e6, rdof_bl_seen_hz(&w, mhz * 1e6), w.fs, 2 * pre + 2, bw)) {
+    if (chan && !chsrc_open(bl, &t->cs, cport(c), mhz * 1e6, rdof_bl_seen_hz(&w, mhz * 1e6), w.fs, 2 * pre + 2, bw)) {
         trig_end(bl, t);
-        no_channel(bl, c, mhz);
+        no_channel(bl, c, root, mhz, &w, now);
         return;
     }
     trig_lowpass(t, bw, w.fs);
@@ -2154,9 +2174,9 @@ static void op_capture_chan(rdof_bl_t *bl, conn_t *c, int root, double now, doub
     double pre = jnum(bl, root, "pre_s", 2.0);
     if (pre < 0)
         pre = 0;
-    if (!chsrc_open(bl, &t->cs, mhz * 1e6, rdof_bl_seen_hz(w, mhz * 1e6), w->fs, pre + 1, 0)) {
+    if (!chsrc_open(bl, &t->cs, cport(c), mhz * 1e6, rdof_bl_seen_hz(w, mhz * 1e6), w->fs, pre + 1, 0)) {
         trig_end(bl, t);
-        no_channel(bl, c, mhz);
+        no_channel(bl, c, root, mhz, w, now);
         return;
     }
     uint64_t oldest = 0, next = 0;
@@ -2576,9 +2596,10 @@ static bool tune_ports(rdof_bl_t *bl, conn_t *c, int root, rdof_bl_tune_t *t)
 
 /* A request's frequency is outside the window, or has no channel (a trigger, rx, capture, bursts): busy while its
  * port's tune is someone else's; with nothing else using that port's window, a tune of its own there (with or without
- * a session: the request's connection holds it) (the frequency an eighth of the rate above the center, clear of the
- * DC, with a tap on it, as benchapi's capture() does) for as long as the request lasts; else refused. Port 2 shares
- * port 1's center: a tap there, in the window as it is. */
+ * a session: the request's connection holds it) for as long as the request lasts; else refused. Outside the window
+ * the center moves (the frequency an eighth of the rate above it, clear of the DC, as benchapi's capture() does);
+ * in it, the center stays and the tune is a tap on the frequency. Port 2 shares port 1's center: a tap there, in the
+ * window as it is. */
 static void outside(rdof_bl_t *bl, conn_t *c, int root, double mhz, const rdof_bl_window_t *w, double now)
 {
     const int ci = (int)(c - bl->c), port = cport(c);
@@ -2589,6 +2610,7 @@ static void outside(rdof_bl_t *bl, conn_t *c, int root, double mhz, const rdof_b
         fail_tuned(bl, c, mhz);
         return;
     }
+    const bool in = isfinite(mhz) && mhz * 1e6 >= w->lo_hz && mhz * 1e6 <= w->hi_hz;
     const char *why = NULL;
     if (!isfinite(mhz) || !bl->p.tune || (jhas(bl, root, "tune") && !jbool(bl, root, "tune")))
         why = "";
@@ -2601,17 +2623,22 @@ static void outside(rdof_bl_t *bl, conn_t *c, int root, double mhz, const rdof_b
     for (int i = 0; !why && i < RDOF_BL_CONNS; i++) {
         const conn_t *o = &bl->c[i];
         if (i != ci && o->state == C_ACTIVE && on_window(o) && cport(o) == port) {
-            fail(bl, c, "busy", "%.4f MHz is outside the receiver's window%s, and another request is using it", mhz,
-                 port_name(port));
+            fail(bl, c, "busy", "%.4f MHz is %s%s, and another request is using it", mhz,
+                 in ? "in none of the receiver's channels" : "outside the receiver's window", port_name(port));
             return;
         }
+    }
+    if (why && in) {
+        fail(bl, c, "refused", "%.4f MHz is in none of the receiver's channels%s%s%s", mhz, port_name(port), why,
+             T->sess >= 0 && T->sess == c->sess ? ": put it in the tune's taps" : "");
+        return;
     }
     if (why) {
         fail(bl, c, "refused", "%.4f MHz is outside the receiver's window (%.4f-%.4f MHz)%s", mhz, w->lo_hz / 1e6,
              w->hi_hz / 1e6, why);
         return;
     }
-    rdof_bl_tune_t t = {.center_hz = port == 2 ? NAN : mhz * 1e6 - w->fs / 8, .gain_db = NAN, .ntaps = 1,
+    rdof_bl_tune_t t = {.center_hz = port == 2 || in ? NAN : mhz * 1e6 - w->fs / 8, .gain_db = NAN, .ntaps = 1,
                         .taps_hz = {mhz * 1e6}, .rx_port = port};
     if (!tune_ask(bl, c, &t, now))
         return;
@@ -2619,7 +2646,8 @@ static void outside(rdof_bl_t *bl, conn_t *c, int root, double mhz, const rdof_b
     c->op = OP_TUNE;
     c->autotune = true;
     c->state = C_ACTIVE;
-    emit(bl, c, "{\"note\":\"tuning the receiver%s to %.4f MHz for this request\"}", port_name(port), mhz);
+    emit(bl, c, "{\"note\":\"tuning the receiver%s to %.4f MHz for this request%s\"}", port_name(port), mhz,
+         in ? " (a tap, the center as it is)" : "");
 }
 
 /* ── run: the bench tools' jobs (section 14.3) ────────────────────────────── */
@@ -4274,11 +4302,11 @@ static void op_rx(rdof_bl_t *bl, conn_t *c, int root, double now)
     }
     if (!req_rx_port(bl, c, root, false))
         return;
-    if (cport(c) == 2 && !wide) {
+    if (cport(c) == 2 && !wide && !bl->p.ch_open2) {
         fail(bl, c, "unsupported", "rx_port 2: this receiver keeps its channels' I/Q, port 1's alone");
         return;
     }
-    if (cport(c) == 2) /* the channels are port 1's: cut from port 2's history */
+    if (cport(c) == 2 && wide) /* cut from port 2's history */
         chan = false;
     rdof_bl_window_t w;
     get_window_on(bl, cport(c), &w);
@@ -4300,14 +4328,18 @@ static void op_rx(rdof_bl_t *bl, conn_t *c, int root, double now)
         return;
     }
     sigrx_t *r = RDOF_BL_CALLOC(1, sizeof *r);
+    if (chan && rerun_after_tune(bl, c)) { /* a tune or its end under way: the channels as they'll be */
+        free(r);
+        return;
+    }
     if (r)
         r->cs.h = -1, r->port = cport(c);
     if (r && chan &&
-        !chsrc_open(bl, &r->cs, mhz * 1e6, rdof_bl_seen_hz(&w, mhz * 1e6), w.fs, 2 * SRX_FLOOR_S + 2, bw)) {
+        !chsrc_open(bl, &r->cs, cport(c), mhz * 1e6, rdof_bl_seen_hz(&w, mhz * 1e6), w.fs, 2 * SRX_FLOOR_S + 2, bw)) {
         chsrc_close(bl, &r->cs);
         if (!wide) {
             free(r);
-            no_channel(bl, c, mhz);
+            no_channel(bl, c, root, mhz, &w, now);
             return;
         }
         chan = false; /* none free: cut from the history */
@@ -5608,10 +5640,10 @@ static bool env_open(rdof_bl_t *bl, conn_t *c, int root, const rdof_bl_window_t 
     }
     const double hz = c->freq_hz;
     t->corr_hz = rdof_bl_seen_hz(w, hz) - (hz - w->center_hz);
-    if (chan && !chsrc_open(bl, &t->cs, hz, rdof_bl_seen_hz(w, hz), w->fs, floor_s + 1, bw)) {
+    if (chan && !chsrc_open(bl, &t->cs, cport(c), hz, rdof_bl_seen_hz(w, hz), w->fs, floor_s + 1, bw)) {
         trig_end(bl, t);
         free(x);
-        no_channel(bl, c, hz / 1e6);
+        no_channel(bl, c, root, hz / 1e6, NULL, now);
         return false;
     }
     trig_lowpass(t, bw, w->fs);

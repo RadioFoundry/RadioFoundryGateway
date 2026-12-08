@@ -298,6 +298,9 @@ typedef struct {
      * ch_read: its instants from wideband sample sc on, up to n (0: none yet). *oldest: the first kept; *next: the
      * next to come. */
     int (*ch_open)(void *ctx, double freq_hz, double off_hz, double seconds, double *bw_hz);
+    /* Optional: as ch_open, among receive port 2's channels (its taps) where ch_open looks among port 1's; its
+     * handle goes to ch_read and ch_close as theirs. NULL: an op on port 2 has no channel to read. */
+    int (*ch_open2)(void *ctx, double freq_hz, double off_hz, double seconds, double *bw_hz);
     long (*ch_read)(void *ctx, int h, uint64_t sc, rdof_bl_chs_t *out, long n, uint64_t *oldest, uint64_t *next);
     void (*ch_close)(void *ctx, int h);
     /* Optional, beside ch_read: its instants from wideband sample sc on as one even run, up to n: I then Q straight

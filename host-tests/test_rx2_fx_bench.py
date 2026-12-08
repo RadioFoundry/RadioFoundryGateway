@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -122,6 +123,34 @@ try:
     check(not nbursts(out) and "done" in out[-1], "port 2 at port 1's carrier: %s" % json.dumps(out[-1])[:200])
     out = b.ask({"op": "bursts", "freq": F2, "seconds": 1.5})[0]
     check(not nbursts(out) and "done" in out[-1], "port 1 at port 2's carrier: %s" % json.dumps(out[-1])[:200])
+
+    # no channel there, in the window: a tap of the request's own, the center as it is, on either port; port 2's
+    # I/Q from port 2's input
+    def power(iq):
+        v = struct.unpack("<%dh" % (len(iq) // 2), iq[:len(iq) // 2 * 2])
+        return sum(x * x for x in v) / max(len(v), 1)
+
+    center0 = b.info()["window"]["center"]
+    caps = {}
+    for port in (1, 2):
+        req = {"op": "capture", "freq": F2, "seconds": 1, "pre_s": 0}
+        if port == 2:
+            req["rx_port"] = 2
+        out, iq = b.ask(req, 12)
+        caps[port] = (out, iq)
+        note = next((x["note"] for x in out if "note" in x), "")
+        ready = next((x["ready"] for x in out if "ready" in x), None)
+        check("tuning the receiver" in note and "a tap, the center as it is" in note and ("rx_port 2" in note) == (port == 2),
+              "capture on port %d off the channels: its own tap: %s" % (port, json.dumps(out)[:300]))
+        check(ready is not None and done(out).get("samples", 0) > 40000 and len(iq) > 160000,
+              "capture on port %d: %d bytes: %s" % (port, len(iq), json.dumps(out[-1:])[:300]))
+    p1, p2 = power(caps[1][1]), power(caps[2][1])
+    check(p2 > 10 * max(p1, 1e-9), "port 2's capture hears port 2's carrier, port 1's none: %.1f against %.1f" % (p2, p1))
+    check(abs(b.info()["window"]["center"] - center0) < 1e-6, "the center stayed: %s" % b.info()["window"]["center"])
+    for mode in ("fm", "fsk4"):
+        out = b.ask({"op": "rx", "mode": mode, "freq": F2, "rx_port": 2, "seconds": 1}, 12)[0]
+        check("done" in out[-1] and not any("error" in x for x in out),
+              "rx %s on port 2 off the channels: %s" % (mode, json.dumps(out)[-300:]))
 
     # the channels go back: port 1 again on its own after
     time.sleep(0.5)
