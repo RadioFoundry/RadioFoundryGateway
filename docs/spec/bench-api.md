@@ -460,8 +460,8 @@ shares its parts: the sessions, the burst feed, the I/Q history and the transmit
 - One request a connection: a JSON object on one line. The replies are JSON objects, one a line. A reply line with
   `"bytes": N` is followed by N bytes of payload (I/Q samples) before the next line.
 - Closing the connection cancels the request: a capture stops, a transmission unkeys, a session ends. A `run`,
-  `bursts` or `listen` can instead be ended now with what its timer's end gives: `{"op": "end"}` on its own
-  connection, or `stop` from another (section 14.3).
+  `bursts`, `listen`, `capture` or `measure` can instead be ended now with what its timer's end gives: `{"op": "end"}`
+  on its own connection, or (`run`) `stop` from another (section 14.3).
 - Errors are `{"error": "text", "code": "..."}`, the request's last line, with the codes of section 1 plus the
   daemon's `deadlock`. A wait is reported as the daemon's: `{"state": "queued", "kind", "eta_s", "worst_s",
   "ahead", "blockers"}`, then `{"state": "granted", "kind", "waited_s"}`. `{"note": "text"}` is for the user.
@@ -879,8 +879,12 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   `bench_repeater` closes and sends its `summary`, and the exit is 0. A key-up on the air goes out whole; the job's
   later key-ups and its `listen_after` don't. A job still waiting for the modem exits 0 and never keys. The log has
   `stopped by the client`. An `outbound` runs to its end (`refused`, or a note on its own connection). A
-  `bursts` ends with its `done` (`reason` `"stopped"`), a `listen` op as at its `seconds`. Any other line after the
-  request is answered with a note and ignored; closing the connection still cancels with nothing sent.
+  `bursts` ends with its `done` (`reason` `"stopped"`), a `listen` op as at its `seconds`. A `capture` ends with the
+  samples sent so far and its `done` saying as many (`samples`, `seconds`); a `raw` one still being taken stops at its
+  next DMA block (rdofradio: up to 8 M samples, about 10 s at 768 kS/s) and sends what it took. A `measure` plan
+  starts no capture after the one under way, sends its records and `done` (`stopped` true). A capture or plan still
+  waiting for the receiver isn't ended (a note): close the connection to cancel it. Any other line after the request
+  is answered with a note and ignored; closing the connection still cancels with nothing sent.
 
 ### 14.4 Arbitration
 
@@ -932,8 +936,9 @@ MHz...]` and `release --tune` of its own. Its stdout and stderr are the daemon c
 `READY` and `wrote` lines, the `rfoundry-bench:` notes, the JSON lines), and so are its exit codes: 0, 1, 3 nothing
 heard, 69 the gateway can't be reached or can't do it, 75 busy or timed out, 77 refused. `run -- python bench_tx.py
 ARGS` (any interpreter, any directory) sends the job; `--file` and `--out` files are written where the client runs.
-On `run`, `listen` and `dmr-bursts` the first SIGINT or SIGTERM sends `{"op": "end"}` (section 14.3), so the job
-ends now with its summary, files and exit code; a second one (or 30 s with no reply, an older gateway) closes the
+On `run`, `listen`, `dmr-bursts`, `capture` and `measure` the first SIGINT or SIGTERM sends `{"op": "end"}` (section
+14.3), so the job ends now with its summary, files (a capture's samples so far and its `FILE.json`) and exit code;
+`CAPTURE_SOFT_END` in rfgbench.py says it does this for `capture` and `measure`; a second one (or 30 s with no reply, an older gateway) closes the
 connection, which cancels it. `rfgbench.py stop JOB [--session ID]` ends a job from elsewhere.
 
 ### 14.6 Signal modes: tx and rx

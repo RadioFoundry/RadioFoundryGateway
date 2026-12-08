@@ -455,6 +455,9 @@ typedef struct {
     int (*raw_state)(void *ctx, rdof_bl_raw_t *info, char *err, size_t cap);
     void (*raw_read)(void *ctx, long at, int16_t *out, long n);
     void (*raw_close)(void *ctx);
+    /* Optional: end the raw capture being taken now ({"op":"end"}): raw_state then says ready with the samples so far
+     * in n. NULL: a capture still being taken can't end early. */
+    void (*raw_end)(void *ctx);
     /* A raw bursts stream's decoder (bench-api.md 14.2, "raw"): n outputs at 48 kS/s (I/Q pairs, full scale 1), in order,
      * from a stream begun with reset; cc the color code to take (-1 any). n 0: the stream's end, what's left. The bursts
      * found go in out (at most cap; their count back, -1 no memory): pos48 from the stream's first output, cfo_hz from
@@ -472,6 +475,9 @@ typedef struct {
     long (*meas_poll)(void *ctx, char *out, size_t cap, long *iq_n);
     void (*meas_read)(void *ctx, long at, int16_t *out, long n);
     void (*meas_stop)(void *ctx);
+    /* Optional: end the plan early ({"op":"end"}): no capture after the one under way, then its done line (meas_poll
+     * as before). NULL: a plan runs to its end. */
+    void (*meas_end)(void *ctx);
     size_t (*meas_analyses)(void *ctx, char *out, size_t cap);
 } rdof_bl_platform_t;
 

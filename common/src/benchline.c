@@ -820,7 +820,9 @@ void rdof_bl_input(rdof_bl_t *bl, int ci, const char *data, size_t n, double now
             c->held = h, c->nheld += n - i;
         }
     }
-    else if (i < n && c->state == C_ACTIVE && (c->op == OP_RUN || c->op == OP_BURSTS || c->op == OP_LISTEN || c->rerun || c->autotune))
+    else if (i < n && c->state == C_ACTIVE && (c->op == OP_RUN || c->op == OP_BURSTS || c->op == OP_LISTEN ||
+                                               c->op == OP_CAPTURE || c->op == OP_RAW || c->op == OP_MEASURE ||
+                                               c->rerun || c->autotune))
         tail_input(bl, c, data + i, n - i, now);
     unlock(bl);
 }
@@ -4660,11 +4662,38 @@ static void op_mssim(rdof_bl_t *bl, conn_t *c, int root, double now)
 
 /* End a run, listen or bursts request now, as its timer would: the same records, summary, files and exit 0
  * (section 14.3). A key-up on the air goes out whole; what would come after it (more key-ups, listen_after) doesn't.
- * NULL, or why it can't. */
+ * A capture ends with the samples sent so far (a raw one being taken: those taken so far) and its done; a measure
+ * plan with the capture under way, then its done. NULL, or why it can't. */
 static const char *job_stop(rdof_bl_t *bl, conn_t *c, double now)
 {
     if (c->state != C_ACTIVE)
         return "it has ended";
+    if (c->op == OP_CAPTURE) {
+        if (c->sc_end > c->sc)
+            c->sc_end = c->sc;
+        return NULL;
+    }
+    if (c->op == OP_RAW) {
+        if (c->raw_phase >= 2) {
+            if (c->sc_end > c->sc)
+                c->sc_end = c->sc;
+            return NULL;
+        }
+        if (c->raw_phase == 0)
+            return "it hasn't started: close the connection to cancel it";
+        if (!bl->p.raw_end)
+            return "this bench can't end a raw capture while it's taken";
+        bl->p.raw_end(bl->p.ctx);
+        return NULL;
+    }
+    if (c->op == OP_MEASURE) {
+        if (!bl->p.meas_end)
+            return "this bench runs a plan to its end";
+        if (c->raw_phase == 0) /* not started: it never will */
+            return "it hasn't started: close the connection to cancel it";
+        bl->p.meas_end(bl->p.ctx);
+        return NULL;
+    }
     if (c->op != OP_RUN && (c->rerun || c->autotune)) { /* not started yet: a retune first */
         c->stop_early = true;
         return NULL;
@@ -6297,7 +6326,7 @@ static void tick_raw(rdof_bl_t *bl, conn_t *c, double now)
                  "\"clip_pct\":%.3f,\"peak_dbfs\":%s,\"pre_s\":0,\"scale_db\":%.2f,\"raw\":true,\"rx_port\":%d,\"bits\":%d,"
                  "\"full_scale\":%.0f,\"source\":\"rfg\"}}",
                  c->freq_hz, c->raw.center_hz, fs, gain_json(c->gain, g, sizeof g), pp, c->raw.t0,
-                 (double)c->raw.n / fs, c->raw.n,
+                 (double)c->sc_end / fs, (long)c->sc_end, /* all of it, or what went before an end */
                  c->raw.n ? 100.0 * (double)c->raw.clipped / (double)(2 * c->raw.n) : 0.0, peak_json(&c->raw, pk, sizeof pk),
                  20 * log10(c->raw.full_scale / 32768.0), raw_port_used(c), c->raw.bits, c->raw.full_scale);
             c->state = C_DONE;

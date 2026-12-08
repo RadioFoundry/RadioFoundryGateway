@@ -4439,6 +4439,8 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
 static int bl_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap);
 static void bl_raw_read(void *ctx, long at, int16_t *out, long n);
 static void bl_raw_close(void *ctx);
+static void bl_raw_end(void *ctx);
+static bool raw_cut(void);
 static int bl_raw_demod(void *ctx, bool reset, int cc, const float *iq, int n, rdof_bl_burst_t *out, int cap);
 #if RDOF_MEAS
 static int bl_meas_start(void *ctx, const char *text, size_t len, char *err, size_t cap);
@@ -4446,6 +4448,7 @@ static int bl_meas_go(void *ctx, char *err, size_t cap);
 static long bl_meas_poll(void *ctx, char *out, size_t cap, long *iq_n);
 static void bl_meas_read(void *ctx, long at, int16_t *out, long n);
 static void bl_meas_stop(void *ctx);
+static void bl_meas_end(void *ctx);
 static size_t bl_meas_analyses(void *ctx, char *out, size_t cap);
 #endif
 static long long stream_samples(void);
@@ -4595,11 +4598,11 @@ static void bench_start(void)
     if (FX.on) /* with DM.can the wideband's too, while both ports stream (the window's no_wide says when) */
         p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
         p.ch_close = bl_ch_close, p.raw_start = bl_raw_start, p.raw_state = bl_raw_state, p.raw_read = bl_raw_read,
-        p.raw_close = bl_raw_close, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
+        p.raw_close = bl_raw_close, p.raw_end = bl_raw_end, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
 #if RDOF_MEAS
     if (FX.on && dev->raw_fill && dev->raw_tune) /* the measure op: raw captures, measured here */
         p.meas_start = bl_meas_start, p.meas_go = bl_meas_go, p.meas_poll = bl_meas_poll, p.meas_read = bl_meas_read,
-        p.meas_stop = bl_meas_stop, p.meas_analyses = bl_meas_analyses;
+        p.meas_stop = bl_meas_stop, p.meas_end = bl_meas_end, p.meas_analyses = bl_meas_analyses;
 #endif
     BL.bl = rdof_bl_new(&p);
     if (BL.bl) { /* the ipgw op's mode routed: the TUN device, when this host can make one */
@@ -6102,6 +6105,7 @@ static void fx_nco(int c, double hz, long long from)
 static struct {
     _Atomic int state;  /* 0 idle, 1 being made, 2 ready, -1 failed */
     atomic_bool fill, ack, closing;
+    atomic_bool cut; /* the client's {"op":"end"}: the fill ends at its next block with what it has */
     long n, clipped;
     int16_t *buf;
     double t0, t_fill, fs, center; /* its rate; where it's tuned, NAN: where the receiver is */
@@ -6381,6 +6385,7 @@ static double raw_gain_back(void) { return TU.gained ? TU.gain_db : rx_gain_set;
 static struct {
     int state;          /* 0 idle, 1 a plan held, 2 its thread running, 3 its thread done (lines may be left); mu's */
     atomic_bool stop;   /* its client went: the thread ends after the capture under way */
+    atomic_bool end;    /* the client's {"op":"end"}: no capture after the one under way, then done */
     rdof_meas_t *m;
     pthread_mutex_t mu;
     char *q;            /* lines for the engine: [qr, qn) */
@@ -6574,7 +6579,6 @@ static void *raw_thread(void *arg)
     (void)arg;
     char err[160] = "";
     int16_t *const buf = RAW.buf;
-    const long n = RAW.n;
     const bool off_rate = RAW.fs != R.rate, retune = isfinite(RAW.center);
     raw_hold_t h;
     raw_take(&h, off_rate);
@@ -6596,9 +6600,9 @@ static void *raw_thread(void *arg)
     if (!rc && !second)
         used = dev->rx_gain(dev); /* as the chip has it: the one asked, or where its gain control stands */
     RAW.gain_used = used;
-    long after = 0;
-    if (!rc)
-        rc = dev->raw_fill(dev, n, fs, buf, &after, err, sizeof err);
+    long after = 0, n = 0; /* n: the samples kept, all asked for unless the client ended it early */
+    if (!rc && !(rc = dev->raw_fill(dev, RAW.n, fs, buf, &after, err, sizeof err)))
+        n = dev->raw_got;
     if (ported) { /* the receiver's port for the next capture, whether or not this one came */
         char e0[160] = "";
         if (dev->raw_port(dev, 1, NAN, NULL, e0, sizeof e0))
@@ -6620,7 +6624,9 @@ static void *raw_thread(void *arg)
             if (a > peak)
                 peak = a;
         }
-    RAW.clipped = clip, RAW.peak = peak;
+    RAW.clipped = clip, RAW.peak = peak, RAW.n = n;
+    if (atomic_load(&RAW.cut))
+        say("raw capture: ended by the client after %.2f s\n", (double)n / fs);
     snprintf(RAW.err, sizeof RAW.err, "%s", err);
     if (atomic_load(&RAW.closing)) { /* its client went: nothing to keep */
         free(buf);
@@ -6796,6 +6802,7 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
     RAW.buf = buf, RAW.n = n, RAW.err[0] = 0;
     atomic_store(&RAW.t_first, 0.0);
     atomic_store(&RAW.closing, false);
+    atomic_store(&RAW.cut, false);
     atomic_store(&RAW.state, 1);
     pthread_t th;
     if (pthread_create(&th, NULL, raw_thread, NULL)) {
@@ -6835,6 +6842,21 @@ static void bl_raw_read(void *ctx, long at, int16_t *out, long n)
 {
     (void)ctx;
     memcpy(out, RAW.buf + 2 * at, (size_t)n * 4);
+}
+
+static bool raw_cut(void)
+{
+#if RDOF_MEAS
+    if (ms_in_thread) /* a measure plan's capture runs whole */
+        return false;
+#endif
+    return atomic_load(&RAW.cut);
+}
+
+static void bl_raw_end(void *ctx)
+{
+    (void)ctx;
+    atomic_store(&RAW.cut, true);
 }
 
 static void bl_raw_close(void *ctx)
@@ -7017,7 +7039,7 @@ static void *ms_thread(void *arg)
     long bcap = 0, caps = 0, failed = 0;
     const bool keep = rdof_meas_keep_iq(MEAS.m);
     rdof_meas_cap_t c;
-    while (out && !atomic_load(&MEAS.stop) && rdof_meas_next(MEAS.m, &c) == 1) {
+    while (out && !atomic_load(&MEAS.stop) && !atomic_load(&MEAS.end) && rdof_meas_next(MEAS.m, &c) == 1) {
         char err[160] = "";
         int rc = 0;
         if (c.n > bcap) {
@@ -7111,11 +7133,12 @@ static void *ms_thread(void *arg)
         raw_give(&h, true, "measure");
     ms_cal_save();
     const double secs = bl_utc(NULL) - t_start;
+    const bool ended = atomic_load(&MEAS.end) && !atomic_load(&MEAS.stop);
     say("measure: %ld captures (%ld failed) in %.1f s%s\n", caps, failed, secs,
-        atomic_load(&MEAS.stop) ? ", stopped" : "");
+        atomic_load(&MEAS.stop) ? ", stopped" : ended ? ", ended by the client" : "");
     char l[200];
     const int k = snprintf(l, sizeof l, "{\"done\":{\"captures\":%ld,\"failed\":%ld,\"seconds\":%.3f,\"stopped\":%s%s}}\n",
-                           caps, failed, secs, atomic_load(&MEAS.stop) ? "true" : "false",
+                           caps, failed, secs, atomic_load(&MEAS.stop) || ended ? "true" : "false",
                            out ? "" : ",\"error\":\"no memory\"");
     ms_push(l, (size_t)k);
     free(buf);
@@ -7147,6 +7170,7 @@ static int bl_meas_start(void *ctx, const char *text, size_t len, char *err, siz
     pthread_mutex_lock(&MEAS.mu);
     MEAS.m = m, MEAS.qr = MEAS.qn = 0, MEAS.state = 1;
     atomic_store(&MEAS.stop, false);
+    atomic_store(&MEAS.end, false);
     atomic_store(&MEAS.iq_st, 0);
     pthread_mutex_unlock(&MEAS.mu);
     return 0;
@@ -7220,6 +7244,12 @@ static void bl_meas_stop(void *ctx)
     else if (MEAS.state)
         ms_free_plan();
     pthread_mutex_unlock(&MEAS.mu);
+}
+
+static void bl_meas_end(void *ctx)
+{
+    (void)ctx;
+    atomic_store(&MEAS.end, true);
 }
 
 static size_t bl_meas_analyses(void *ctx, char *out, size_t cap)
@@ -9353,7 +9383,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", derr);
         return 1;
     }
-    dev->raw_flowing = raw_flowing;
+    dev->raw_flowing = raw_flowing, dev->raw_cut = raw_cut;
     if (DX.started && (DX.d.lanes & 2u) && dev->tx_ports < 2)
         rdof_chzhw_duc_set_lanes(&DX.d, 1u); /* TX2's lane off: the DMA has no samples for it */
     if (dev->tx_ports >= 2)

@@ -80,6 +80,10 @@ struct rdofradio_dev {
     /* Set by the app (NULL: none): raw_fill calls it once its samples are being taken, first_in_s from then to the
      * first it keeps */
     void (*raw_flowing)(double first_in_s);
+    /* Set by the app (NULL: none): raw_fill asks it between its blocks; true ends the fill early with the samples
+     * taken so far (a client's {"op":"end"}). raw_got: how many raw_fill kept (n, or fewer when it ended early). */
+    bool (*raw_cut)(void);
+    long raw_got;
     /* For a raw capture: the chip at rate (0: as it is) with the RX LO at lo_hz (0: as it is), what it took in *got;
      * raw_untune puts back what raw_tune found. The TX shares the rate. 0, or -1 with why in err. */
     int (*raw_tune)(rdofradio_dev_t *d, double rate, double lo_hz, double *got, char *err, size_t cap);
