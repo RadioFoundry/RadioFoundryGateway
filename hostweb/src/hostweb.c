@@ -24,6 +24,9 @@
 #include <strings.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 /* a stack with no SIGPIPE (lwIP) */
+#endif
 #include <sys/time.h>
 #include <sys/timex.h>
 #include <time.h>
@@ -1059,7 +1062,7 @@ static bool send_all(int fd, const void *p, size_t n)
 {
     const char *c = p;
     while (n) {
-        ssize_t w = send(fd, c, n, 0);
+        ssize_t w = send(fd, c, n, MSG_NOSIGNAL); /* a client gone: EPIPE, not a SIGPIPE */
         if (w < 0 && errno == EINTR)
             continue;
         if (w <= 0)

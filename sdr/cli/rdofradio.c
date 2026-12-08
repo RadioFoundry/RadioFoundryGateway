@@ -8444,6 +8444,9 @@ int main(int argc, char **argv)
     bool txg_given = false;
     int cc = 1, rx_slot = 1, allow = 0, monitor = 0, verbose = 0, fpga_board = 0;
     const char *duplex = "full", *fpga_bit = NULL;
+    /* A peer that hangs up (a bench client timing out mid-capture, a browser) makes the next send fail with EPIPE;
+     * SIGPIPE's default would end the whole gateway and every session on it (a Pluto, 2026-12-08). */
+    signal(SIGPIPE, SIG_IGN);
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 #define NEXT()                                                                                                    \
