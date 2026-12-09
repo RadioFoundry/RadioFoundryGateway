@@ -5289,6 +5289,10 @@ static bool echo_drop(void *ctx, int c, const rdof_sdr_burst_t *b)
 {
     if (tune_drop(c))
         return true;
+    /* a re-pointed channel's burst from before the block took the change: heard where it pointed before (a tap that
+       just ended: the job's call, never the site's; a tap just taken: the site's, not the job's) */
+    if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH && b->position < ch_at[c])
+        return true;
     const bool ours = echo_drop_(c, b);
     if (ours)
         ms_heard(c, b, true); /* the responder's answer on the air: where it was heard */
