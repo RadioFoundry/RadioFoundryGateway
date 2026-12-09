@@ -460,8 +460,8 @@ shares its parts: the sessions, the burst feed, the I/Q history and the transmit
 - One request a connection: a JSON object on one line. The replies are JSON objects, one a line. A reply line with
   `"bytes": N` is followed by N bytes of payload (I/Q samples) before the next line.
 - Closing the connection cancels the request: a capture stops, a transmission unkeys, a session ends. A `run`,
-  `bursts` or `listen` can instead be ended now with what its timer's end gives: `{"op": "end"}` on its own
-  connection, or `stop` from another (section 14.3).
+  `bursts`, `listen`, `capture` or `measure` can instead be ended now with what its timer's end gives: `{"op": "end"}`
+  on its own connection, or (`run`) `stop` from another (section 14.3).
 - Errors are `{"error": "text", "code": "..."}`, the request's last line, with the codes of section 1 plus the
   daemon's `deadlock`. A wait is reported as the daemon's: `{"state": "queued", "kind", "eta_s", "worst_s",
   "ahead", "blockers"}`, then `{"state": "granted", "kind", "waited_s"}`. `{"note": "text"}` is for the user.
@@ -581,7 +581,14 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   3.25 kHz of one) take that channel's I/Q from it, pre-roll and floor as from the wideband history: no filter, `bw`
   the channel's, the AFC's NCO steps taken out (a carrier stays where it is through a step). A `capture` there is the
   channel's: cs16 (or `cf32` with `fmt`) at about 48 kS/s, centered on `freq`, the ready line and meta with `fmt`,
-  `"channel": true`, `bw`, `wide_fs` and `wide_center`. Another frequency is `unsupported`.
+  `"channel": true`, `bw`, `wide_fs` and `wide_center`. At another frequency the request gets a tap of its own, as
+  `bursts` does: in the window, the center stays and a channel is put on the frequency (`{"note": "tuning the
+  receiver to F MHz for this request (a tap, the center as it is)"}`); outside it, the center moves as for any
+  request there. The tap lasts as long as the request, or as long as a request that found it meanwhile. `busy` while
+  another request uses that port's window, refused while a session's tune holds it (put the frequency in the tune's
+  `taps`), `unsupported` on a bench that can't tune. With `rx_port: 2` the same, from port 2's channels (its taps)
+  where the block has two inputs; port 2 shares port 1's center, so a frequency outside the window is tuned on
+  port 1 first.
 - `bursts` and `listen` send the receiver channel's bursts at `freq` as `dmr-bursts` records (section 6.3's fields
   with the daemon's names: `t`, `dt_prev_ms`, `grid_err_ms`, `slot_ab`, `sync`, `kind`, `cc`, `cfo_hz` (the burst's carrier
   from its true frequency, the crystal taken out: section 14.7), `cfo_tol_hz`, `level_dbfs`, `dev_hz`, `pi`, `lcss`, `fec`, `lc`, `raw_hex`; no `sym_err` yet), the summary the daemon's (`bursts`, `kinds`,
@@ -879,8 +886,12 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   `bench_repeater` closes and sends its `summary`, and the exit is 0. A key-up on the air goes out whole; the job's
   later key-ups and its `listen_after` don't. A job still waiting for the modem exits 0 and never keys. The log has
   `stopped by the client`. An `outbound` runs to its end (`refused`, or a note on its own connection). A
-  `bursts` ends with its `done` (`reason` `"stopped"`), a `listen` op as at its `seconds`. Any other line after the
-  request is answered with a note and ignored; closing the connection still cancels with nothing sent.
+  `bursts` ends with its `done` (`reason` `"stopped"`), a `listen` op as at its `seconds`. A `capture` ends with the
+  samples sent so far and its `done` saying as many (`samples`, `seconds`); a `raw` one still being taken stops at its
+  next DMA block (rdofradio: up to 8 M samples, about 10 s at 768 kS/s) and sends what it took. A `measure` plan
+  starts no capture after the one under way, sends its records and `done` (`stopped` true). A capture or plan still
+  waiting for the receiver isn't ended (a note): close the connection to cancel it. Any other line after the request
+  is answered with a note and ignored; closing the connection still cancels with nothing sent.
 
 ### 14.4 Arbitration
 
@@ -899,7 +910,7 @@ session's own job extends nothing.
 
 On rdofradio, a TX job borrows the SDR modem from the roaming transceiver for its length: a bench job comes first,
 so the transceiver pauses at once (the network's calls wait; a call on the air is cut, what it queued dropped), the
-job drives the modem in DMO, and the modem is set up again for the transceiver after the job. Only on the transceiver of `--mmdvm` (a
+job drives the modem in DMO, and the modem is set up again for the transceiver after the job. The hand-back waits 3 s after a job, and for as long as a session holds the modem (`hold`) or a request waits for it: back-to-back jobs keep the transmitter, and the TX LO stays where the last one put it (a Pluto's LO moved 300 MHz back and out again between jobs, each move a stall of the loop, once over a second). `info`'s `features` says `hold`. Only on the transceiver of `--mmdvm` (a
 modem whose queue isn't the program's) does a call on the air end first, up to 10 s. A `bench_repeater` job does the same with a repeater in the transceiver's place:
 the modem goes duplex, and the job's first key-up, heard back in the receiver's band, sets the inbound slot timing
 (the transmit path's delay; the transceiver's own is restored after). An instance started as a duplex repeater
@@ -932,8 +943,9 @@ MHz...]` and `release --tune` of its own. Its stdout and stderr are the daemon c
 `READY` and `wrote` lines, the `rfoundry-bench:` notes, the JSON lines), and so are its exit codes: 0, 1, 3 nothing
 heard, 69 the gateway can't be reached or can't do it, 75 busy or timed out, 77 refused. `run -- python bench_tx.py
 ARGS` (any interpreter, any directory) sends the job; `--file` and `--out` files are written where the client runs.
-On `run`, `listen` and `dmr-bursts` the first SIGINT or SIGTERM sends `{"op": "end"}` (section 14.3), so the job
-ends now with its summary, files and exit code; a second one (or 30 s with no reply, an older gateway) closes the
+On `run`, `listen`, `dmr-bursts`, `capture` and `measure` the first SIGINT or SIGTERM sends `{"op": "end"}` (section
+14.3), so the job ends now with its summary, files (a capture's samples so far and its `FILE.json`) and exit code;
+`CAPTURE_SOFT_END` in rfgbench.py says it does this for `capture` and `measure`; a second one (or 30 s with no reply, an older gateway) closes the
 connection, which cancels it. `rfgbench.py stop JOB [--session ID]` ends a job from elsewhere.
 
 ### 14.6 Signal modes: tx and rx
@@ -1729,7 +1741,8 @@ need a raw capture's span). Its levels are dBFS of the ADC's full scale, as a ra
 the channel's own samples: a clipping ADC outside the channel doesn't show. `power`'s threshold sits halfway between the
 floor and the top; a carrier on for the whole capture has neither, so give `threshold_dbfs`. A duplex calibration moves
 the RX LO for about a second: a channel step waits it out, and starts again (a new `capture` line) when one comes
-during it. Refused: `no channel hears` the frequency, a tap moved during the capture, samples lost. The record's
+during it. After a raw step (in the same plan or one just before) it waits until the stream has settled, up to
+1.5 s after the capture, since the frames made up for the capture's silence would land in its samples. Refused: `no channel hears` the frequency, a tap moved during the capture, samples lost. The record's
 `source` says which (`"raw"` or `"channel"`); the host test is `measure_ch_e2e` (`host-tests/test_measure_ch.py`).
 
 A loopback (a TX port cabled through a pad to an RX port: the Pluto's TX2 to RX2) is measured with channel steps:

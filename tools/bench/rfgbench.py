@@ -193,14 +193,16 @@ def request(where, req: dict) -> dict:
 
 
 END_WAIT_S = 30.0   # after {"op":"end"}: an older gateway ignores it, so the client closes after this long quiet
+CAPTURE_SOFT_END = True  # capture and measure take {"op":"end"} too: a SIGINT keeps what came (tools key on this)
 
 
 def stream(where, req: dict, on_line: Callable[[dict, Optional[bytes]], Optional[int]],
            hold: Optional[dict] = None, soft_end: bool = False) -> int:
     """Send req; waits and notes to stderr, every other line to on_line (which may return an exit code). hold: gets
-    the connection as hold["conn"], for a deadline to end it. soft_end (run, listen, dmr-bursts): the first SIGINT or
-    SIGTERM sends {"op":"end"}, so the request ends now with what its timer's end gives (records, summary, files,
-    exit 0, bench-api.md 14.3); a second one closes the connection, which cancels it."""
+    the connection as hold["conn"], for a deadline to end it. soft_end (run, listen, dmr-bursts, capture, measure): the
+    first SIGINT or SIGTERM sends {"op":"end"}, so the request ends now with what its timer's end gives (records,
+    summary, files, a capture's samples so far and its meta, exit 0, bench-api.md 14.3); a second one closes the
+    connection, which cancels it."""
     c = Conn(where)
     if hold is not None:
         hold["conn"] = c
@@ -932,7 +934,7 @@ def write_iq(a, req: dict, fmt_bytes: int) -> int:
             return 0
         return None
     try:
-        rc = stream(a.where, req, on)
+        rc = stream(a.where, req, on, soft_end=CAPTURE_SOFT_END and req.get("op") == "capture")  # a trigger: a close
     finally:
         if not f.closed:
             f.close()
@@ -1040,7 +1042,7 @@ def cmd_measure(a) -> int:
             return 0 if not d["done"].get("failed") else 1
         return None
     try:
-        return stream(a.where, {"op": "measure", "plan": plan}, on_line)
+        return stream(a.where, {"op": "measure", "plan": plan}, on_line, soft_end=CAPTURE_SOFT_END)
     finally:
         if cur["f"]:
             cur["f"].close()

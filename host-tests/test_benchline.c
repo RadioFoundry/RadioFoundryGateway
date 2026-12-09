@@ -627,11 +627,17 @@ static void test_ops(void)
     rdof_bl_closed(bl, w, now);
 
     /* the modem: a hold, then the other session waits for it and times out */
+    CHECK(rdof_bl_modem_wanted(bl) == 0, "nobody wants the modem yet");
+    c = ask(bl, "{\"op\": \"info\"}", now);
+    drain(bl, c, out, sizeof out);
+    CHECK(strstr(out, "\"hold\":true"), "info says a hold keeps the transmitter: %s", out);
+    rdof_bl_closed(bl, c, now);
     snprintf(req, sizeof req, "{\"op\": \"hold\", \"session\": \"%s\", \"expect_s\": 20}", id2);
     c = ask(bl, req, now);
     rdof_bl_tick(bl, now);
     drain(bl, c, out, sizeof out);
     CHECK(field(out, "held", v, sizeof v) && atoi(v) > 0, "hold: %s", out);
+    CHECK(rdof_bl_modem_wanted(bl) == 1, "a hold wants the modem (its owner stays paused)");
     rdof_bl_closed(bl, c, now);
     snprintf(req, sizeof req, "{\"op\": \"hold\", \"session\": \"%s\", \"wait_max\": 2}", id1);
     c = ask(bl, req, now);
@@ -645,6 +651,7 @@ static void test_ops(void)
 
     /* the session's connection closes: its claims and hold go */
     rdof_bl_closed(bl, s2, now + 4);
+    CHECK(rdof_bl_modem_wanted(bl) == 0, "the hold went with its session");
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
     CHECK(!strstr(out, "hil-b"), "the session's claims went with it: %s", out);
@@ -723,7 +730,7 @@ static void test_ops(void)
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"info\"}", now);
     drain(bl, c, out, sizeof out);
-    CHECK(strstr(out, "\"features\":{\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false,\"tx_port\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
+    CHECK(strstr(out, "\"features\":{\"hold\":true,\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":false,\"bursts_raw\":false,\"dev_scale\":true,\"noise\":false,\"lead\":false,\"rx_port\":false,\"rx_port_stream\":false,\"measure\":false,\"tx_port\":false},\"rx_ports\":1,"), "info names the features: %.300s", out);
     rdof_bl_closed(bl, c, now);
     c = ask(bl, "{\"op\": \"bursts\", \"freq\": 438.6}", now);
     drain(bl, c, out, sizeof out);
@@ -1982,6 +1989,43 @@ static void test_raw_capture(void)
     total = drain(bl, c, all, sizeof all - 1);
     all[total] = 0;
     CHECK(strstr(all, "no room") && strstr(all, "\"error\""), "the reason comes back: %.300s", all);
+    rdof_bl_closed(bl, c, now);
+    /* {"op":"end"} while a raw capture is taken, on a bench that can't end one early: noted, it goes on */
+    raw_f.fail = 0, raw_f.ready_after = 1000;
+    c = ask(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":10,\"raw\":true}", now);
+    rdof_bl_tick(bl, now += 0.01);
+    rdof_bl_input(bl, c, "{\"op\":\"end\"}\n", 13, now);
+    rdof_bl_tick(bl, now += 0.01);
+    total = drain(bl, c, all, sizeof all - 1);
+    all[total] = 0;
+    CHECK(strstr(all, "not ended: this bench can't end a raw capture") && !rdof_bl_finished(bl, c), "noted: %.300s", all);
+    rdof_bl_closed(bl, c, now);
+    /* a plain capture ended: the samples sent so far, then its done saying as many */
+    put_tone(20, 0, 0);
+    c = ask(bl, "{\"op\":\"capture\",\"freq\":438.1125,\"seconds\":5}", now);
+    total = 0;
+    for (int i = 0; i < 5; i++) {
+        put_tone(10, 0, 0);
+        rdof_bl_tick(bl, now += 0.01);
+        total += drain(bl, c, all + total, sizeof all - total - 1);
+    }
+    rdof_bl_input(bl, c, "{\"op\":\"end\"}\n", 13, now);
+    for (int i = 0; i < 5 && !rdof_bl_finished(bl, c); i++) {
+        put_tone(10, 0, 0);
+        rdof_bl_tick(bl, now += 0.01);
+        total += drain(bl, c, all + total, sizeof all - total - 1);
+    }
+    all[total] = 0;
+    n = 0;
+    after = all;
+    for (char *h = all; (h = strstr(h, "{\"iq\":{")) && h < all + total;) {
+        n += atol(strstr(h, "\"n\":") + 4);
+        after = h = strchr(h, '\n') + 1 + atol(strstr(h, "\"bytes\":") + 8);
+    }
+    done = strstr(after, "{\"done\"");
+    CHECK(rdof_bl_finished(bl, c) && n > 0 && n < 5 * 768000 && done && field(done, "samples", v, sizeof v) &&
+              atol(v) == n,
+          "ended with %ld samples: %.300s", n, done ? done : "no done");
     rdof_bl_closed(bl, c, now);
     rdof_bl_ring_free(&ring);
     rdof_bl_free(bl);

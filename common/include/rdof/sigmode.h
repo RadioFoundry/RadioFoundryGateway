@@ -53,6 +53,9 @@ typedef struct {
     /* The band it puts power in, Hz from the carrier (both 0: a channel around it). The transmitter's LO is placed
      * so all of it is in reach; the bench line sets it from a job's carriers. */
     double span_lo_hz, span_hi_hz;
+    /* freq's highest frequency, Hz (the modulating signal's band: an FM program's audio): a front end may send freq
+     * at a lower rate when it's under that rate's half. 0: not known (sent at the stream's rate). */
+    double bw_hz;
     void *ctx;
 } rdof_sig_src_t;
 

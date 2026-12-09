@@ -557,7 +557,8 @@ static int s_raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, lon
     rdof_cf_t x[1024];
     if (d->raw_flowing)
         d->raw_flowing(0);
-    for (long k = 0; k < n;) {
+    long k = 0;
+    while (k < n && !(d->raw_cut && d->raw_cut())) {
         const int m = n - k < 1024 ? (int)(n - k) : 1024;
         pace(s, s->written + (uint64_t)m);
         source_on(s, &s->src[s->raw_from == 2 ? 1 : 0], x, m);
@@ -566,6 +567,7 @@ static int s_raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, lon
             out[2 * (k + i)] = to12(x[i].re), out[2 * (k + i) + 1] = to12(x[i].im);
         k += m;
     }
+    d->raw_got = k;
     *after = 0;
     return 0;
 }

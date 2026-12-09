@@ -169,6 +169,11 @@ typedef struct {
     const volatile bool *stop; /* set: the transmission ends at once (NULL: none) */
     int64_t at_us;          /* key up then (lr2021_now_us; 0: when ready); ready too late, nothing is sent and
                              * stats.late is set (lr2021_tx_stream_cfg_t.at_us) */
+    /* CW only: called with the carrier keyed (the front end held in TX) and returns when it's done; then SetStandby
+     * ends it. The caller modulates the carrier meanwhile, as by the PLL's word (spec R3.30, R3.65), and may take the
+     * SPI bus for it. Its error is the transmission's. NULL: the carrier is keyed and left on (SetStandby ends it). */
+    lr2021_err_t (*keyed)(void *ctx, int64_t key_us);
+    void *keyed_ctx;
 } lr2021_iq_tx_t;
 
 /* One transmission, half duplex: a receive session is paused (no reset or new calibration where it already

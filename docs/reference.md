@@ -406,6 +406,7 @@ internal RAM (DIRAM and IRAM, statically) goes over the profile's budget in `too
 
 | Build | Date | App image | Free in its slot | DIRAM used (of 334 KB) |
 |---|---|---|---|---|
+| `16mb` + `w12` (the Rust modules) | 2026-12-08 | 2587 KB | 1.5 MB of 4 MB | 186 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-26 | 2555 KB | 1.5 MB of 4 MB | 185 KB |
 | `16mb` + `w12` + `lab` | 2026-11-26 | 2574 KB | 1.5 MB of 4 MB | 187 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-25 | 2571 KB | 1.5 MB of 4 MB | 188 KB |
@@ -861,8 +862,14 @@ Modes, by the settings' `sample_rate`:
 - **AM:** the bench's `tx am` goes out as polar I/Q (`LR2021_TX_IQ_POLAR`): the envelope drives the PA through
   `lr2021_polar_iq8` and the W12's AM table, measured at 920 MHz and +22 dBm. The PA's floor rises at low power, so
   deep modulation flattens there. Runs are at most 32,400 samples (R3.43).
-- **Hum on FM transmit:** the W12's FM carries lines at multiples of about 120 Hz (83-137 Hz rms of deviation
-  with no audio), on battery as well as on a charger (R2.43). Likely in the frequency-sample transmit path; open.
+- **Hum on FM transmit:** the W12's signal carries 120 Hz (twice the mains) at UHF-low: about 15% AM, and FM lines
+  of 30-40 Hz at 461 MHz but 3-4 Hz at 438.8 MHz; none at 915 MHz. A plain carrier has it too, so it isn't the
+  transmit software (R2.43, R2.44). Open: a battery-only board.
+- **FM without seams:** a long key-up whose signal fits in 4 kHz (the source's `bw_hz`: a tone, CTCSS or DCS,
+  AFSK, DTMF) goes out as a carrier whose PLL word a DMA ring the SPI loops over rewrites at 16 kS/s, each word the
+  mean of three 48 kS/s frequency samples: no FIFO, so no seams and no deviation steps. The ring costs about 2% of
+  a core; the whole key-up about 27%, mostly the signal generator. Wider signals, DMR and I/Q, or no internal DMA
+  memory for the ring, go as frequency or I/Q samples in runs (R3.64-R3.66).
 
 `CONFIG_RDOF_SDR_LR2021` builds it; "LR2021 pins and options" in menuconfig defaults to the W12's pins: NSS 8, SCK 9,
 MOSI 10, MISO 11, NRESET 12, BUSY 13, IRQ (DIO7) 7, PA_EN 4, SPI at 16 MHz (20 and 26.67 MHz read clean, R2.23;
@@ -1262,6 +1269,13 @@ transmitting, the outbound on the 30 ms grid; half duplex sent back a whole call
   while keyed). A Pluto in half duplex kept every stall before (2026-12-01): up 8 hours, its ring held 2.7 s, and a
   bench job's gain went up and down that long before its samples went out. The TX gain stays keyed until the
   ring's last keyed sample is out (`-v`'s status line shows the ring).
+- **A TX LO move** stops the loop while the chip settles (`-v`: "the TX LO to ... MHz (N ms)"): about 30 ms on a
+  Pluto, more past 100 MHz (the AD9361 calibrates its TX quadrature again), once 1.05 s (2026-12-07: 936 ms of
+  zeros). The ring is set to 120 ms of lead before a move, 250 ms for one past 100 MHz; the cut after it says "a TX
+  LO move's lead". Back-to-back bench jobs don't move it back and forth: the hand-back to the transceiver waits
+  3 s, and while a session holds the modem ([bench-api.md](spec/bench-api.md) 14.4); a signal job's end leaves the
+  LO where it was too, and the hand-back tunes it back. The loop asks the bench engine about a hold without waiting
+  for its lock (the engine holds it 45-61 ms while it sets a job up on a Pluto: a key-up's start went out as zeros).
 - **Slots** are numbered by aligned timing ([slot-timing.md](spec/slot-timing.md)): a handheld's TSx burst falls
   under outbound TSx and is repeated on TSx.
 - **Bandwidth.** A Pluto over USB 2 streams about 3.5 to 4 MS/s each way in full duplex. The modulator's phase table

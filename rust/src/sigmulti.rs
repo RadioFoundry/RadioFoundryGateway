@@ -431,6 +431,7 @@ pub unsafe extern "C" fn rdof_sigmulti_tx_src(tx: *mut c_void) -> RdofSigSrc {
         rate: t.rate,
         span_lo_hz: 0.0,
         span_hi_hz: 0.0,
+        bw_hz: 0.0,
         ctx: tx,
     }
 }

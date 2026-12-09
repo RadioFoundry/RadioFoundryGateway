@@ -493,6 +493,26 @@ static size_t pad_pull(void *ctx, uint8_t *buf, size_t max)
     return n;
 }
 
+/* A carrier's timed key-up: asleep until its time (in steps of 10 ms at most, to see stop); past it by more than
+ * LR2021_TX_LATE_US, late (nothing sent). */
+static void cw_wait(const lr2021_iq_tx_t *tx, lr2021_tx_stream_stats_t *st)
+{
+    int64_t now = lr2021_now_us();
+    if (now > tx->at_us + LR2021_TX_LATE_US) {
+        st->late = true;
+        return;
+    }
+    for (; now < tx->at_us; now = lr2021_now_us()) {
+        if (tx->stop && *tx->stop) {
+            st->stopped = true;
+            return;
+        }
+        /* as lr2021_tx_stream's: asleep until just before it, the last 30 us spun */
+        const int64_t left = tx->at_us - now;
+        lr2021_sleep_us((uint32_t)(left >= 60 ? (left - 30 > 10000 ? 10000 : left - 30) : left > 25 ? 25 : left));
+    }
+}
+
 bool lr2021_iq_tx_calibrates(const lr2021_iq_t *iq, const lr2021_iq_tx_t *tx)
 {
     const double hz = tx->center_hz > 0 ? tx->center_hz : iq->cfg.center_hz;
@@ -598,7 +618,13 @@ lr2021_err_t lr2021_iq_transmit(lr2021_iq_t *iq, const lr2021_iq_tx_t *tx, lr202
             iq->tx_learned_for = key;
         }
         rf_hold_tx(iq, hz, pa, true);
-        e = lr2021_tx_stream(iq->dev, &c, pad_pull, &pad, stats);
+        if (tx->mode == LR2021_TX_CW && tx->at_us) /* a carrier keys at once (lr2021_tx_stream): wait for its time */
+            cw_wait(tx, stats);
+        if (!stats->late && !stats->stopped) {
+            e = lr2021_tx_stream(iq->dev, &c, pad_pull, &pad, stats);
+            if (e == LR2021_OK && tx->mode == LR2021_TX_CW && tx->keyed)
+                e = tx->keyed(tx->keyed_ctx, stats->key_us);
+        }
         rf_hold_tx(iq, hz, pa, false);
         if (e != LR2021_OK)
             failed(iq, "transmit", e);

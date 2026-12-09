@@ -889,6 +889,11 @@ static double plan_rate(const rdof_sdr_channel_t *c, int n, char *why, size_t ca
 static struct {
     bool on, tuned;
     double lo;
+    /* the hand-back after a job, put off (owner_resume): back-to-back jobs keep the transmitter and the TX LO where
+       the last one left it. pending: one is due; txvr: a job set the modem up its own way; busy: a job has it again */
+    bool pending, txvr, busy;
+    bool tune_back; /* a signal job left the transmitter on its frequency: back to the modem's at the hand-back */
+    double done_at;
 } RP;
 /* A repeater hears on its RX channel. A transceiver hears on any channel the receiver has, and may go where none
  * hears it to transmit (the modem then hears nothing there); so does a repeater's modem while a bench job has it. */
@@ -927,11 +932,14 @@ static void io_tx_level(void *ctx, int level)
  * keys: the ring is set to 120 ms then, topped up with zeros or its newest zeros taken out. Adding 100 ms each time
  * instead took the ring to 2.1 s over back-to-back jobs (two moves each, no idle window between them to cut it). */
 static bool raw_holding(void);
-static void tx_lead_for_move(void)
+static bool lead_moved; /* the ring's lead is a move's: the drift's cut after it says so */
+static void tx_lead_for_move(double to)
 {
     if (raw_holding() || !R.tx_rate)
         return;
-    int64_t want = (int64_t)(R.tx_rate * 0.12);
+    /* past 100 MHz the AD9361 calibrates its TX quadrature again too, a longer stall: 250 ms */
+    int64_t want = (int64_t)(R.tx_rate * (fabs(to - R.tx_lo) > 100e6 ? 0.25 : 0.12));
+    lead_moved = true;
     if (want < CHUNK)
         want = CHUNK;
     pthread_mutex_lock(&W.mu);
@@ -961,14 +969,15 @@ static bool io_tune(void *ctx, uint32_t hz, double *off)
     if ((!R.full || RP.on) && fabs((double)hz - R.tx_lo) > R.tx_rate * 0.4 - 12.5e3) {
         /* past the modulator's reach: the TX LO moves, lo_off above (unkeyed: the gain is at its least) */
         const double lo = (double)hz + R.lo_off;
-        tx_lead_for_move();
+        tx_lead_for_move(lo);
+        const double t0 = now_s();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, lo)) {
             fprintf(stderr, "transmit: can't move the TX LO to %.4f MHz: %s\n", lo / 1e6, dev->error);
             return false;
         }
         R.tx_lo = lo;
         if (R.verbose)
-            fprintf(stderr, "transmit: the TX LO to %.4f MHz\n", lo / 1e6);
+            fprintf(stderr, "transmit: the TX LO to %.4f MHz (%.0f ms)\n", lo / 1e6, 1e3 * (now_s() - t0));
     }
     *off = (double)hz - R.tx_lo; /* the carrier from the TX LO */
     if (!R.full) {
@@ -1002,15 +1011,16 @@ static bool io_place(void *ctx, uint32_t hz, double lo, double hi, double *off)
         if (R.full && !RP.on)
             return false; /* the TX LO is the duplex modem's, fixed */
         const double to = (double)hz + (lo + hi) / 2;
-        tx_lead_for_move();
+        tx_lead_for_move(to);
+        const double t0 = now_s();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, to)) {
             fprintf(stderr, "transmit: can't move the TX LO to %.4f MHz: %s\n", to / 1e6, dev->error);
             return false;
         }
         R.tx_lo = to;
         if (R.verbose)
-            fprintf(stderr, "transmit: the TX LO to %.4f MHz, %.1f to %+.1f kHz from %.4f MHz in reach\n", to / 1e6,
-                    lo / 1e3, hi / 1e3, hz / 1e6);
+            fprintf(stderr, "transmit: the TX LO to %.4f MHz (%.0f ms), %.1f to %+.1f kHz from %.4f MHz in reach\n",
+                    to / 1e6, 1e3 * (now_s() - t0), lo / 1e3, hi / 1e3, hz / 1e6);
     }
     *off = (double)hz - R.tx_lo;
     if (!R.full) {
@@ -2538,17 +2548,36 @@ static struct {
     float *nco;       /* [cap][C]: each channel's NCO offset (wideband Hz from the center) */
 } BLH;
 
-static int bl_ch_open(void *ctx, double hz, double off_hz, double seconds, double *bw)
+/* Where each channel's outputs start meaning where it points now (a wideband sample): a tune re-points one (a tap, its
+ * end, an LO move), and its outputs before the block takes that, and while its filter settles after, are another
+ * frequency's (another port's: a full-scale transient on the simulated block) and no op's history (bl_ch_read). The
+ * instant it takes effect (ch_at, fx_from's count) is known when the tune is applied, its wideband sample when the
+ * instant comes (bench_chan_feed); until then the channel is pending and its tune not done (bl_tune_state). The AFC's
+ * NCO steps don't move it. */
+#define CH_SETTLE_N 1440 /* instants: 30 ms */
+static uint64_t ch_from[RDOF_CHZFX_MAX_CH];
+static long long ch_at[RDOF_CHZFX_MAX_CH];
+static atomic_uint ch_pending; /* a bit a channel */
+static int64_t fx_from(void);
+
+/* The channel hz is in on a receive port: port 2's are its taps' (P2.fx), port 1's the rest */
+static int ch_open_on(int port, double hz, double *bw)
 {
     int c = -1;
+    pthread_mutex_lock(&TU.mu); /* the taps, as the receiver's thread moves them */
     for (int k = 0; k < R.rx.C; k++)
-        if (fabs(CH[k].freq_hz - hz) <= BLH_EDGE - 3000 && (c < 0 || fabs(CH[k].freq_hz - hz) < fabs(CH[c].freq_hz - hz)))
+        if ((p2_tap_of(k) >= 0) == (port == 2) && fabs(CH[k].freq_hz - hz) <= BLH_EDGE - 3000 &&
+            (c < 0 || fabs(CH[k].freq_hz - hz) < fabs(CH[c].freq_hz - hz)))
             c = k;
+    pthread_mutex_unlock(&TU.mu);
     if (c < 0 || !FX.on || !BLH.cap)
         return -1;
     *bw = 2 * (BLH_EDGE - fabs(CH[c].freq_hz - hz));
     return c;
 }
+
+static int bl_ch_open(void *ctx, double hz, double off_hz, double seconds, double *bw) { return ch_open_on(1, hz, bw); }
+static int bl_ch_open2(void *ctx, double hz, double off_hz, double seconds, double *bw) { return ch_open_on(2, hz, bw); }
 
 static long bl_ch_read(void *ctx, int c, uint64_t sc, rdof_bl_chs_t *out, long n, uint64_t *oldest, uint64_t *next)
 {
@@ -2556,10 +2585,17 @@ static long bl_ch_read(void *ctx, int c, uint64_t sc, rdof_bl_chs_t *out, long n
     const uint64_t cap = (uint64_t)BLH.cap, first = BLH.n > cap ? BLH.n - cap : 0;
     *next = BL.ring.w;
     *oldest = first < BLH.n ? BLH.sc[first % cap] : BL.ring.w;
-    if (*oldest < TU.hist_from) /* the history from before the LO moved isn't this window's */
-        *oldest = TU.hist_from;
-    if (sc < TU.hist_from)
-        sc = TU.hist_from;
+    uint64_t from = TU.hist_from > ch_from[c] ? TU.hist_from : ch_from[c]; /* the history from before the LO moved
+                                                 isn't this window's, nor a channel's from before a tune pointed it
+                                                 where it is */
+    if (atomic_load(&ch_pending) >> c & 1 && from < BL.ring.w) /* the block not on it yet: nothing from before now */
+        from = BL.ring.w;
+    if (*oldest < from)
+        *oldest = from;
+    if (*next < from) /* none before it to come: an op starts there, its length whole */
+        *next = from;
+    if (sc < from)
+        sc = from;
     uint64_t lo = first, hi = BLH.n; /* the first instant at or after sc: they run in order */
     while (lo < hi) {
         const uint64_t mid = lo + (hi - lo) / 2;
@@ -2601,6 +2637,12 @@ static void bench_chan_feed(int k)
         pthread_mutex_lock(&BL.mu);
     for (int i = 0; i < k; i++) {
         const long long at = FX.base + FX.turn + i;
+        const unsigned pend = atomic_load(&ch_pending);
+        for (int c = 0; pend && c < FX.C; c++) /* a re-pointed channel's outputs mean where it points from here */
+            if (pend >> c & 1 && ch_at[c] <= at) {
+                ch_from[c] = BL.ring.w + (uint64_t)i * FX.step;
+                atomic_fetch_and(&ch_pending, ~(1u << c));
+            }
         for (int c = 0; c < FX.C; c++) { /* the NCO steps as they take effect, kept or not */
             struct fx_nco *q = &FX.nco[c];
             while (q->n && q->q[0].from <= at) {
@@ -3364,7 +3406,7 @@ static void ob_clock(double now)
  * full duplex repeater stops, the modem goes simplex on the repeater's RX channel, and the TX LO may move for the job
  * (io_tune). Only an MMDVM modem's call is waited for (10 s at most): its queue isn't the program's to drop.
  * 1: the job may start; 0: not yet, the owner paused while the key-down ramps out; -1: not yet, the owner runs. */
-static int owner_yield(double now, double asked)
+static int owner_yield_(double now, double asked)
 {
 #ifdef RDOF_TIER3
     if (hat_on) { /* the site stops writing; what it queued plays out in a few slots */
@@ -3410,12 +3452,24 @@ static int owner_yield(double now, double asked)
     return 1;
 }
 
+static int owner_yield(double now, double asked)
+{
+    const int y = owner_yield_(now, asked);
+    if (y == 1)
+        RP.busy = true; /* a hand-back still put off (owner_pending) waits for this job's end */
+    return y;
+}
+
 /* The job is over: the transmitter back to its owner. A repeater's TX LO goes back and it starts again; a
  * transceiver starts again (txvr: after a DMR job, which set the modem up its own way). */
-static void owner_resume(bool txvr)
+static void owner_resume_now(bool txvr)
 {
     const bool was = RP.on;
     RP.on = false;
+    if (RP.tune_back) { /* before the owner starts: a transceiver's start finds it where SET_FREQ put it */
+        RP.tune_back = false;
+        rdof_sdrmodem_tune_back(&R.m);
+    }
 #ifdef RDOF_TIER3
     if (hat_on) {
         if (!rdof_modem_start(&R.client, 1) || !hat_modem_up())
@@ -3443,6 +3497,33 @@ static void owner_resume(bool txvr)
         say("bench: the transceiver didn't start again: %s\n", R.client.error);
     else
         say("bench: the transmitter is the transceiver's again\n");
+}
+
+/* A job ends: the hand-back waits OWNER_GRACE_S, and while a session holds the modem or a request waits for it
+ * (owner_pending). Each hand-back moved a Pluto's TX LO back to the transceiver's channel and the next job moved it
+ * out again: 461 to 155 MHz and back is past the AD9361's 100 MHz quadrature calibration threshold, a stall of the
+ * loop each way, and a back-to-back job's key-up ran dry at its edge (2026-12-07). */
+#define OWNER_GRACE_S 3.0
+static void owner_resume(bool txvr)
+{
+    RP.pending = true, RP.busy = false;
+    RP.txvr |= txvr;
+    RP.done_at = now_s();
+}
+/* The main loop's turn: true while the hand-back waits (nobody else drives the modem meanwhile). */
+static bool owner_pending(double now)
+{
+    if (!RP.pending || RP.busy)
+        return false;
+    const int wanted = rdof_bl_modem_wanted(BL.bl);
+    if (wanted > 0) /* the grace counts from the hold's end */
+        RP.done_at = now;
+    if (now - RP.done_at < OWNER_GRACE_S || wanted < 0) /* not known: asked again next turn */
+        return true;
+    const bool txvr = RP.txvr;
+    RP.pending = false, RP.txvr = false;
+    owner_resume_now(txvr);
+    return false;
 }
 
 /* Each main loop turn while an outbound has the modem: the voice bursts pushed since the last turn go to the modem
@@ -3672,7 +3753,8 @@ static bool bench_sig_poll(double now)
         }
     }
     if (BS.active && BS.want == 2) {
-        rdof_sdrmodem_signal(&R.m, 0, NULL, BS.why, sizeof BS.why);
+        rdof_sdrmodem_signal_end(&R.m); /* the TX LO stays for a next job: owner_resume_now tunes back */
+        RP.tune_back = true;
         BS.want = 0, BS.active = false;
         bench_power_off();
         pthread_mutex_unlock(&BS.mu);
@@ -4389,6 +4471,8 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
 static int bl_raw_state(void *ctx, rdof_bl_raw_t *o, char *err, size_t cap);
 static void bl_raw_read(void *ctx, long at, int16_t *out, long n);
 static void bl_raw_close(void *ctx);
+static void bl_raw_end(void *ctx);
+static bool raw_cut(void);
 static int bl_raw_demod(void *ctx, bool reset, int cc, const float *iq, int n, rdof_bl_burst_t *out, int cap);
 #if RDOF_MEAS
 static int bl_meas_start(void *ctx, const char *text, size_t len, char *err, size_t cap);
@@ -4396,6 +4480,7 @@ static int bl_meas_go(void *ctx, char *err, size_t cap);
 static long bl_meas_poll(void *ctx, char *out, size_t cap, long *iq_n);
 static void bl_meas_read(void *ctx, long at, int16_t *out, long n);
 static void bl_meas_stop(void *ctx);
+static void bl_meas_end(void *ctx);
 static size_t bl_meas_analyses(void *ctx, char *out, size_t cap);
 #endif
 static long long stream_samples(void);
@@ -4543,13 +4628,13 @@ static void bench_start(void)
                              the ring stays, filler, for the sample count the bursts' times come from */
         p.iq_read = NULL, p.iq_filled = NULL, p.iq_warm = NULL;
     if (FX.on) /* with DM.can the wideband's too, while both ports stream (the window's no_wide says when) */
-        p.ch_open = bl_ch_open, p.ch_read = bl_ch_read,
+        p.ch_open = bl_ch_open, p.ch_open2 = bl_ch_open2, p.ch_read = bl_ch_read,
         p.ch_close = bl_ch_close, p.raw_start = bl_raw_start, p.raw_state = bl_raw_state, p.raw_read = bl_raw_read,
-        p.raw_close = bl_raw_close, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
+        p.raw_close = bl_raw_close, p.raw_end = bl_raw_end, p.raw_demod = bl_raw_demod, p.raw_ports = bl_raw_ports;
 #if RDOF_MEAS
     if (FX.on && dev->raw_fill && dev->raw_tune) /* the measure op: raw captures, measured here */
         p.meas_start = bl_meas_start, p.meas_go = bl_meas_go, p.meas_poll = bl_meas_poll, p.meas_read = bl_meas_read,
-        p.meas_stop = bl_meas_stop, p.meas_analyses = bl_meas_analyses;
+        p.meas_stop = bl_meas_stop, p.meas_end = bl_meas_end, p.meas_analyses = bl_meas_analyses;
 #endif
     BL.bl = rdof_bl_new(&p);
     if (BL.bl) { /* the ipgw op's mode routed: the TUN device, when this host can make one */
@@ -4695,6 +4780,10 @@ static void on_burst(void *ctx, int c, const rdof_sdr_burst_t *b, double t)
 /* Channel c mixed from where CH says, against the center now, its correction its frequency's (--ppm) */
 static void chan_point(int c)
 {
+    if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH) {
+        ch_at[c] = fx_from() + CH_SETTLE_N;
+        atomic_fetch_or(&ch_pending, 1u << c);
+    }
     const double off = CH[c].freq_hz - R.rx.center_hz;
     if (FX.on)
         FX.off[c] = off; /* fx_correction takes it to the block with the correction */
@@ -5120,7 +5209,9 @@ static int bl_tune_state(void *ctx, int rx_port, char *why, size_t cap)
     (void)ctx;
     pthread_mutex_lock(&TU.mu);
     const bool two = rx_port == 2;
-    const int st = (two ? P2.want : TU.want) ? 0 : two ? P2.state : TU.state;
+    int st = (two ? P2.want : TU.want) ? 0 : two ? P2.state : TU.state;
+    if (st == 1 && atomic_load(&ch_pending)) /* applied, the block not on it yet (ch_from) */
+        st = 0;
     snprintf(why, cap, "%s", two ? P2.why : TU.why);
     pthread_mutex_unlock(&TU.mu);
     return st;
@@ -6052,6 +6143,7 @@ static void fx_nco(int c, double hz, long long from)
 static struct {
     _Atomic int state;  /* 0 idle, 1 being made, 2 ready, -1 failed */
     atomic_bool fill, ack, closing;
+    atomic_bool cut; /* the client's {"op":"end"}: the fill ends at its next block with what it has */
     long n, clipped;
     int16_t *buf;
     double t0, t_fill, fs, center; /* its rate; where it's tuned, NAN: where the receiver is */
@@ -6133,6 +6225,9 @@ static int64_t fx_correction(void *ctx, int c, double hz)
 /* The duplex calibration (full duplex: the RX LO on the TX LO, the pulse lo_off below it): channel 0 hears the
  * pulse while on, its own frequency again after */
 static atomic_uint fx_cal_n; /* odd while channel 0 is on the pulse (and the RX LO on the TX LO): a channel step waits */
+/* from a raw capture's start until the stream has settled after it (its silence's frames made up or left out, which
+ * the loop decides up to 1.5 s after): a channel step waits, or its samples hold that filler */
+static atomic_bool fx_raw_settling;
 static void fx_cal(bool on)
 {
     if (!FX.on)
@@ -6328,6 +6423,7 @@ static double raw_gain_back(void) { return TU.gained ? TU.gain_db : rx_gain_set;
 static struct {
     int state;          /* 0 idle, 1 a plan held, 2 its thread running, 3 its thread done (lines may be left); mu's */
     atomic_bool stop;   /* its client went: the thread ends after the capture under way */
+    atomic_bool end;    /* the client's {"op":"end"}: no capture after the one under way, then done */
     rdof_meas_t *m;
     pthread_mutex_t mu;
     char *q;            /* lines for the engine: [qr, qn) */
@@ -6406,6 +6502,7 @@ static void raw_take(raw_hold_t *h, bool hold_tx)
 {
     *h = (raw_hold_t){.held = hold_tx, .tl_dry = NAN};
     atomic_store(&RAW.ack, false);
+    atomic_store(&fx_raw_settling, true);
     atomic_store(&RAW.fill, true);
     while (!atomic_load(&RAW.ack))
         nanosleep(&(struct timespec){0, 1000000}, NULL);
@@ -6520,7 +6617,6 @@ static void *raw_thread(void *arg)
     (void)arg;
     char err[160] = "";
     int16_t *const buf = RAW.buf;
-    const long n = RAW.n;
     const bool off_rate = RAW.fs != R.rate, retune = isfinite(RAW.center);
     raw_hold_t h;
     raw_take(&h, off_rate);
@@ -6542,9 +6638,9 @@ static void *raw_thread(void *arg)
     if (!rc && !second)
         used = dev->rx_gain(dev); /* as the chip has it: the one asked, or where its gain control stands */
     RAW.gain_used = used;
-    long after = 0;
-    if (!rc)
-        rc = dev->raw_fill(dev, n, fs, buf, &after, err, sizeof err);
+    long after = 0, n = 0; /* n: the samples kept, all asked for unless the client ended it early */
+    if (!rc && !(rc = dev->raw_fill(dev, RAW.n, fs, buf, &after, err, sizeof err)))
+        n = dev->raw_got;
     if (ported) { /* the receiver's port for the next capture, whether or not this one came */
         char e0[160] = "";
         if (dev->raw_port(dev, 1, NAN, NULL, e0, sizeof e0))
@@ -6566,7 +6662,9 @@ static void *raw_thread(void *arg)
             if (a > peak)
                 peak = a;
         }
-    RAW.clipped = clip, RAW.peak = peak;
+    RAW.clipped = clip, RAW.peak = peak, RAW.n = n;
+    if (atomic_load(&RAW.cut))
+        say("raw capture: ended by the client after %.2f s\n", (double)n / fs);
     snprintf(RAW.err, sizeof RAW.err, "%s", err);
     if (atomic_load(&RAW.closing)) { /* its client went: nothing to keep */
         free(buf);
@@ -6609,6 +6707,7 @@ static void *dm_thread(void *arg)
     const bool to2 = atomic_load(&DM.busy) > 0;
     char err[160] = "";
     atomic_store(&RAW.ack, false);
+    atomic_store(&fx_raw_settling, true);
     atomic_store(&RAW.fill, true);
     while (!atomic_load(&RAW.ack))
         nanosleep(&(struct timespec){0, 1000000}, NULL);
@@ -6741,6 +6840,7 @@ static int bl_raw_start(void *ctx, double seconds, double fs, double center, dou
     RAW.buf = buf, RAW.n = n, RAW.err[0] = 0;
     atomic_store(&RAW.t_first, 0.0);
     atomic_store(&RAW.closing, false);
+    atomic_store(&RAW.cut, false);
     atomic_store(&RAW.state, 1);
     pthread_t th;
     if (pthread_create(&th, NULL, raw_thread, NULL)) {
@@ -6780,6 +6880,21 @@ static void bl_raw_read(void *ctx, long at, int16_t *out, long n)
 {
     (void)ctx;
     memcpy(out, RAW.buf + 2 * at, (size_t)n * 4);
+}
+
+static bool raw_cut(void)
+{
+#if RDOF_MEAS
+    if (ms_in_thread) /* a measure plan's capture runs whole */
+        return false;
+#endif
+    return atomic_load(&RAW.cut);
+}
+
+static void bl_raw_end(void *ctx)
+{
+    (void)ctx;
+    atomic_store(&RAW.cut, true);
 }
 
 static void bl_raw_close(void *ctx)
@@ -6878,6 +6993,12 @@ start:;
         snprintf(err, cap, "the receiver is calibrating (the duplex pulse)");
         return -1;
     }
+    for (int w = 0; atomic_load(&fx_raw_settling) && w < 400 && !atomic_load(&MEAS.stop); w++)
+        nanosleep(&(struct timespec){0, 10000000}, NULL);
+    if (atomic_load(&fx_raw_settling)) {
+        snprintf(err, cap, "the receiver hadn't settled after a raw capture (4 s)");
+        return -1;
+    }
     *fs = 48000.0, *center = hz;
     *gain = c->rx_port == 2 ? (dev->rx_gain2 ? dev->rx_gain2(dev) : NAN) : dev->rx_gain(dev);
     pthread_mutex_lock(&BL.mu);
@@ -6956,7 +7077,7 @@ static void *ms_thread(void *arg)
     long bcap = 0, caps = 0, failed = 0;
     const bool keep = rdof_meas_keep_iq(MEAS.m);
     rdof_meas_cap_t c;
-    while (out && !atomic_load(&MEAS.stop) && rdof_meas_next(MEAS.m, &c) == 1) {
+    while (out && !atomic_load(&MEAS.stop) && !atomic_load(&MEAS.end) && rdof_meas_next(MEAS.m, &c) == 1) {
         char err[160] = "";
         int rc = 0;
         if (c.n > bcap) {
@@ -7050,11 +7171,12 @@ static void *ms_thread(void *arg)
         raw_give(&h, true, "measure");
     ms_cal_save();
     const double secs = bl_utc(NULL) - t_start;
+    const bool ended = atomic_load(&MEAS.end) && !atomic_load(&MEAS.stop);
     say("measure: %ld captures (%ld failed) in %.1f s%s\n", caps, failed, secs,
-        atomic_load(&MEAS.stop) ? ", stopped" : "");
+        atomic_load(&MEAS.stop) ? ", stopped" : ended ? ", ended by the client" : "");
     char l[200];
     const int k = snprintf(l, sizeof l, "{\"done\":{\"captures\":%ld,\"failed\":%ld,\"seconds\":%.3f,\"stopped\":%s%s}}\n",
-                           caps, failed, secs, atomic_load(&MEAS.stop) ? "true" : "false",
+                           caps, failed, secs, atomic_load(&MEAS.stop) || ended ? "true" : "false",
                            out ? "" : ",\"error\":\"no memory\"");
     ms_push(l, (size_t)k);
     free(buf);
@@ -7086,6 +7208,7 @@ static int bl_meas_start(void *ctx, const char *text, size_t len, char *err, siz
     pthread_mutex_lock(&MEAS.mu);
     MEAS.m = m, MEAS.qr = MEAS.qn = 0, MEAS.state = 1;
     atomic_store(&MEAS.stop, false);
+    atomic_store(&MEAS.end, false);
     atomic_store(&MEAS.iq_st, 0);
     pthread_mutex_unlock(&MEAS.mu);
     return 0;
@@ -7159,6 +7282,12 @@ static void bl_meas_stop(void *ctx)
     else if (MEAS.state)
         ms_free_plan();
     pthread_mutex_unlock(&MEAS.mu);
+}
+
+static void bl_meas_end(void *ctx)
+{
+    (void)ctx;
+    atomic_store(&MEAS.end, true);
 }
 
 static size_t bl_meas_analyses(void *ctx, char *out, size_t cap)
@@ -8164,7 +8293,7 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
             if (R.parrot)
                 rdof_parrot_poll(R.parrot, now);
             gw_poll(now);
-            if (!bench_tx_poll(now) && !bench_rpt_poll(now) && !hat_on &&
+            if (!bench_tx_poll(now) && !bench_rpt_poll(now) && !owner_pending(now) && !hat_on &&
                 !(R.full ? rdof_repeater_poll(&R.r) : rdof_txvr_poll(&R.t)))
                 fprintf(stderr, "poll: %s\n", R.client.error);
             rdof_tracker_tick(&MT, wall_s());
@@ -8383,6 +8512,9 @@ int main(int argc, char **argv)
     bool txg_given = false;
     int cc = 1, rx_slot = 1, allow = 0, monitor = 0, verbose = 0, fpga_board = 0;
     const char *duplex = "full", *fpga_bit = NULL;
+    /* A peer that hangs up (a bench client timing out mid-capture, a browser) makes the next send fail with EPIPE;
+     * SIGPIPE's default would end the whole gateway and every session on it (a Pluto, 2026-12-08). */
+    signal(SIGPIPE, SIG_IGN);
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 #define NEXT()                                                                                                    \
@@ -9289,7 +9421,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", derr);
         return 1;
     }
-    dev->raw_flowing = raw_flowing;
+    dev->raw_flowing = raw_flowing, dev->raw_cut = raw_cut;
     if (DX.started && (DX.d.lanes & 2u) && dev->tx_ports < 2)
         rdof_chzhw_duc_set_lanes(&DX.d, 1u); /* TX2's lane off: the DMA has no samples for it */
     if (dev->tx_ports >= 2)
@@ -9344,6 +9476,7 @@ int main(int argc, char **argv)
         return 1;
     }
     rdof_sdrmodem_carrier_ppm(&R.m, xtal());
+    rdof_sdrmodem_simplex_hold(&R.m, true); /* simplex calls keyed as a hotspot keys them: one carrier */
     if (isfinite(xtal_ppm))
         fprintf(stderr, "crystal: %+.3f ppm (--ppm%s), taken out in software: %+.1f Hz at %.5f MHz\n", xtal_ppm,
                 xtal_tol > 0 ? ", --ppm-tol given" : "; no --ppm-tol: its tolerance is reported as not known",
@@ -9570,6 +9703,9 @@ int main(int argc, char **argv)
             if (R.full)
                 R.recal = true, R.cal_tries = 0;
         }
+        if (atomic_load(&fx_raw_settling) && !raw_quiet && !atomic_load(&RAW.fill) && fx_owe == 0 &&
+            (double)total / rate - raw_end >= 1.5)
+            atomic_store(&fx_raw_settling, false);
         if (FX.lost - fx_lost > raw_k) { /* frames lost: zeros kept the timeline, but the calibration no longer holds */
             say("receive: %lld channel frames lost; zeros in their place%s\n", FX.lost - fx_lost - raw_k,
                 R.full ? "; calibrating again once idle" : "");
@@ -9621,7 +9757,7 @@ int main(int argc, char **argv)
             if (R.parrot)
                 rdof_parrot_poll(R.parrot, now);
             gw_poll(now);
-            if (!bench_tx_poll(now) && !bench_rpt_poll(now) &&
+            if (!bench_tx_poll(now) && !bench_rpt_poll(now) && !owner_pending(now) &&
                 !(R.full ? rdof_repeater_poll(&R.r) : rdof_txvr_poll(&R.t)))
                 fprintf(stderr, "poll: %s\n", R.client.error);
             net_poll(now);
@@ -9845,11 +9981,14 @@ int main(int argc, char **argv)
                             if (W.port_at > W.head)
                                 W.port_at = W.head;
                             drift -= cut;
-                            say("transmit: %.1f ms of delay taken out (the writer had fallen behind)\n", 1e3 * (double)cut / txrate);
+                            say("transmit: %.1f ms of delay taken out (%s)\n", 1e3 * (double)cut / txrate,
+                                lead_moved ? "a TX LO move's lead" : "the writer had fallen behind");
                         }
                     }
                     if (R.full) /* half duplex: the modem's place is the air MS calibration's (ms_late) */
                         R.m.tx_late48 = R.cal48 + drift * 48000 / (int64_t)txrate;
+                    if (drift <= (int64_t)txrate / 500)
+                        lead_moved = false;
                 }
                 R.ring_min = INT64_MAX;
                 R.ring_win = (double)total / rate;

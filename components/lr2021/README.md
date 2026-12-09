@@ -288,7 +288,8 @@ I/Q, 65,535 otherwise (`lr2021_tx_max_run`, R3.43). The stream starts the next r
 no limit: with the IRQ pin on TX_DONE (`cfg.irq_pin`) it sends the next SetTx 35-45 µs ahead of the TX_DONE it
 predicts, and the seams are 60-80 µs (R3.45, R3.47); polling, 0.2-0.5 ms (R3.15). `cfg.at_us` keys up at a time,
 within ±5 µs (R3.48); `cfg.cut_end` lets the data end inside a run (a streamed transmission, R3.46); `cfg.stop`
-ends it at once. A run that ends at once with nothing sent (R3.17) comes back as `ESP_ERR_INVALID_RESPONSE` with
+ends it at once. `tx->keyed` (CW only) is called once the carrier is up, with the bus held: the caller modulates it
+there (the gateway rewrites the PLL's word, R3.66); its error is the transmission's. A run that ends at once with nothing sent (R3.17) comes back as `ESP_ERR_INVALID_RESPONSE` with
 `stats.early`: send it again.
 
 | Function | Behavior |

@@ -176,7 +176,7 @@ try:
     out = r.ask({"op": "run", "session": sid, "job": {"tool": "bench_tx", "cmd": "csbk", "freq": 438.6, "cc": 1,
                                                       "src": 1, "dst": 2, "listen_after": 0}, "wait_max": 10}, 12)
     check(any(x.get("exit") == 0 for x in out), f"csbk with a repeater: {out[-3:]}")
-    time.sleep(0.5)
+    time.sleep(3.5)  # the hand-back waits 3 s after a job (back-to-back jobs keep the transmitter)
     err = open(r.err.name).read()
     check("stops the repeater" in err, "the job stopped the repeater: " + err[-500:])
     check("the repeater's again" in err or "the transmitter is the repeater" in err, "and it came back: " + err[-500:])
