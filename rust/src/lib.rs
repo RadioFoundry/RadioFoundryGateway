@@ -48,6 +48,16 @@ pub mod mrelay;
 pub mod netcalls;
 #[cfg(feature = "legacy")]
 pub mod oled;
+#[cfg(feature = "p25")]
+pub mod p25code;
+#[cfg(feature = "p25")]
+pub mod p25cc;
+#[cfg(feature = "p25")]
+pub mod p25tdma;
+#[cfg(feature = "p25")]
+pub mod p25fdma;
+#[cfg(all(test, feature = "p25"))]
+mod p25tests;
 #[cfg(feature = "legacy")]
 pub mod parrot;
 #[cfg(feature = "legacy")]
