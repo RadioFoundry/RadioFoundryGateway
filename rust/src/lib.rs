@@ -56,6 +56,8 @@ pub mod p25cc;
 pub mod p25tdma;
 #[cfg(feature = "p25")]
 pub mod p25fdma;
+#[cfg(feature = "p25")]
+pub mod p25mod;
 #[cfg(all(test, feature = "p25"))]
 mod p25tests;
 #[cfg(feature = "legacy")]
@@ -74,6 +76,8 @@ pub mod sigiq;
 pub mod sigmulti;
 #[cfg(feature = "legacy")]
 pub mod signoise;
+#[cfg(feature = "legacy")]
+pub mod sigp25;
 #[cfg(feature = "legacy")]
 pub mod slotgrid;
 #[cfg(feature = "legacy")]

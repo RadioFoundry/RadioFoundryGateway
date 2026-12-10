@@ -952,7 +952,8 @@ connection, which cancels it. `rfgbench.py stop JOB [--session ID]` ends a job f
 
 A signal mode is a modulation other than DMR, as one table (`rdof/sigmode.h`; the list in `rdof/sdr/modes.h`): analog
 FM (`fm`), analog AM (`am`), raw 4-level FSK (`fsk4`), the client's complex baseband (`iq`, transmit only) and
-band-limited noise alone (`noise`, transmit only, where the transmitter adds noise: below). `info`'s `signal_modes`
+band-limited noise alone (`noise`, transmit only, where the transmitter adds noise: below) and a P25 site's
+channel (`p25`, transmit only: below). `info`'s `signal_modes`
 lists them: `{"tx": [names], "rx": [names]}`. The fields after the op's own are the mode's.
 
 | op | request | replies |
@@ -1240,6 +1241,48 @@ a voice channel (P25, DMR Tier III) from one SDR, the voice keying when the gran
 - When the LO moves for the span it goes to the span's center: two carriers then sit either side of it, each on the
   other's I/Q image, and a third in the middle on the LO's leakage. Both are well under the carriers on a calibrated
   transmitter, but neither is measured on the Pluto yet.
+
+P25 (`p25`, transmit only; Rust builds on a transmitter that sends I/Q, as a Pluto) is one channel of a P25
+trunked site, built by the gateway from the public TIA-102 documents: `chan` `"cc"`, a Phase 1 control channel
+(C4FM, triple-TSBK OSPs); `"fdma"`, a Phase 1 voice channel (C4FM: HDU, LDU1/LDU2, TDULC, keyed only for a call);
+`"tdma"`, a Phase 2 voice channel (H-DQPSK, 2 slots, always keyed: MAC_PTT, MAC_ACTIVE on the SACCH, 4V/2V voice,
+MAC_END_PTT, MAC_IDLE between). A whole site is one job with `carriers`, each carrier its `chan`, the job's `calls`
+seen by all of them:
+
+```json
+{"op":"tx","mode":"p25","freq":461.0625,"power_dbm":0,"calls":[
+  {"freq":461.05,"tg":101,"phase":1,"start_s":1,"s":4},
+  {"freq":461.075,"tg":201,"slot":0,"start_s":2,"s":4},
+  {"freq":461.075,"tg":202,"slot":1,"start_s":3,"s":4}],
+ "carriers":[{"freq":461.0375,"chan":"cc"},{"freq":461.05,"chan":"fdma"},{"freq":461.0625,"chan":"fdma"},
+  {"freq":461.075,"chan":"tdma"},{"freq":461.0875,"chan":"tdma"}]}
+```
+
+- Site fields: `freq` (the channel's own, MHz), `nac` (0x293), `wacn` (0xBEE00), `sysid` (0x2A1), `seconds` (the
+  last call's end plus 1 s; 10 with no calls).
+- `calls` (16 at most): `freq` (MHz, its voice channel), `tg`, `src` (1), `slot` (0 or 1, Phase 2), `start_s` (the
+  grant, from key-up), `s` (the voice's length, 3), `phase` (2; 1 for an FDMA channel). The control channel grants
+  each at `start_s` (GRP_V_CH_GRANT three times, then GRP_V_CH_GRANT_UPDT while it lasts); the voice channel whose
+  `freq` and `chan` match carries it 0.25 s later. A call on no carrier's frequency is granted and not carried.
+- `cc`: `base_mhz` (the lowest of its and the calls' frequencies), `spacing_khz` (12.5), `tx_offset_mhz` (0): two
+  channel identifiers on that grid, 1 (TDMA, 2 slots) and 2 (FDMA), broadcast in IDEN_UP_TDMA and IDEN_UP_VU
+  beside NET_STS_BCST and RFSS_STS_BCST; `rfss` (1), `site` (1), `lra` (0), `ssc` (0x70); `tsbks`: the client's,
+  `[{"at_s", "count" (1), "hex": the TSBK's first 10 octets}]` (the CRC is added), sent first when due. A frequency
+  off the grid is a `bad_request`.
+- Voice: `voice` `"silence"` (Phase 2: the half-rate silence frame; Phase 1: zero vectors, as the standard has no
+  silence frame) or `"pattern"` (frame k: b0 = k mod 120 half rate, u0 = k mod 4096 full rate), or `voice_u`, up to
+  16 frames cycled, each its vectors (4 half rate u0-u3, 8 full rate u0-u7). No vocoder.
+- `tdma`: `scramble` (true; MAC_END_PTT is always clear), `seed` (the 44-bit scrambler seed; WACN, SysID and NAC by
+  default), `mac`: the client's MAC PDUs, `[{"at_s", "slot", "sacch" (false), "scrambled", "hex": 21 octets}]`
+  (the CRC-12 is added), each on its slot's next burst with no voice from `at_s`; `records` `"sf"`: a record a
+  superframe, `{"sf":{"n","t","slots":[{"s","isch" ("i" or "s"),"duid","mac","vf","scr","inj"}]}}` (one carrier jobs
+  only: a carrier's records aren't passed on).
+- `done` adds `chan`, `nac`, `baud`, `symbols`, `calls` (carried, or granted on `cc`), `peak`, and `cc`: `osps`,
+  `tsbks` (`broadcast`, `grants`, `updates`, `client`); `fdma`: `hdu`, `ldu1`, `ldu2`, `tdulc`, `voice_frames`;
+  `tdma`: `slots`, `voice_frames` (each slot's), `scramble`, `seed`, `records_dropped`.
+- Each channel renders at the platform's rate: C4FM through the raised cosine and shaping filters (the deviation
+  over a symbol is its level times 600 Hz), H-DQPSK's held phasor through H(f) = (1 + cos(pi f / 7200)) / 2, peak
+  about 0.93. Not checked against a commercial radio yet.
 
 Measured 2026-11-16, a W12 (power 128) to a Pluto 2 m away at -30 dBFS: C4FM and RRC at 4800 baud, 3072 random symbols
 each, 0 errors (C4FM behind `iad` +-1792 / +-599 Hz, EVM 5%); 2400 baud RRC at 1050 Hz with a 10-symbol sync in 80 ms

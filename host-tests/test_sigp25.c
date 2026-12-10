@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
+/* The p25 signal mode (rust's sigp25.rs, rdof/sigp25.h; Rust only): a control channel's C4FM demodulated back to its
+ * frame syncs, a TDMA channel's superframe records, an FDMA channel keyed only for its call, the refusals, and a
+ * five-carrier site through sigmulti. */
+#include <math.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "rdof/jsonp.h"
+#include "rdof/sdr/modes.h"
+#include "rdof/sigmulti.h"
+#include "rdof/sigp25.h"
+
+static int fails;
+
+#define CHECK(cond, ...)                                                                                           \
+    do {                                                                                                           \
+        if (!(cond)) {                                                                                             \
+            fails++;                                                                                               \
+            printf("FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond);                                                 \
+            printf(__VA_ARGS__);                                                                                   \
+            printf("\n");                                                                                          \
+        }                                                                                                          \
+    } while (0)
+
+#define FS 48000.0
+
+static rdof_jnode_t nodes[512];
+static char sbuf[4096];
+static rdof_jdoc_t doc = {nodes, 512, 0, sbuf, sizeof sbuf, 0, ""};
+
+static void *make(const char *json, double *secs, char *why, size_t cap)
+{
+    const int root = rdof_jparse(&doc, json, strlen(json));
+    if (root < 0) {
+        snprintf(why, cap, "the test's JSON");
+        return NULL;
+    }
+    why[0] = 0;
+    return rdof_sigp25_tx_new(&doc, root, FS, secs, why, cap);
+}
+
+/* Renders it all: samples into *iq (malloc'd), how many. */
+static long render_all(rdof_sig_src_t s, float **iq, double max_s)
+{
+    const long most = (long)(max_s * FS);
+    float *buf = malloc(sizeof(float) * 2 * (size_t)most);
+    long n = 0;
+    while (n < most) {
+        const int want = most - n < 4096 ? (int)(most - n) : 4096;
+        const int got = s.iq(s.ctx, buf + 2 * n, want);
+        n += got;
+        if (got < want)
+            break;
+    }
+    *iq = buf;
+    return n;
+}
+
+/* The C4FM's dibits: the discriminator averaged over each symbol, at the offset where the frame syncs are found;
+ * how many frame syncs. */
+static int c4fm_syncs(const float *iq, long n)
+{
+    const int sps = 10;
+    static const unsigned long long fs = 0x5575f5ff77ffULL;
+    int best = 0;
+    for (int off = 0; off < sps; off++) {
+        unsigned long long w = 0;
+        int hits = 0;
+        for (long k = off + 1; k + sps < n; k += sps) {
+            double acc = 0;
+            for (int j = 0; j < sps; j++) {
+                const float *a = iq + 2 * (k + j - 1), *b = iq + 2 * (k + j);
+                acc += atan2(b[1] * a[0] - b[0] * a[1], b[0] * a[0] + b[1] * a[1]);
+            }
+            const double hz = acc / sps * FS / (2 * M_PI);
+            const unsigned d = hz > 1200 ? 1 : hz > 0 ? 0 : hz > -1200 ? 2 : 3;
+            w = ((w << 2) | d) & 0xffffffffffffULL;
+            if (w == fs)
+                hits++;
+        }
+        if (hits > best)
+            best = hits;
+    }
+    return best;
+}
+
+static void test_cc(void)
+{
+    char why[200];
+    double secs = 0;
+    void *tx = make("{\"chan\":\"cc\",\"freq\":461.0375,\"seconds\":1.5,\"calls\":[{\"freq\":461.05,\"tg\":100,"
+                    "\"src\":1234,\"slot\":1,\"start_s\":0.2,\"s\":1},{\"freq\":461.0625,\"tg\":200,\"phase\":1,"
+                    "\"start_s\":0.5,\"s\":1}]}",
+                    &secs, why, sizeof why);
+    CHECK(tx != NULL, "cc: %s", why);
+    if (!tx)
+        return;
+    CHECK(fabs(secs - 1.51) < 1e-9, "seconds %.3f", secs);
+    float *iq;
+    const long n = render_all(rdof_sigp25_tx_src(tx), &iq, 3);
+    CHECK(fabs(n - 1.5 * FS) < 0.08 * FS, "%ld samples for 1.5 s", n);
+    double worst = 0;
+    for (long k = 2000; k < n - 2000; k++)
+        worst = fmax(worst, fabs(hypot(iq[2 * k], iq[2 * k + 1]) - 1));
+    CHECK(worst < 1e-3, "envelope off by %.4f", worst);
+    const int syncs = c4fm_syncs(iq, n);
+    CHECK(syncs >= 19, "%d frame syncs (an OSP each 75 ms)", syncs);
+    char rep[512];
+    CHECK(rdof_sigp25_tx_report(tx, rep, sizeof rep) > 0, "report");
+    CHECK(strstr(rep, "\"chan\":\"cc\"") && strstr(rep, "\"grants\":6") && strstr(rep, "\"calls\":2"), "%s", rep);
+    free(iq);
+    rdof_sigp25_tx_free(tx);
+}
+
+static void test_tdma(void)
+{
+    char why[200];
+    double secs = 0;
+    void *tx = make("{\"chan\":\"tdma\",\"freq\":461.05,\"records\":\"sf\",\"voice\":\"pattern\",\"calls\":[{\"freq\":"
+                    "461.05,\"tg\":100,\"slot\":1,\"start_s\":0,\"s\":0.72}],\"mac\":[{\"at_s\":1.2,\"slot\":0,"
+                    "\"hex\":\"030000000000000000000000000000000000000000\"}]}",
+                    &secs, why, sizeof why);
+    CHECK(tx != NULL, "tdma: %s", why);
+    if (!tx)
+        return;
+    rdof_sig_src_t s = rdof_sigp25_tx_src(tx);
+    float buf[2 * 4096];
+    char rec[1100];
+    int recs = 0, injected = 0;
+    double peak = 0;
+    for (;;) {
+        const int got = s.iq(s.ctx, buf, 4096);
+        for (int k = 0; k < got; k++)
+            peak = fmax(peak, hypot(buf[2 * k], buf[2 * k + 1]));
+        size_t m;
+        while ((m = rdof_sigp25_tx_record(tx, rec, sizeof rec)) > 0) {
+            if (recs == 0)
+                CHECK(!strncmp(rec, "{\"sf\":{\"n\":0,", 13) && strstr(rec, "\"isch\":\"i\""), "%s", rec);
+            if (strstr(rec, "\"inj\":true"))
+                injected++;
+            recs++;
+        }
+        if (got < 4096)
+            break;
+    }
+    CHECK(s.done(s.ctx), "done");
+    CHECK(fabs(secs - 1.98) < 0.05, "seconds %.3f", secs);
+    CHECK(recs == 5, "%d superframe records in %.2f s", recs, secs);
+    CHECK(injected == 1, "the injected PDU in %d records", injected);
+    CHECK(peak <= 1.0 && peak > 0.7, "peak %.3f", peak);
+    char rep[512];
+    rdof_sigp25_tx_report(tx, rep, sizeof rep);
+    CHECK(strstr(rep, "\"voice_frames\":[0,36]") && strstr(rep, "\"scramble\":true"), "%s", rep);
+    rdof_sigp25_tx_free(tx);
+}
+
+static void test_fdma(void)
+{
+    char why[200];
+    double secs = 0;
+    void *tx = make("{\"chan\":\"fdma\",\"freq\":461.0625,\"seconds\":2,\"calls\":[{\"freq\":461.0625,\"tg\":200,"
+                    "\"phase\":1,\"start_s\":0.25,\"s\":0.36},{\"freq\":461.075,\"tg\":3,\"phase\":1}]}",
+                    &secs, why, sizeof why);
+    CHECK(tx != NULL, "fdma: %s", why);
+    if (!tx)
+        return;
+    float *iq;
+    const long n = render_all(rdof_sigp25_tx_src(tx), &iq, 3);
+    long on = 0;
+    for (long k = 0; k < n; k++)
+        on += hypot(iq[2 * k], iq[2 * k + 1]) > 0.5;
+    /* HDU, 2 LDUs, TDULC: 396 + 1728 + 216 dibits at 4800 a second */
+    CHECK(fabs(on / FS - 2340 / 4800.0) < 0.01, "keyed %.3f s", on / FS);
+    CHECK(c4fm_syncs(iq, n) == 4, "frame syncs %d", c4fm_syncs(iq, n));
+    char rep[512];
+    rdof_sigp25_tx_report(tx, rep, sizeof rep);
+    CHECK(strstr(rep, "\"hdu\":1,\"ldu1\":1,\"ldu2\":1,\"tdulc\":1,\"voice_frames\":18") &&
+              strstr(rep, "\"calls\":1"),
+          "%s", rep);
+    free(iq);
+    rdof_sigp25_tx_free(tx);
+}
+
+static void test_refusals(void)
+{
+    static const struct {
+        const char *json, *says;
+    } bad[] = {
+        {"{\"chan\":\"x\",\"freq\":461}", "chan"},
+        {"{\"chan\":\"cc\"}", "freq"},
+        {"{\"chan\":\"cc\",\"freq\":461.0375,\"calls\":[{\"freq\":461.04,\"tg\":1}]}", "grid"},
+        {"{\"chan\":\"tdma\",\"freq\":461,\"calls\":[{\"freq\":461,\"tg\":1,\"s\":2},{\"freq\":461,\"tg\":2,"
+         "\"start_s\":1}]}",
+         "overlaps"},
+        {"{\"chan\":\"tdma\",\"freq\":461,\"mac\":[{\"hex\":\"0300\"}]}", "21 octets"},
+        {"{\"chan\":\"cc\",\"freq\":461,\"tsbks\":[{\"hex\":\"zz\"}]}", "10 octets"},
+        {"{\"chan\":\"tdma\",\"freq\":461,\"voice_u\":[[1,2,3]]}", "4 numbers"},
+        {"{\"chan\":\"tdma\",\"freq\":461,\"records\":\"all\"}", "records"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char why[200];
+        double secs;
+        void *tx = make(bad[i].json, &secs, why, sizeof why);
+        CHECK(!tx && strstr(why, bad[i].says), "%s: %s", bad[i].json, why);
+        if (tx)
+            rdof_sigp25_tx_free(tx);
+    }
+}
+
+/* A control channel, two Phase 1 and two Phase 2 voice channels from one 192 kS/s stream. */
+static void test_site(void)
+{
+    static const char *json =
+        "{\"mode\":\"p25\",\"freq\":461.0625,\"seconds\":2,\"calls\":["
+        "{\"freq\":461.05,\"tg\":101,\"phase\":1,\"start_s\":0.1,\"s\":1},"
+        "{\"freq\":461.0625,\"tg\":102,\"phase\":1,\"start_s\":0.2,\"s\":1},"
+        "{\"freq\":461.075,\"tg\":201,\"slot\":0,\"start_s\":0.1,\"s\":1},"
+        "{\"freq\":461.075,\"tg\":202,\"slot\":1,\"start_s\":0.3,\"s\":1},"
+        "{\"freq\":461.0875,\"tg\":203,\"slot\":0,\"start_s\":0.4,\"s\":1}],"
+        "\"carriers\":[{\"freq\":461.0375,\"chan\":\"cc\"},{\"freq\":461.05,\"chan\":\"fdma\"},"
+        "{\"freq\":461.0625,\"chan\":\"fdma\"},{\"freq\":461.075,\"chan\":\"tdma\"},{\"freq\":461.0875,\"chan\":"
+        "\"tdma\"}]}";
+    const int root = rdof_jparse(&doc, json, strlen(json));
+    CHECK(root >= 0, "site JSON");
+    char why[200] = "";
+    double secs = 0;
+    void *tx = rdof_sigmulti_tx_new(&rdof_mode_p25, &doc, root, rdof_jget(&doc, root, "carriers"), 461.0625, FS,
+                                    192000, &secs, why, sizeof why);
+    CHECK(tx != NULL, "site: %s", why);
+    if (!tx)
+        return;
+    rdof_sig_src_t s = rdof_sigmulti_tx_src(tx);
+    static float buf[2 * 8192];
+    long n = 0;
+    double peak = 0;
+    for (;;) {
+        const int got = s.iq(s.ctx, buf, 8192);
+        for (int k = 0; k < got; k++)
+            peak = fmax(peak, hypot(buf[2 * k], buf[2 * k + 1]));
+        n += got;
+        if (got < 8192)
+            break;
+    }
+    CHECK(fabs(n / 192000.0 - 2) < 0.05, "%.3f s", n / 192000.0);
+    CHECK(peak <= 1.0 && peak > 0.4, "peak %.3f", peak);
+    static char rep[4096];
+    CHECK(rdof_sigmulti_tx_report(tx, rep, sizeof rep) > 0, "report");
+    CHECK(strstr(rep, "\"grants\":15") && strstr(rep, "\"voice_frames\":[52,52]") &&
+              strstr(rep, "\"voice_frames\":[52,0]") && strstr(rep, "\"ldu2\":3"),
+          "%s", rep);
+    rdof_sigmulti_tx_free(tx);
+}
+
+int main(void)
+{
+    test_cc();
+    test_tdma();
+    test_fdma();
+    test_refusals();
+    test_site();
+    if (fails) {
+        printf("%d failed\n", fails);
+        return 1;
+    }
+    printf("sigp25: ok\n");
+    return 0;
+}

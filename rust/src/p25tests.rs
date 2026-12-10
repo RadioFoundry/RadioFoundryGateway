@@ -7,7 +7,9 @@ use crate::p25code::*;
 /// BBAC table A-2: the mother code's generator matrix, the parity of its first and last rows.
 #[test]
 fn rs_generator_matches_table_a2() {
-    let row0 = [11, 12, 19, 62, 13, 63, 40, 50, 13, 12, 10, 7, 60, 37, 19, 57, 40, 52, 8, 14, 18, 57, 63, 16, 41, 49, 26, 6];
+    let row0 = [
+        11, 12, 19, 62, 13, 63, 40, 50, 13, 12, 10, 7, 60, 37, 19, 57, 40, 52, 8, 14, 18, 57, 63, 16, 41, 49, 26, 6,
+    ];
     let row34 =
         [22, 45, 53, 10, 41, 55, 35, 10, 22, 29, 23, 13, 61, 45, 34, 55, 40, 37, 46, 49, 34, 41, 9, 43, 7, 20, 11, 28];
     let mut m = [0u8; 35];
@@ -447,7 +449,7 @@ fn fdma_call_layout() {
             Du::Ldu1 => ldu1 = o[..n].to_vec(),
             Du::Hdu => hdu = o[..n].to_vec(),
             Du::Tdulc => {
-                tdulc = o[..n].to_vec();
+                tdulc.extend_from_slice(&o[..n]);
                 break;
             }
             _ => {}
@@ -502,3 +504,99 @@ fn fdma_call_layout() {
 fn t_word(d: &[u8]) -> u32 {
     d.iter().fold(0u32, |a, &x| (a << 2) | x as u32)
 }
+
+// ── modulators ──
+
+struct Seq {
+    d: Vec<u8>,
+    at: usize,
+}
+
+impl crate::p25mod::Syms for Seq {
+    fn fill(&mut self, out: &mut [u8; 900], on: &mut bool) -> usize {
+        let n = (self.d.len() - self.at).min(100);
+        out[..n].copy_from_slice(&self.d[self.at..self.at + n]);
+        self.at += n;
+        *on = true;
+        n
+    }
+}
+
+fn lcg(n: usize) -> Vec<u8> {
+    let mut x = 12345u32;
+    (0..n)
+        .map(|_| {
+            x = x.wrapping_mul(1103515245).wrapping_add(12345);
+            ((x >> 16) & 3) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn trig() {
+    use crate::p25mod::cos_sin;
+    for i in -40..40 {
+        let x = i as f64 * 0.37;
+        let (c, s) = cos_sin(x);
+        assert!((c - x.cos()).abs() < 1e-13 && (s - x.sin()).abs() < 1e-13, "{x}");
+    }
+}
+
+#[test]
+fn c4fm_symbol_centers() {
+    use crate::p25mod::*;
+    // 48 kS/s: 10 samples a symbol; the deviation at each symbol's center is its level * 600 Hz (Nyquist)
+    let d = lcg(400);
+    let mut src = Seq { d: d.clone(), at: 0 };
+    let mut m = Mod::new(Kind::C4fm, 48000.0);
+    let mut out = vec![0f32; 2];
+    let mut worst = 0f32;
+    let mut iq = Vec::new();
+    let mut devs = Vec::new();
+    for _ in 0..3000 {
+        m.render(&mut src, &mut out, 1);
+        iq.push((out[0], out[1]));
+        // the center symbol is the one shifted in SPAN symbols ago; mu 0 at its center
+        devs.push(m.dev);
+    }
+    // the shaping filter undoes a receiver's integrate-and-dump: the deviation averaged over a symbol period about
+    // its center (time t = k / 10 symbols has symbol t - 1 - SPAN there) is its level * 600 Hz
+    for k in (200..2900).step_by(10) {
+        let avg = (devs[k - 4..k + 5].iter().sum::<f32>() + 0.5 * (devs[k - 5] + devs[k + 5])) / 10.0;
+        let sym = k / 10 - 1 - SPAN;
+        let want = [600.0f32, 1800.0, -600.0, -1800.0][d[sym] as usize];
+        worst = worst.max((avg - want).abs());
+    }
+    assert!(worst < 30.0, "worst {worst} Hz");
+    // constant envelope while on
+    assert!(iq[200..2900].iter().all(|&(i, q)| ((i * i + q * q).sqrt() - 1.0).abs() < 1e-3));
+}
+
+#[test]
+fn hdqpsk_phase_steps() {
+    use crate::p25mod::*;
+    let d = lcg(600);
+    let mut src = Seq { d: d.clone(), at: 0 };
+    let mut m = Mod::new(Kind::Hdqpsk, 48000.0);
+    let mut out = vec![0f32; 2 * 4800];
+    let n = m.render(&mut src, &mut out, 4800);
+    assert_eq!(n, 4800);
+    // 8 samples a symbol; sample 8k sits on a symbol center (sample 0 is the first shift's)
+    let mut bad = 0;
+    for k in 30..580 {
+        let a = (out[16 * k] as f64, out[16 * k + 1] as f64);
+        let b = (out[16 * (k + 1)] as f64, out[16 * (k + 1) + 1] as f64);
+        let dphi = (b.1 * a.0 - b.0 * a.1).atan2(b.0 * a.0 + b.1 * a.1);
+        // from time k to k + 1 symbol k - SPAN comes to the center
+        let sym = k - SPAN;
+        let want = [3.0, 1.0, -1.0, -3.0][[1, 0, 2, 3].iter().position(|&x| x == d[sym]).unwrap()] as f64;
+        let want = want * core::f64::consts::FRAC_PI_4;
+        if (dphi - want).abs() > 0.2 {
+            bad += 1;
+        }
+    }
+    assert!(bad == 0, "{bad} steps off");
+    assert!(m.peak.sqrt() <= 1.0, "peak {}", m.peak.sqrt());
+    assert!(m.peak.sqrt() > 0.75, "peak {}", m.peak.sqrt());
+}
+
