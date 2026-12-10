@@ -1234,10 +1234,14 @@ a voice channel (P25, DMR Tier III) from one SDR, the voice keying when the gran
 - `freq` is the baseband's 0 Hz and is claimed with the carriers (make it one of them). Each carrier is checked,
   claimed and reached as `iq`'s are: the same span rule (on a Pluto, carriers up to about 50 kHz apart).
 - The gateway renders each carrier as the mode does alone (at the platform's rate, 48 kS/s on rdofradio), spreads
-  it over the transmit stream's samples (`tx_fs`) linearly and mixes it to its offset: the sum is one keying, as
-  long as the longest carrier (`seconds`). A carrier that has ended, or hasn't started, is silent.
-- The `tx` header's `carriers` lists the frequencies; `done` adds `"carriers":[{"freq","start_s","level", the
-  mode's report}, ...]`.
+  it linearly over the mix's samples and mixes it to its offset; the sum is spread linearly over the transmit
+  stream's samples (`tx_fs`): one keying, as long as the longest carrier (`seconds`). The mix runs at a whole
+  fraction of `tx_fs` at least six times the farthest carrier's edge (its offset plus 6.25 kHz), so each spread's
+  images stay under about -28 dB: 192 kS/s for carriers within 25 kHz of `freq` on a Pluto without its upconverter
+  (768 kS/s), where mixing at the full rate fits two carriers and not three. A carrier that has ended, or hasn't
+  started, is silent.
+- The `tx` header's `carriers` lists the frequencies; `done` adds `mix_rate` and `"carriers":[{"freq","start_s",
+  "level", the mode's report}, ...]`.
 - When the LO moves for the span it goes to the span's center: two carriers then sit either side of it, each on the
   other's I/Q image, and a third in the middle on the LO's leakage. Both are well under the carriers on a calibrated
   transmitter, but neither is measured on the Pluto yet.

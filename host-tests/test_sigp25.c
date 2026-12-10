@@ -255,6 +255,57 @@ static void test_site(void)
     rdof_sigmulti_tx_free(tx);
 }
 
+/* Without an upconverter (768 kS/s) the carriers are mixed at 192 kS/s and the sum spread linearly: every fourth
+ * sample is the 192 kS/s job's, exactly, and the ones between lie on the line. */
+static void test_site_768(void)
+{
+    static const char *json =
+        "{\"mode\":\"p25\",\"freq\":461.0625,\"seconds\":1,\"calls\":["
+        "{\"freq\":461.05,\"tg\":101,\"phase\":1,\"start_s\":0.1,\"s\":0.5},"
+        "{\"freq\":461.075,\"tg\":201,\"slot\":0,\"start_s\":0.1,\"s\":0.5}],"
+        "\"carriers\":[{\"freq\":461.0375,\"chan\":\"cc\"},{\"freq\":461.05,\"chan\":\"fdma\"},"
+        "{\"freq\":461.075,\"chan\":\"tdma\"},{\"freq\":461.0875,\"chan\":\"tdma\"}]}";
+    const int root = rdof_jparse(&doc, json, strlen(json));
+    CHECK(root >= 0, "site JSON");
+    char why[200] = "";
+    double secs = 0;
+    const int car = rdof_jget(&doc, root, "carriers");
+    void *a = rdof_sigmulti_tx_new(&rdof_mode_p25, &doc, root, car, 461.0625, FS, 192000, &secs, why, sizeof why);
+    void *b = rdof_sigmulti_tx_new(&rdof_mode_p25, &doc, root, car, 461.0625, FS, 768000, &secs, why, sizeof why);
+    CHECK(a && b, "site 768: %s", why);
+    if (!a || !b)
+        return;
+    rdof_sig_src_t sa = rdof_sigmulti_tx_src(a), sb = rdof_sigmulti_tx_src(b);
+    static float ba[2 * 1000], bb[2 * 4000];
+    long na = 0, nb = 0, bad = 0, off_line = 0;
+    float pa[2] = {0, 0};
+    for (;;) {
+        const int ga = sa.iq(sa.ctx, ba, 1000);
+        const int gb = sb.iq(sb.ctx, bb, 4000);
+        na += ga;
+        nb += gb;
+        for (int m = 0; m < ga && 4 * m + 3 < gb; m++) {
+            for (int q = 0; q < 2; q++) {
+                const float cur = ba[2 * m + q];
+                bad += bb[2 * (4 * m + 3) + q] != cur;
+                for (int j = 0; j < 3; j++)
+                    off_line += fabsf(bb[2 * (4 * m + j) + q] - (pa[q] + (cur - pa[q]) * (j + 1) / 4.0f)) > 1e-5f;
+                pa[q] = cur;
+            }
+        }
+        if (ga < 1000 || gb < 4000)
+            break;
+    }
+    CHECK(nb == 4 * na, "%ld samples at 768k for %ld at 192k", nb, na);
+    CHECK(bad == 0 && off_line == 0, "%ld differ, %ld off the line", bad, off_line);
+    static char rep[4096];
+    CHECK(rdof_sigmulti_tx_report(b, rep, sizeof rep) > 0 && strstr(rep, "\"mix_rate\":192000"), "%s", rep);
+    rdof_sigmulti_tx_report(a, rep, sizeof rep);
+    CHECK(strstr(rep, "\"mix_rate\":192000") != NULL, "%s", rep);
+    rdof_sigmulti_tx_free(a);
+    rdof_sigmulti_tx_free(b);
+}
+
 int main(void)
 {
     test_cc();
@@ -262,6 +313,7 @@ int main(void)
     test_fdma();
     test_refusals();
     test_site();
+    test_site_768();
     if (fails) {
         printf("%d failed\n", fails);
         return 1;

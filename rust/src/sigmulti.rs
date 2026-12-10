@@ -80,6 +80,9 @@ struct Carrier {
     /// phase steps an Hz (freq), and the offset's step
     per_hz: f32,
     off_step: u32,
+    /// the offset (Hz) and the source's spread to the transmit stream's rate, before the mix's rate is chosen
+    off_hz: f64,
+    k_full: u32,
 }
 
 struct Multi {
@@ -87,7 +90,17 @@ struct Multi {
     c: [*mut Carrier; MAX],
     m: *const RdofSigMode,
     rate: f64,
+    /// the carriers are mixed at rate / d, the sum spread over d output samples each (linearly)
+    d: u32,
+    dj: u32,
+    /// the mix's samples from pos on: the buffer, how many keyed, the next one; the previous and the current
     pos: u64,
+    mid: [f32; 2 * BLK],
+    mn: usize,
+    mi: usize,
+    mix_end: bool,
+    mprev: (f32, f32),
+    mcur: (f32, f32),
     cos: [f32; TAB + 1],
     sin: [f32; TAB + 1],
 }
@@ -296,17 +309,39 @@ pub unsafe extern "C" fn rdof_sigmulti_tx_new(
             free_multi(t);
             return core::ptr::null_mut();
         }
-        let off = (f - base_mhz) * 1e6;
         let c = &mut *c;
         c.src = src;
         c.freq_mhz = f;
         c.start_s = start_s;
         c.level = level as f32;
-        c.start = rint(start_s * rate) as u64;
-        c.k = k as u32;
-        c.per_hz = (4294967296.0 / rate) as f32;
-        c.off_step = (rint(rint(off) / rate * 4294967296.0) as i64) as u32;
+        c.off_hz = rint((f - base_mhz) * 1e6);
+        c.k_full = k as u32;
         most = most.max(start_s + secs);
+    }
+    // The mix's rate: a whole fraction of the stream's that every source's rate divides, at least six times the
+    // farthest carrier's edge (offset plus 6.25 kHz), so the sum's linear spread leaves images under about -28 dB, as
+    // a source's own spread does. Without an upconverter (768 kS/s on a Pluto) the carriers cost a quarter or less.
+    let ts = &mut *t;
+    let mut edge = 0.0f64;
+    let mut kmin = u32::MAX;
+    for i in 0..n {
+        let c = &*ts.c[i];
+        let off = if c.off_hz < 0.0 { -c.off_hz } else { c.off_hz };
+        edge = edge.max(off + 6250.0);
+        kmin = kmin.min(c.k_full);
+    }
+    let mut d = kmin.max(1);
+    while d > 1 && ((0..n).any(|i| (*ts.c[i]).k_full % d != 0) || rate / (d as f64) < 6.0 * edge) {
+        d -= 1;
+    }
+    ts.d = d;
+    let mrate = rate / d as f64;
+    for i in 0..n {
+        let c = &mut *ts.c[i];
+        c.k = c.k_full / d;
+        c.start = rint(c.start_s * mrate) as u64;
+        c.per_hz = (4294967296.0 / mrate) as f32;
+        c.off_step = (rint(c.off_hz / mrate * 4294967296.0) as i64) as u32;
     }
     if levels > 1.0 + 1e-9 {
         say(error, ecap, c"carriers: the levels add to %.3f, over 1".as_ptr(), levels);
@@ -365,12 +400,9 @@ fn osc(t: &Multi, ph: u32) -> (f32, f32) {
     (t.cos[i] + (t.cos[i + 1] - t.cos[i]) * w, t.sin[i] + (t.sin[i + 1] - t.sin[i]) * w)
 }
 
-/// n samples, I and Q interleaved: how many are keyed (fewer: every carrier is over).
-unsafe extern "C" fn render(ctx: *mut c_void, out: *mut f32, n: c_int) -> c_int {
-    let t = &mut *(ctx as *mut Multi);
-    let n = n.max(0) as usize;
-    let out = core::slice::from_raw_parts_mut(out, 2 * n);
-    out.fill(0.0);
+/// n samples of the mix (at rate / d), I and Q interleaved: how many are keyed (fewer: every carrier is over).
+unsafe fn mix(t: &mut Multi, out: &mut [f32], n: usize) -> usize {
+    out[..2 * n].fill(0.0);
     let mut keyed = 0usize;
     for ci in 0..t.n {
         let c = &mut *t.c[ci];
@@ -412,12 +444,54 @@ unsafe extern "C" fn render(ctx: *mut c_void, out: *mut f32, n: c_int) -> c_int 
         }
     }
     t.pos += n as u64;
+    keyed
+}
+
+/// n samples, I and Q interleaved: how many are keyed (fewer: every carrier is over).
+unsafe extern "C" fn render(ctx: *mut c_void, out: *mut f32, n: c_int) -> c_int {
+    let t = &mut *(ctx as *mut Multi);
+    let n = n.max(0) as usize;
+    let out = core::slice::from_raw_parts_mut(out, 2 * n);
+    let inv = 1.0 / t.d as f32;
+    let mut keyed = 0usize;
+    for i in 0..n {
+        if t.dj == 0 {
+            if t.mi == t.mn {
+                if t.mix_end {
+                    break;
+                }
+                let mut buf = [0f32; 2 * BLK];
+                let k = mix(t, &mut buf, BLK);
+                t.mid = buf;
+                t.mn = k;
+                t.mi = 0;
+                if k < BLK {
+                    t.mix_end = true;
+                }
+                if k == 0 {
+                    break;
+                }
+            }
+            t.mprev = t.mcur;
+            t.mcur = (t.mid[2 * t.mi], t.mid[2 * t.mi + 1]);
+            t.mi += 1;
+        }
+        t.dj += 1;
+        let w = t.dj as f32 * inv;
+        if t.dj == t.d {
+            t.dj = 0;
+        }
+        out[2 * i] = t.mprev.0 + (t.mcur.0 - t.mprev.0) * w;
+        out[2 * i + 1] = t.mprev.1 + (t.mcur.1 - t.mprev.1) * w;
+        keyed = i + 1;
+    }
+    out[2 * keyed..].fill(0.0);
     keyed as c_int
 }
 
 unsafe extern "C" fn done(ctx: *mut c_void) -> bool {
     let t = &*(ctx as *const Multi);
-    (0..t.n).all(|i| (*t.c[i]).over)
+    (0..t.n).all(|i| (*t.c[i]).over) && t.mi == t.mn && t.dj == 0
 }
 
 #[no_mangle]
@@ -453,7 +527,7 @@ pub unsafe extern "C" fn rdof_sigmulti_tx_report(tx: *mut c_void, out: *mut c_ch
         *at += k as usize;
         true
     };
-    if !put(c",\"carriers\":[".as_ptr(), 0.0, 0.0, 0.0, &mut at) {
+    if !put(c",\"mix_rate\":%.0f,\"carriers\":[".as_ptr(), t.rate / t.d as f64, 0.0, 0.0, &mut at) {
         return 0;
     }
     for i in 0..t.n {

@@ -107,10 +107,14 @@ impl Pulse {
             *s = kind.spectrum((i as f64 + 0.5) * df);
         }
         let at = |tau: f64| -> f64 {
-            // g(tau) = 2 * integral over 0..fmax of G(f) cos(2 pi f tau / baud), midpoint rule
+            // g(tau) = 2 * integral over 0..fmax of G(f) cos(2 pi f tau / baud), midpoint rule; the cosines by rotation
+            let th = 2.0 * PI * df * tau / baud;
+            let (rc, rs) = cos_sin(th);
+            let (mut c, mut s) = cos_sin(0.5 * th);
             let mut acc = 0.0;
-            for (i, &s) in spec.iter().enumerate() {
-                acc += s * cos_sin(2.0 * PI * (i as f64 + 0.5) * df * tau / baud).0;
+            for &g in spec.iter() {
+                acc += g * c;
+                (c, s) = (c * rc - s * rs, c * rs + s * rc);
             }
             2.0 * acc * df
         };
