@@ -997,20 +997,49 @@ static double tx_place_reach(void)
         reach = R.tx_rate / 6;
     return reach;
 }
-/* A signal spanning lo to hi Hz from hz (a bench iq job's carriers): the TX LO stays where all of it is in reach,
- * else moves to the span's center. The reach is io_tune's (0.4 of the stream's rate, less 12.5 kHz), with the
- * interpolator a sixth of its rate at most, as a trunked site's carriers (trunk_tx_offset): the CIC's first image of a
- * carrier f off the LO is f less the rate away, and the further out f, the less it is cut. */
+/* Whether a TX LO at L stays out of the way of a span of carriers a to b Hz (their channel edges) and of every
+ * channel this receiver hears: its leakage 12.5 kHz or more outside the span and off each channel, and the span's
+ * I/Q image (mirrored about L) off each channel. Beside the span the image falls beyond the LO, never on a carrier. */
+static bool lo_clear(double L, double a, double b)
+{
+    if (L > a - 12.5e3 && L < b + 12.5e3)
+        return false;
+    for (int c = 0; c < NCH; c++) {
+        const double f = CH[c].freq_hz;
+        if (fabs(L - f) < 12.5e3 || (f + 6.25e3 > 2 * L - b && f - 6.25e3 < 2 * L - a))
+            return false;
+    }
+    return true;
+}
+/* A signal spanning lo to hi Hz from hz (a bench iq job's carriers, each one's channel edges): the TX LO stays where
+ * all of it is in reach and the LO is clear of it (lo_clear), else moves to the nearest clear place beside it: 25 kHz
+ * past an edge, then further in 12.5 kHz steps, under the span first (on a 12.5 kHz grid the LO then sits between two
+ * channels), or to the span's center when nothing in reach is clear. The reach is io_tune's (0.4 of the stream's
+ * rate, less 12.5 kHz), with the interpolator a sixth of its rate at most, as a trunked site's carriers
+ * (trunk_tx_offset): the CIC's first image of a carrier f off the LO is f less the rate away, and the further out f,
+ * the less it is cut. */
 static bool io_place(void *ctx, uint32_t hz, double lo, double hi, double *off)
 {
     const double reach = tx_place_reach();
     if ((hi - lo) / 2 > reach)
         return false;
     const double a = (double)hz + lo, b = (double)hz + hi;
-    if (a < R.tx_lo - reach || b > R.tx_lo + reach) {
-        if (R.full && !RP.on)
-            return false; /* the TX LO is the duplex modem's, fixed */
-        const double to = (double)hz + (lo + hi) / 2;
+    const bool fixed = R.full && !RP.on; /* the TX LO is the duplex modem's */
+    const bool in_reach = a >= R.tx_lo - reach && b <= R.tx_lo + reach;
+    if (fixed && !in_reach)
+        return false;
+    if (!(in_reach && (fixed || lo_clear(R.tx_lo, a, b)))) {
+        double to = (double)hz + (lo + hi) / 2;
+        for (double g = 25e3; b - a + g <= reach; g += 12.5e3) {
+            if (lo_clear(a - g, a, b)) {
+                to = a - g;
+                break;
+            }
+            if (lo_clear(b + g, a, b)) {
+                to = b + g;
+                break;
+            }
+        }
         tx_lead_for_move(to);
         const double t0 = now_s();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, to)) {

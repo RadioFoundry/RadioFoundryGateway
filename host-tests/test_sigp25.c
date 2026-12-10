@@ -179,7 +179,7 @@ static void test_fdma(void)
     char rep[512];
     rdof_sigp25_tx_report(tx, rep, sizeof rep);
     CHECK(strstr(rep, "\"hdu\":1,\"ldu1\":1,\"ldu2\":1,\"tdulc\":1,\"voice_frames\":18") &&
-              strstr(rep, "\"calls\":1"),
+              strstr(rep, "\"calls\":1") && strstr(rep, "\"call_frames\":[[200,1,0,18]]"),
           "%s", rep);
     free(iq);
     rdof_sigp25_tx_free(tx);
@@ -306,6 +306,88 @@ static void test_site_768(void)
     rdof_sigmulti_tx_free(b);
 }
 
+/* Power near f Hz in samples [k0, k1) of a 768 kS/s stream: 256-sample blocks (a 3 kHz main lobe), averaged. */
+static double band_power(const float *iq, long k0, long k1, double f)
+{
+    double sum = 0;
+    int blocks = 0;
+    for (long b = k0; b + 256 <= k1; b += 256, blocks++) {
+        double re = 0, im = 0;
+        for (int j = 0; j < 256; j++) {
+            const double w = -2 * M_PI * f * j / 768000.0;
+            re += iq[2 * (b + j)] * cos(w) - iq[2 * (b + j) + 1] * sin(w);
+            im += iq[2 * (b + j)] * sin(w) + iq[2 * (b + j) + 1] * cos(w);
+        }
+        sum += re * re + im * im;
+    }
+    return blocks ? sum / blocks : 0;
+}
+
+/* Carriers off to one side of the job's freq are mixed about their center (at the lowest rate the span allows) and
+ * turned back at 768 kS/s: each sits where it was asked, nothing at the center's mirror. */
+static void test_site_centered(void)
+{
+    static const struct {
+        double freq, lo, mix, center;
+    } lay[] = {
+        {439.05, 0, 192000, 25000},       /* cc at freq, 50 kHz wide: 0, +12.5, +37.5, +50 */
+        {439.075, -25000, 384000, 18750}, /* cc -25, fdma at freq, tdma +37.5, +62.5: 87.5 kHz wide */
+    };
+    static const double rel[2][4] = {{0, 12500, 37500, 50000}, {0, 25000, 62500, 87500}};
+    static const char *chan[4] = {"cc", "fdma", "tdma", "tdma"};
+    for (int L = 0; L < 2; L++) {
+        char json[1024];
+        double f[4];
+        for (int i = 0; i < 4; i++)
+            f[i] = lay[L].freq + (lay[L].lo + rel[L][i]) / 1e6;
+        int at = snprintf(json, sizeof json,
+                          "{\"mode\":\"p25\",\"freq\":%.4f,\"seconds\":1,\"calls\":["
+                          "{\"freq\":%.4f,\"tg\":101,\"phase\":1,\"s\":0.8},"
+                          "{\"freq\":%.4f,\"tg\":201,\"slot\":0,\"s\":0.8},"
+                          "{\"freq\":%.4f,\"tg\":202,\"slot\":1,\"s\":0.8}],\"carriers\":[",
+                          lay[L].freq, f[1], f[2], f[3]);
+        for (int i = 0; i < 4; i++)
+            at += snprintf(json + at, sizeof json - at, "%s{\"freq\":%.4f,\"chan\":\"%s\"}", i ? "," : "", f[i],
+                           chan[i]);
+        snprintf(json + at, sizeof json - at, "]}");
+        const int root = rdof_jparse(&doc, json, strlen(json));
+        CHECK(root >= 0, "layout %d JSON", L);
+        char why[200] = "";
+        double secs = 0;
+        void *tx = rdof_sigmulti_tx_new(&rdof_mode_p25, &doc, root, rdof_jget(&doc, root, "carriers"), lay[L].freq,
+                                        FS, 768000, &secs, why, sizeof why);
+        CHECK(tx != NULL, "layout %d: %s", L, why);
+        if (!tx)
+            continue;
+        rdof_sig_src_t s = rdof_sigmulti_tx_src(tx);
+        const long want = 768000 * 6 / 10;
+        float *iq = malloc(sizeof(float) * 2 * want);
+        long n = 0;
+        while (n < want) {
+            const int got = s.iq(s.ctx, iq + 2 * n, want - n > 8192 ? 8192 : (int)(want - n));
+            n += got;
+            if (got == 0)
+                break;
+        }
+        static char rep[4096];
+        rdof_sigmulti_tx_report(tx, rep, sizeof rep);
+        char mix[80];
+        snprintf(mix, sizeof mix, "\"mix_rate\":%.0f,\"mix_center_hz\":%.0f", lay[L].mix, lay[L].center);
+        CHECK(strstr(rep, mix) != NULL, "layout %d: want %s: %s", L, mix, rep);
+        /* from 0.2 s, every carrier keyed: each one's band well over the empty ones 40 kHz outside the span */
+        const long k0 = 768000 / 5;
+        const double empty = fmax(band_power(iq, k0, n, lay[L].lo - 40000),
+                                  band_power(iq, k0, n, lay[L].lo + rel[L][3] + 40000));
+        for (int i = 0; i < 4; i++) {
+            const double p = band_power(iq, k0, n, lay[L].lo + rel[L][i]);
+            CHECK(10 * log10(p / fmax(empty, 1e-12)) > 20, "layout %d carrier %d: %.1f dB over empty", L, i,
+                  10 * log10(p / fmax(empty, 1e-12)));
+        }
+        free(iq);
+        rdof_sigmulti_tx_free(tx);
+    }
+}
+
 int main(void)
 {
     test_cc();
@@ -314,6 +396,7 @@ int main(void)
     test_refusals();
     test_site();
     test_site_768();
+    test_site_centered();
     if (fails) {
         printf("%d failed\n", fails);
         return 1;

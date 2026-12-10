@@ -101,6 +101,10 @@ struct Multi {
     mix_end: bool,
     mprev: (f32, f32),
     mcur: (f32, f32),
+    /// the carriers are mixed about their center (Hz from the job's freq): the sum turned back there at the full rate
+    center_hz: f64,
+    rot: u32,
+    rot_step: u32,
     cos: [f32; TAB + 1],
     sin: [f32; TAB + 1],
 }
@@ -321,27 +325,39 @@ pub unsafe extern "C" fn rdof_sigmulti_tx_new(
     // The mix's rate: a whole fraction of the stream's that every source's rate divides, at least six times the
     // farthest carrier's edge (offset plus 6.25 kHz), so the sum's linear spread leaves images under about -28 dB, as
     // a source's own spread does. Without an upconverter (768 kS/s on a Pluto) the carriers cost a quarter or less.
+    // When mixing about the carriers' center allows a lower rate, they're mixed there and the sum is turned back by
+    // the center's offset at the full rate (an oscillator and a complex product a sample).
     let ts = &mut *t;
-    let mut edge = 0.0f64;
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
     let mut kmin = u32::MAX;
     for i in 0..n {
         let c = &*ts.c[i];
-        let off = if c.off_hz < 0.0 { -c.off_hz } else { c.off_hz };
-        edge = edge.max(off + 6250.0);
+        lo = lo.min(c.off_hz);
+        hi = hi.max(c.off_hz);
         kmin = kmin.min(c.k_full);
     }
-    let mut d = kmin.max(1);
-    while d > 1 && ((0..n).any(|i| (*ts.c[i]).k_full % d != 0) || rate / (d as f64) < 6.0 * edge) {
-        d -= 1;
-    }
+    let pick = |ctr: f64| -> u32 {
+        let edge = (hi - ctr).max(ctr - lo) + 6250.0;
+        let mut d = kmin.max(1);
+        while d > 1 && ((0..n).any(|i| (*ts.c[i]).k_full % d != 0) || rate / (d as f64) < 6.0 * edge) {
+            d -= 1;
+        }
+        d
+    };
+    let mid = rint((lo + hi) / 2.0);
+    let (d0, d1) = (pick(0.0), pick(mid));
+    let ctr = if d1 > d0 { mid } else { 0.0 };
+    let d = d0.max(d1);
     ts.d = d;
+    ts.center_hz = ctr;
+    ts.rot_step = (rint(ctr / rate * 4294967296.0) as i64) as u32;
     let mrate = rate / d as f64;
     for i in 0..n {
         let c = &mut *ts.c[i];
         c.k = c.k_full / d;
         c.start = rint(c.start_s * mrate) as u64;
         c.per_hz = (4294967296.0 / mrate) as f32;
-        c.off_step = (rint(c.off_hz / mrate * 4294967296.0) as i64) as u32;
+        c.off_step = (rint((c.off_hz - ctr) / mrate * 4294967296.0) as i64) as u32;
     }
     if levels > 1.0 + 1e-9 {
         say(error, ecap, c"carriers: the levels add to %.3f, over 1".as_ptr(), levels);
@@ -481,8 +497,17 @@ unsafe extern "C" fn render(ctx: *mut c_void, out: *mut f32, n: c_int) -> c_int 
         if t.dj == t.d {
             t.dj = 0;
         }
-        out[2 * i] = t.mprev.0 + (t.mcur.0 - t.mprev.0) * w;
-        out[2 * i + 1] = t.mprev.1 + (t.mcur.1 - t.mprev.1) * w;
+        let re = t.mprev.0 + (t.mcur.0 - t.mprev.0) * w;
+        let im = t.mprev.1 + (t.mcur.1 - t.mprev.1) * w;
+        if t.rot_step == 0 {
+            out[2 * i] = re;
+            out[2 * i + 1] = im;
+        } else {
+            t.rot = t.rot.wrapping_add(t.rot_step);
+            let (co, si) = osc(t, t.rot);
+            out[2 * i] = re * co - im * si;
+            out[2 * i + 1] = re * si + im * co;
+        }
         keyed = i + 1;
     }
     out[2 * keyed..].fill(0.0);
@@ -527,7 +552,9 @@ pub unsafe extern "C" fn rdof_sigmulti_tx_report(tx: *mut c_void, out: *mut c_ch
         *at += k as usize;
         true
     };
-    if !put(c",\"mix_rate\":%.0f,\"carriers\":[".as_ptr(), t.rate / t.d as f64, 0.0, 0.0, &mut at) {
+    if !put(c",\"mix_rate\":%.0f,\"mix_center_hz\":%.0f,\"carriers\":[".as_ptr(), t.rate / t.d as f64, t.center_hz, 0.0,
+        &mut at)
+    {
         return 0;
     }
     for i in 0..t.n {

@@ -40,6 +40,10 @@ pub struct FdmaCall {
     /// the first dibit it may start at (from key-up), and its LDUs (even: whole superframes)
     pub start: u64,
     pub nldu: u32,
+    /// once on air: the carrier's voice frame count at its first frame, and its frames sent
+    pub on_air: bool,
+    pub frame0: u64,
+    pub frames: u32,
 }
 
 impl FdmaCall {
@@ -131,7 +135,7 @@ impl Fdma {
         if self.ncalls == MAX_CALLS {
             return false;
         }
-        let c = FdmaCall { tg, src, start, nldu: (nldu.max(2) + 1) & !1 };
+        let c = FdmaCall { tg, src, start, nldu: (nldu.max(2) + 1) & !1, ..Default::default() };
         if let Some(p) = self.calls[..self.ncalls].last() {
             if c.start < p.start + p.len() + MICRO as u64 {
                 return false;
@@ -239,9 +243,13 @@ impl Fdma {
         let c = self.calls[ci];
         let mut data = [0u8; 840];
         let (du, n) = if k == 0 {
+            let cc = &mut self.calls[ci];
+            cc.on_air = true;
+            cc.frame0 = self.frames;
             (Du::Hdu, self.hdu(&c, &mut data))
         } else if k <= c.nldu {
             let two = k % 2 == 0;
+            self.calls[ci].frames += 9;
             (if two { Du::Ldu2 } else { Du::Ldu1 }, self.ldu(&c, two, &mut data))
         } else {
             (Du::Tdulc, self.tdulc(&c, &mut data))

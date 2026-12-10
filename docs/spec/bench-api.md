@@ -1237,14 +1237,20 @@ a voice channel (P25, DMR Tier III) from one SDR, the voice keying when the gran
   it linearly over the mix's samples and mixes it to its offset; the sum is spread linearly over the transmit
   stream's samples (`tx_fs`): one keying, as long as the longest carrier (`seconds`). The mix runs at a whole
   fraction of `tx_fs` at least six times the farthest carrier's edge (its offset plus 6.25 kHz), so each spread's
-  images stay under about -28 dB: 192 kS/s for carriers within 25 kHz of `freq` on a Pluto without its upconverter
-  (768 kS/s), where mixing at the full rate fits two carriers and not three. A carrier that has ended, or hasn't
-  started, is silent.
-- The `tx` header's `carriers` lists the frequencies; `done` adds `mix_rate` and `"carriers":[{"freq","start_s",
-  "level", the mode's report}, ...]`.
-- When the LO moves for the span it goes to the span's center: two carriers then sit either side of it, each on the
-  other's I/Q image, and a third in the middle on the LO's leakage. Both are well under the carriers on a calibrated
-  transmitter, but neither is measured on the Pluto yet.
+  images stay under about -28 dB. The offsets are taken from the carriers' center when that allows a lower rate (the
+  sum is then turned back by the center's offset at the full rate), so the rate follows the site's width, not where
+  `freq` is: on a Pluto without its upconverter (768 kS/s), 192 kS/s for a site up to 51.5 kHz wide (four carriers
+  12.5 kHz apart, or a CC 37.5 kHz off two voice channels), 384 kS/s up to 115 kHz. Mixing at the full rate fits two
+  carriers and not three; four at 384 kS/s aren't measured yet. A carrier that has ended, or hasn't started, is
+  silent.
+- The `tx` header's `carriers` lists the frequencies; `done` adds `mix_rate`, `mix_center_hz` (0: mixed about
+  `freq`) and `"carriers":[{"freq","start_s","level", the mode's report}, ...]`.
+- A Pluto's TX LO is kept clear of the span: its leakage 12.5 kHz or more outside it and off every channel the
+  Pluto receives, and the span's I/Q image (mirrored about the LO, so beyond it, never on a carrier) off them too.
+  It stays where it is when that holds, else moves 25 kHz under the span's lowest edge, else 25 kHz over its
+  highest, then 12.5 kHz further out each way in turn, to the first clear place in reach; on a 12.5 kHz grid it
+  then sits between two channels. Nothing in
+  reach clear: the span's center, as before. A lone `p25` channel counts as a span too (its channel's width).
 
 P25 (`p25`, transmit only; Rust builds on a transmitter that sends I/Q, as a Pluto) is one channel of a P25
 trunked site, built by the gateway from the public TIA-102 documents: `chan` `"cc"`, a Phase 1 control channel
@@ -1274,7 +1280,8 @@ seen by all of them:
   `[{"at_s", "count" (1), "hex": the TSBK's first 10 octets}]` (the CRC is added), sent first when due. A frequency
   off the grid is a `bad_request`.
 - Voice: `voice` `"silence"` (Phase 2: the half-rate silence frame; Phase 1: zero vectors, as the standard has no
-  silence frame) or `"pattern"` (frame k: b0 = k mod 120 half rate, u0 = k mod 4096 full rate), or `voice_u`, up to
+  silence frame) or `"pattern"` (frame k: b0 = k mod 120 half rate, u0 = k mod 4096 full rate, every other vector 0;
+  k counts the carrier's voice frames from 0, across its calls, and a TDMA carrier's slots each from 0), or `voice_u`, up to
   16 frames cycled, each its vectors (4 half rate u0-u3, 8 full rate u0-u7). No vocoder.
 - `tdma`: `scramble` (true; MAC_END_PTT is always clear), `seed` (the 44-bit scrambler seed; WACN, SysID and NAC by
   default), `mac`: the client's MAC PDUs, `[{"at_s", "slot", "sacch" (false), "scrambled", "hex": 21 octets}]`
@@ -1283,15 +1290,17 @@ seen by all of them:
   superframe, `{"sf":{"n","t","slots":[{"s","isch" ("i" or "s"),"duid","mac","vf","scr","inj"}]}}` (one carrier jobs
   only: a carrier's records aren't passed on).
 - `done` adds `chan`, `nac`, `baud`, `symbols`, `calls` (carried, or granted on `cc`), `peak`, and `cc`: `osps`,
-  `tsbks` (`broadcast`, `grants`, `updates`, `client`); `fdma`: `hdu`, `ldu1`, `ldu2`, `tdulc`, `voice_frames`;
-  `tdma`: `slots`, `voice_frames` (each slot's), `scramble`, `seed`, `records_dropped`.
+  `tsbks` (`broadcast`, `grants`, `updates`, `client`); `fdma`: `hdu`, `ldu1`, `ldu2`, `tdulc`, `voice_frames`,
+  `call_frames`: each call that went on air, `[tg, src, k0, frames]` (k0: the carrier's frame count at its first
+  frame, so its frames are k0 to k0 + frames - 1 for `"pattern"`), as many as fit the report; `tdma`: `slots`, `voice_frames` (each slot's), `scramble`, `seed`, `records_dropped`.
 - Each channel renders at the platform's rate: C4FM through the raised cosine and shaping filters (the deviation
   over a symbol is its level times 600 Hz), H-DQPSK's held phasor through H(f) = (1 + cos(pi f / 7200)) / 2, peak
   about 0.93. Measured 2026-12-10 on a Pluto: a five-carrier site (CC, two FDMA, two TDMA at 12.5 kHz steps), the
   CC heard by an RTL-SDR with every frame sync (110 of 110), levels within 2% of 600 and 1800 Hz, EVM 9%; a cc + tdma
   site into a handheld's Phase 2 receiver, 1002 voice frames, none bad, with the CC 62.5 kHz away. With the CC 12.5
-  kHz away the receiver lost lock 26 times in 91 bursts: keep a site's CC off the voice channels' neighbors (its I/Q
-  image or its skirt, not told apart yet).
+  kHz away the receiver lost lock 26 times in 91 bursts. The TX LO was then at the span's center, its leakage 6.25 kHz
+  from each carrier, on both channels' edges (with the CC 62.5 kHz away, the two carriers were each other's I/Q image
+  and decoded cleanly). The LO is now placed beside the span (below); a 12.5 kHz site is to be measured again.
 
 Measured 2026-11-16, a W12 (power 128) to a Pluto 2 m away at -30 dBFS: C4FM and RRC at 4800 baud, 3072 random symbols
 each, 0 errors (C4FM behind `iad` +-1792 / +-599 Hz, EVM 5%); 2400 baud RRC at 1050 Hz with a 10-symbol sync in 80 ms

@@ -13,7 +13,7 @@
 //!
 //! A call's voice starts 0.25 s after its grant. Rust only: no C twin.
 
-use core::ffi::{c_char, c_int, c_void, CStr};
+use core::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::ffi::{rint, snprintf};
@@ -684,5 +684,33 @@ pub unsafe extern "C" fn rdof_sigp25_tx_report(tx: *mut c_void, out: *mut c_char
         return 0;
     }
     at += m;
+    if let Chan::Fdma { f, .. } = &t.src.chan {
+        // each call on air: [tg, src, the carrier's voice frame count at its first frame, its frames], while room lasts
+        let mut first = true;
+        for c in f.calls[..f.ncalls].iter().filter(|c| c.on_air) {
+            let fmt = if first { c",\"call_frames\":[[%u,%u,%llu,%u]" } else { c",[%u,%u,%llu,%u]" };
+            let room = cap - at as usize;
+            let k = snprintf(
+                out.add(at as usize),
+                room,
+                fmt.as_ptr(),
+                c.tg as c_uint,
+                c.src as c_uint,
+                c.frame0 as core::ffi::c_ulonglong,
+                c.frames as c_uint,
+            );
+            if k < 0 || k as usize + 2 >= room {
+                *out.add(at as usize) = 0;
+                break;
+            }
+            at += k;
+            first = false;
+        }
+        if !first {
+            *out.add(at as usize) = b']' as c_char;
+            *out.add(at as usize + 1) = 0;
+            at += 1;
+        }
+    }
     at as usize
 }
