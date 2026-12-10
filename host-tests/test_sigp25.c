@@ -138,6 +138,27 @@ static void test_tdma_ambe(void)
     rdof_sigp25_tx_free(tx);
 }
 
+/* A Phase 1 call's own IMBE frames: taken by the FDMA carrier the call is on, counted in its report. */
+static void test_fdma_imbe(void)
+{
+    char why[200];
+    double secs = 0;
+    void *tx = make("{\"chan\":\"fdma\",\"freq\":461.05,\"calls\":[{\"freq\":461.05,\"tg\":100,\"phase\":1,"
+                    "\"s\":0.5,\"imbe_hex\":\"0123456789abcdef012345fedcba9876543210fedcba\"}]}",
+                    &secs, why, sizeof why);
+    CHECK(tx != NULL, "fdma imbe: %s", why);
+    if (!tx)
+        return;
+    rdof_sig_src_t s = rdof_sigp25_tx_src(tx);
+    float buf[2 * 4096];
+    while (s.iq(s.ctx, buf, 4096) == 4096)
+        ;
+    char rep[600];
+    rdof_sigp25_tx_report(tx, rep, sizeof rep);
+    CHECK(strstr(rep, "\"imbe_frames\":2") != NULL, "%s", rep);
+    rdof_sigp25_tx_free(tx);
+}
+
 static void test_tdma(void)
 {
     char why[200];
@@ -226,6 +247,11 @@ static void test_refusals(void)
          "\"ambe_hex\":\"000000000000000000\"}]}",
          "Phase 2"},
         {"{\"chan\":\"tdma\",\"freq\":461,\"calls\":[{\"freq\":461,\"tg\":1,\"ambe_hex\":\"0011\"}]}", "9 bytes"},
+        {"{\"chan\":\"tdma\",\"freq\":461,\"calls\":[{\"freq\":461,\"tg\":1,"
+         "\"imbe_hex\":\"0000000000000000000000\"}]}",
+         "Phase 1"},
+        {"{\"chan\":\"fdma\",\"freq\":461,\"calls\":[{\"freq\":461,\"tg\":1,\"phase\":1,\"imbe_hex\":\"00\"}]}",
+         "11 bytes"},
     };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         char why[200];
@@ -502,6 +528,7 @@ int main(void)
     test_cc();
     test_tdma();
     test_tdma_ambe();
+    test_fdma_imbe();
     test_fdma();
     test_refusals();
     test_site();

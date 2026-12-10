@@ -163,8 +163,8 @@ struct P25Tx {
     seed: u64,
     scramble: bool,
     recs: Recs,
-    /// the calls' own frames (calloc'd, [u16; 4] each; null: none) and how many
-    amb: *mut [u16; 4],
+    /// the calls' own frames (calloc'd: [u16; 4] each on tdma, [u16; 8] on fdma; null: none) and how many
+    amb: *mut c_void,
     namb: usize,
 }
 
@@ -174,10 +174,55 @@ unsafe fn free_tx(t: *mut P25Tx) {
     free(t.cast());
 }
 
-/// A call's `ambe_hex` (DMR AMBE+2 channel frames, 9 bytes each, hex): how many frames, None when it's malformed.
-fn ambe_frames(h: &[u8]) -> Option<usize> {
+/// Hex frames of `size` bytes each (a call's `ambe_hex`: 9, `imbe_hex`: 11): how many, None when malformed.
+fn hex_frames(h: &[u8], size: usize) -> Option<usize> {
     let h: &[u8] = h.strip_prefix(b"0x").unwrap_or(h);
-    (!h.is_empty() && h.len() % 18 == 0 && h.iter().all(u8::is_ascii_hexdigit)).then_some(h.len() / 18)
+    (!h.is_empty() && h.len() % (2 * size) == 0 && h.iter().all(u8::is_ascii_hexdigit)).then_some(h.len() / (2 * size))
+}
+
+/// The frames' bits, first bit high, cut into fields of the given widths.
+fn fields<const N: usize>(b: &[u8], widths: [usize; N]) -> [u16; N] {
+    let mut at = 0;
+    widths.map(|w| {
+        let v = (at..at + w).fold(0u16, |v, i| v << 1 | (b[i / 8] >> (7 - i % 8) & 1) as u16);
+        at += w;
+        v
+    })
+}
+
+/// The calls on this carrier with frames of `size` bytes under `key`: their table, filled in call order; each
+/// call's [a0, a0 + n) through `put`. null with nothing to hold (or no memory: *nomem).
+unsafe fn own_frames(
+    d: &JDoc, ca: c_int, calls: &[CallReq], mine: impl Fn(&CallReq) -> bool, key: &CStr, size: usize, elem: usize,
+    nomem: &mut bool, mut put: impl FnMut(*mut c_void, usize, &[u8]),
+) -> (*mut c_void, usize, [(u32, u32); MAX_CALLS]) {
+    let hex_of = |i: usize| text(d, rdof_jat(d, ca, i as c_int), key);
+    let total: usize =
+        (0..calls.len()).filter(|&i| mine(&calls[i])).filter_map(|i| hex_of(i).and_then(|h| hex_frames(h, size))).sum();
+    let mut at = [(0u32, 0u32); MAX_CALLS];
+    if total == 0 {
+        return (core::ptr::null_mut(), 0, at);
+    }
+    let mem = calloc(total, elem);
+    if mem.is_null() {
+        *nomem = true;
+        return (mem, 0, at);
+    }
+    let mut filled = 0;
+    for i in (0..calls.len()).filter(|&i| mine(&calls[i])) {
+        let a0 = filled;
+        if let Some(h) = hex_of(i) {
+            let h: &[u8] = h.strip_prefix(b"0x").unwrap_or(h);
+            let mut fr = [0u8; 16];
+            for k in 0..h.len() / (2 * size) {
+                hex(&h[2 * size * k..2 * size * (k + 1)], &mut fr[..size]);
+                put(mem, filled, &fr[..size]);
+                filled += 1;
+            }
+        }
+        at[i] = (a0 as u32, (filled - a0) as u32);
+    }
+    (mem, total, at)
 }
 
 unsafe fn node<'a>(d: &'a JDoc, obj: c_int, key: &CStr) -> Option<&'a crate::jsonp::JNode> {
@@ -325,9 +370,16 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
             return core::ptr::null_mut();
         }
         if let Some(h) = text(d, o, c"ambe_hex") {
-            if phase != 2.0 || ambe_frames(h).is_none() {
+            if phase != 2.0 || hex_frames(h, 9).is_none() {
                 say(error, ecap, c"p25: calls[%.0f]: ambe_hex is a Phase 2 call's DMR AMBE frames, 9 bytes each (hex)",
                     i as f64);
+                return core::ptr::null_mut();
+            }
+        }
+        if let Some(h) = text(d, o, c"imbe_hex") {
+            if phase != 1.0 || hex_frames(h, 11).is_none() {
+                say(error, ecap, c"p25: calls[%.0f]: imbe_hex is a Phase 1 call's IMBE frames, u0-u7 in 11 bytes each \
+                      (hex)", i as f64);
                 return core::ptr::null_mut();
             }
         }
@@ -487,6 +539,22 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
         }
         1 => {
             let mut f = Fdma::new(FdmaCfg { nac: nac as u16, voice, given: given8, ngiven: nv });
+            // the calls' own frames: u0-u3 12 bits, u4-u6 11, u7 7 (88 bits)
+            let mut nomem = false;
+            let (mem, total, at) = own_frames(d, ca, &calls[..nc], |c| c.phase == 1 && c.hz == own, c"imbe_hex", 11,
+                core::mem::size_of::<[u16; 8]>(), &mut nomem, |m, k, b| {
+                    *(m as *mut [u16; 8]).add(k) = fields(b, [12, 12, 12, 12, 11, 11, 11, 7]);
+                });
+            if nomem {
+                say(error, ecap, c"no memory for the calls' IMBE frames", 0.0);
+                free_tx(t);
+                return core::ptr::null_mut();
+            }
+            (*t).amb = mem;
+            (*t).namb = total;
+            if total > 0 {
+                f.amb = core::slice::from_raw_parts(mem as *const [u16; 8], total);
+            }
             let mut order: [usize; MAX_CALLS] = core::array::from_fn(|i| i);
             // in start order (an insertion sort: no alloc)
             for i in 1..nc {
@@ -503,7 +571,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 }
                 let start = ((c.start_s + VOICE_LAG_S) * 4800.0) as u64;
                 let nldu = (c.s / 0.18 + 0.999) as u32;
-                if !f.add_call(c.tg, c.src, start, nldu) {
+                if !f.add_call_amb(c.tg, c.src, start, nldu, at[i].0, at[i].1) {
                     say(error, ecap, c"p25: calls[%.0f] overlaps another on its channel", i as f64);
                     free_tx(t);
                     return core::ptr::null_mut();
@@ -524,41 +592,31 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 ngiven: nv,
             });
             // the calls' own frames: DMR channel frames to their 49 parameter bits, then u0..u3 (12, 12, 11, 14 bits)
-            let hex_of = |i: usize| text(d, rdof_jat(d, ca, i as c_int), c"ambe_hex");
-            let mine = |c: &CallReq| c.phase == 2 && c.hz == own;
-            let total: usize =
-                (0..nc).filter(|&i| mine(&calls[i])).filter_map(|i| hex_of(i).and_then(ambe_frames)).sum();
-            if total > 0 {
-                (*t).amb = calloc(total, core::mem::size_of::<[u16; 4]>()) as *mut [u16; 4];
-                if (*t).amb.is_null() {
-                    say(error, ecap, c"no memory for the calls' AMBE frames", 0.0);
-                    free_tx(t);
-                    return core::ptr::null_mut();
-                }
-                (*t).namb = total;
-                td.amb = core::slice::from_raw_parts((*t).amb, total);
+            let mut nomem = false;
+            let (mem, total, at) = own_frames(d, ca, &calls[..nc], |c| c.phase == 2 && c.hz == own, c"ambe_hex", 9,
+                core::mem::size_of::<[u16; 4]>(), &mut nomem, |m, k, b| {
+                    let mut p = [0u8; 49];
+                    crate::ambe::rdof_ambe_decode_frame(b.try_into().unwrap(), Some(&mut p));
+                    let f = |a: usize, n: usize| p[a..a + n].iter().fold(0u16, |v, &x| v << 1 | x as u16);
+                    *(m as *mut [u16; 4]).add(k) = [f(0, 12), f(12, 12), f(24, 11), f(35, 14)];
+                });
+            if nomem {
+                say(error, ecap, c"no memory for the calls' AMBE frames", 0.0);
+                free_tx(t);
+                return core::ptr::null_mut();
             }
-            let mut filled = 0usize;
+            (*t).amb = mem;
+            (*t).namb = total;
+            if total > 0 {
+                td.amb = core::slice::from_raw_parts(mem as *const [u16; 4], total);
+            }
             for (i, c) in calls[..nc].iter().enumerate() {
-                if !mine(c) {
+                if c.phase != 2 || c.hz != own {
                     continue;
                 }
                 let start = ((c.start_s + VOICE_LAG_S) / 0.03) as u64;
                 let nvb = (c.s / 0.072 + 0.999) as u64;
-                let a0 = filled;
-                if let Some(h) = hex_of(i) {
-                    let h: &[u8] = h.strip_prefix(b"0x").unwrap_or(h);
-                    for k in 0..h.len() / 18 {
-                        let mut fr = [0u8; 9];
-                        hex(&h[18 * k..18 * k + 18], &mut fr);
-                        let mut p = [0u8; 49];
-                        crate::ambe::rdof_ambe_decode_frame(&fr, Some(&mut p));
-                        let field = |a: usize, n: usize| p[a..a + n].iter().fold(0u16, |v, &b| v << 1 | b as u16);
-                        *(*t).amb.add(filled) = [field(0, 12), field(12, 12), field(24, 11), field(35, 14)];
-                        filled += 1;
-                    }
-                }
-                if !td.add_call_amb(c.slot, c.tg, c.src, start, nvb, a0 as u32, (filled - a0) as u32) {
+                if !td.add_call_amb(c.slot, c.tg, c.src, start, nvb, at[i].0, at[i].1) {
                     say(error, ecap, c"p25: calls[%.0f] overlaps another on its slot", i as f64);
                     free_tx(t);
                     return core::ptr::null_mut();
@@ -712,12 +770,14 @@ pub unsafe extern "C" fn rdof_sigp25_tx_report(tx: *mut c_void, out: *mut c_char
         Chan::Fdma { f, .. } => snprintf(
             p,
             rest,
-            c",\"hdu\":%llu,\"ldu1\":%llu,\"ldu2\":%llu,\"tdulc\":%llu,\"voice_frames\":%llu".as_ptr(),
+            c",\"hdu\":%llu,\"ldu1\":%llu,\"ldu2\":%llu,\"tdulc\":%llu,\"voice_frames\":%llu,\"imbe_frames\":%llu"
+                .as_ptr(),
             f.counts[0] as core::ffi::c_ulonglong,
             f.counts[1] as core::ffi::c_ulonglong,
             f.counts[2] as core::ffi::c_ulonglong,
             f.counts[3] as core::ffi::c_ulonglong,
             f.frames as core::ffi::c_ulonglong,
+            t.namb as core::ffi::c_ulonglong,
         ),
         Chan::Tdma { t: td, .. } => snprintf(
             p,

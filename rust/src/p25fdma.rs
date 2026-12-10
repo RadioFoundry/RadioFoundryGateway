@@ -44,6 +44,9 @@ pub struct FdmaCall {
     pub on_air: bool,
     pub frame0: u64,
     pub frames: u32,
+    /// its own frames (the client's IMBE), [a0, a0 + na) of Fdma::amb, in order and looped; na 0: the job's voice
+    pub a0: u32,
+    pub na: u32,
 }
 
 impl FdmaCall {
@@ -71,6 +74,8 @@ pub struct Fdma {
     /// voice frames sent, the given frames' index, the status symbols' microslot count
     pub frames: u64,
     gi: usize,
+    /// the calls' own frames (u0..u7)
+    pub amb: &'static [[u16; 8]],
     micro: u64,
     /// data units sent: HDU, LDU1, LDU2, TDULC
     pub counts: [u64; 4],
@@ -124,6 +129,7 @@ impl Fdma {
             next_call: 0,
             frames: 0,
             gi: 0,
+            amb: &[],
             micro: 0,
             counts: [0; 4],
         }
@@ -132,10 +138,15 @@ impl Fdma {
     /// Adds a call from dibit `start` with `nldu` LDUs (made even, at least 2). false: it overlaps another (one may
     /// start a microslot late), or no room. Calls come in start order.
     pub fn add_call(&mut self, tg: u16, src: u32, start: u64, nldu: u32) -> bool {
+        self.add_call_amb(tg, src, start, nldu, 0, 0)
+    }
+
+    /// add_call with the call's own frames: amb[a0..a0 + na].
+    pub fn add_call_amb(&mut self, tg: u16, src: u32, start: u64, nldu: u32, a0: u32, na: u32) -> bool {
         if self.ncalls == MAX_CALLS {
             return false;
         }
-        let c = FdmaCall { tg, src, start, nldu: (nldu.max(2) + 1) & !1, ..Default::default() };
+        let c = FdmaCall { tg, src, start, nldu: (nldu.max(2) + 1) & !1, a0, na, ..Default::default() };
         if let Some(p) = self.calls[..self.ncalls].last() {
             if c.start < p.start + p.len() + MICRO as u64 {
                 return false;
@@ -149,6 +160,14 @@ impl Fdma {
     fn voice(&mut self) -> [u16; 8] {
         let k = self.frames;
         self.frames += 1;
+        if let Some((i, _)) = self.cur {
+            let c = &self.calls[i];
+            if c.na > 0 {
+                if let Some(u) = self.amb.get(c.a0 as usize + ((k - c.frame0) % c.na as u64) as usize) {
+                    return *u;
+                }
+            }
+        }
         match self.cfg.voice {
             Voice::Silence => [0; 8],
             Voice::Pattern => [(k % 4096) as u16, 0, 0, 0, 0, 0, 0, 0],

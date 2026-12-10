@@ -510,6 +510,46 @@ fn fdma_call_layout() {
     assert_eq!(((w(18) >> 12) << 6) | (w(19) >> 12), 0x1234 & 0xfff);
 }
 
+/// A Phase 1 call's own frames go out in order in its LDUs, looped (here 4 frames over a superframe's 18).
+#[test]
+fn fdma_call_own_frames() {
+    use crate::p25fdma::*;
+    use crate::p25tdma::Voice;
+    static AMB: [[u16; 8]; 4] = [
+        [1, 2, 3, 4, 5, 6, 7, 8],
+        [0xfff, 0, 0xabc, 0x123, 0x7ff, 0, 0x555, 0x7f],
+        [9; 8],
+        [0x800, 1, 0, 0, 0, 0, 0, 1],
+    ];
+    let mut f = Fdma::new(FdmaCfg { nac: 0x293, voice: Voice::Pattern, given: [[0; 8]; 16], ngiven: 0 });
+    f.amb = &AMB;
+    assert!(f.add_call_amb(7, 9, 72, 2, 0, 4));
+    let mut o = [0u8; LDU];
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    // the nine frames' starts in an LDU (annex 10.3); the second's isn't checked (fdma_call_layout doesn't either)
+    let starts = [57usize, 0, 226, 320, 415, 510, 604, 699, 789];
+    let mut k = 0;
+    loop {
+        let (du, n) = f.next(&mut o);
+        if du == Du::Ldu1 || du == Du::Ldu2 {
+            for &s in starts.iter() {
+                if s != 0 {
+                    got.push((s..).filter(|i| i % 36 != 35).take(72).map(|i| o[i]).collect::<Vec<u8>>());
+                    let mut v = [0u8; 72];
+                    imbe_dibits(AMB[k % 4], &mut v);
+                    want.push(v.to_vec());
+                }
+                k += 1;
+            }
+        }
+        if du == Du::Tdulc || n == 0 {
+            break;
+        }
+    }
+    assert_eq!(k, 18);
+    assert_eq!(got, want);
+}
+
 fn t_word(d: &[u8]) -> u32 {
     d.iter().fold(0u32, |a, &x| (a << 2) | x as u32)
 }

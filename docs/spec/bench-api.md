@@ -1280,13 +1280,15 @@ seen by all of them:
   `[{"at_s", "count" (1), "hex": the TSBK's first 10 octets}]` (the CRC is added), sent first when due. A frequency
   off the grid is a `bad_request`.
 - Voice: `voice` `"silence"` (Phase 2: the half-rate silence frame; Phase 1: zero vectors, as the standard has no
-  silence frame) or `"pattern"` (frame k: b0 = k mod 120 half rate, u0 = k mod 4096 full rate, every other vector 0;
+  silence frame) or `"pattern"` (frame k: b0 = k mod 120 half rate, which plays as near-silence (gain 0), u0 = k mod 4096 full rate, every other vector 0;
   k counts the carrier's voice frames from 0, across its calls, and a TDMA carrier's slots each from 0), or `voice_u`, up to
   16 frames cycled, each its vectors (4 half rate u0-u3, 8 full rate u0-u7); in a site, on the carrier's object
   (a job's reaches every carrier, and the widths differ). No vocoder. A Phase 2 call may carry its own speech:
   `ambe_hex`, DMR AMBE+2 channel frames (9 bytes each, hex), played in order on its slot and looped to its end.
-  Both use the same half-rate parameters: each frame's Golay codes are decoded to its 49 bits, then u0-u3 (12, 12,
-  11, 14 bits). A Phase 1 call with one is a `bad_request`.
+  DMR and Phase 2 share the half-rate parameters: each frame's Golay codes are decoded to its 49 bits, then u0-u3
+  (12, 12, 11, 14 bits). A Phase 1 call takes `imbe_hex` the same way: IMBE frames of 11 bytes, the 88 bits u0-u7 (12, 12,
+  12, 12, 11, 11, 11, 7) first bit first, no FEC. Each on a call of the other phase is a `bad_request`. Both ride in
+  the request line (at most 196608 bytes: about 10000 AMBE or 8000 IMBE frames in all).
 - `tdma`: `scramble` (true; MAC_END_PTT is always clear), `seed` (the 44-bit scrambler seed; WACN, SysID and NAC by
   default), `mac`: the client's MAC PDUs, `[{"at_s", "slot", "sacch" (false), "scrambled", "hex": 21 octets}]`
   (the CRC-12 is added; a FACCH burst, `sacch` false, is an S-OEMI with its sync and carries the first 18, a SACCH
@@ -1295,9 +1297,10 @@ seen by all of them:
   only: a carrier's records aren't passed on).
 - `done` adds `chan`, `nac`, `baud`, `symbols`, `calls` (carried, or granted on `cc`), `peak`, and `cc`: `osps`,
   `tsbks` (`broadcast`, `grants`, `updates`, `client`); `fdma`: `hdu`, `ldu1`, `ldu2`, `tdulc`, `voice_frames`,
-  `call_frames`: each call that went on air, `[tg, src, k0, frames]` (k0: the carrier's frame count at its first
-  frame, so its frames are k0 to k0 + frames - 1 for `"pattern"`), as many as fit the report; `tdma`: `slots`, `voice_frames` (each slot's), `scramble`, `seed`, `records_dropped`, `ambe_frames` (the calls'
-  own frames it holds).
+  `imbe_frames` (the calls' own frames it holds), `call_frames`: each call that went on air, `[tg, src, k0, frames]`
+  (k0: the carrier's frame count at its first frame, so its frames are k0 to k0 + frames - 1 for `"pattern"`), as
+  many as fit the report; `tdma`: `slots`, `voice_frames` (each slot's), `scramble`, `seed`, `records_dropped`,
+  `ambe_frames` (the calls' own frames it holds).
 - Each channel renders at the platform's rate: C4FM through the raised cosine and shaping filters (the deviation
   over a symbol is its level times 600 Hz), H-DQPSK's held phasor through H(f) = (1 + cos(pi f / 7200)) / 2, peak
   about 0.93. Measured 2026-12-10 on a Pluto: a five-carrier site (CC, two FDMA, two TDMA at 12.5 kHz steps), the
