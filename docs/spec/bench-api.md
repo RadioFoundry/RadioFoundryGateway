@@ -1310,7 +1310,9 @@ seen by all of them:
     RTL-SDR beside it at gain 10: nothing over its floor in the empty channel or any other, -31 dBc of one carrier
     (the RTL's 8 bits are the limit), with the levels at 1/N and at 0.1-0.15 each. A third-order product strong
     enough to break H-DQPSK (about -20 dBc) would show.
-  So the loss is more likely the receiver's selectivity than the site.
+  The handheld then showed it (425.1, 20 s calls): a C4FM carrier 12.5 kHz below the TDMA one cost 15-30 RS
+  failures; the same carrier 12.5 kHz above, a TDMA neighbor, or only an intermod product on the channel cost 0-3.
+  The receiver's passband or image is lopsided, not the site. A layout keeps C4FM off 12.5 kHz below a TDMA carrier.
 
 Measured 2026-11-16, a W12 (power 128) to a Pluto 2 m away at -30 dBFS: C4FM and RRC at 4800 baud, 3072 random symbols
 each, 0 errors (C4FM behind `iad` +-1792 / +-599 Hz, EVM 5%); 2400 baud RRC at 1050 Hz with a 10-symbol sync in 80 ms
