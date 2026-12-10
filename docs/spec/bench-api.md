@@ -1286,7 +1286,11 @@ seen by all of them:
   `tdma`: `slots`, `voice_frames` (each slot's), `scramble`, `seed`, `records_dropped`.
 - Each channel renders at the platform's rate: C4FM through the raised cosine and shaping filters (the deviation
   over a symbol is its level times 600 Hz), H-DQPSK's held phasor through H(f) = (1 + cos(pi f / 7200)) / 2, peak
-  about 0.93. Not checked against a commercial radio yet.
+  about 0.93. Measured 2026-12-10 on a Pluto: a five-carrier site (CC, two FDMA, two TDMA at 12.5 kHz steps), the
+  CC heard by an RTL-SDR with every frame sync (110 of 110), levels within 2% of 600 and 1800 Hz, EVM 9%; a cc + tdma
+  site into a handheld's Phase 2 receiver, 1002 voice frames, none bad, with the CC 62.5 kHz away. With the CC 12.5
+  kHz away the receiver lost lock 26 times in 91 bursts: keep a site's CC off the voice channels' neighbors (its I/Q
+  image or its skirt, not told apart yet).
 
 Measured 2026-11-16, a W12 (power 128) to a Pluto 2 m away at -30 dBFS: C4FM and RRC at 4800 baud, 3072 random symbols
 each, 0 errors (C4FM behind `iad` +-1792 / +-599 Hz, EVM 5%); 2400 baud RRC at 1050 Hz with a 10-symbol sync in 80 ms
