@@ -1300,7 +1300,17 @@ seen by all of them:
   site into a handheld's Phase 2 receiver, 1002 voice frames, none bad, with the CC 62.5 kHz away. With the CC 12.5
   kHz away the receiver lost lock 26 times in 91 bursts. The TX LO was then at the span's center, its leakage 6.25 kHz
   from each carrier, on both channels' edges (with the CC 62.5 kHz away, the two carriers were each other's I/Q image
-  and decoded cleanly). The LO is now placed beside the span (below); a 12.5 kHz site is to be measured again.
+  and decoded cleanly). The LO is now placed beside the span (below). With it there (2026-12-10), the same handheld
+  still lost bursts on a TDMA carrier with neighbors 12.5-25 kHz away, while the transmitter measured clean:
+  - What's sent (`test_site_acp`, 16384-point Blackman spectra of the 768 kS/s output): a C4FM channel alone puts
+    -45 to -47 dBc into a 12 kHz window 12.5 kHz away (its own skirt: 99 % of it within 7.4 kHz, -75 dB by 10 kHz) and
+    -108 dBc 25 kHz away; H-DQPSK -69 and -127 dBc. A mixed site's empty channels read -55 to -58 dBc (the 48 to
+    192 kS/s interpolation's images, 48 kHz from each carrier).
+  - On air, a Pluto at 7 dBm with cc, fdma, tdma at 12.5 kHz steps (425.05-425.075) and the next channel empty, an
+    RTL-SDR beside it at gain 10: nothing over its floor in the empty channel or any other, -31 dBc of one carrier
+    (the RTL's 8 bits are the limit), with the levels at 1/N and at 0.1-0.15 each. A third-order product strong
+    enough to break H-DQPSK (about -20 dBc) would show.
+  So the loss is more likely the receiver's selectivity than the site.
 
 Measured 2026-11-16, a W12 (power 128) to a Pluto 2 m away at -30 dBFS: C4FM and RRC at 4800 baud, 3072 random symbols
 each, 0 errors (C4FM behind `iad` +-1792 / +-599 Hz, EVM 5%); 2400 baud RRC at 1050 Hz with a 10-symbol sync in 80 ms

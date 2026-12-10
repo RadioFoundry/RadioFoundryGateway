@@ -388,6 +388,89 @@ static void test_site_centered(void)
     }
 }
 
+/* Power in f +- 6 kHz in samples [k0, k1) of a 768 kS/s stream: 1024-sample Blackman blocks, the DFT bins in the
+ * band (750 Hz apart) summed, averaged over the blocks. */
+static double chan_power(const float *iq, long k0, long k1, double f)
+{
+    static double win[1024];
+    if (win[512] == 0)
+        for (int j = 0; j < 1024; j++)
+            win[j] = 0.42 - 0.5 * cos(2 * M_PI * j / 1023) + 0.08 * cos(4 * M_PI * j / 1023);
+    double sum = 0;
+    int blocks = 0;
+    for (long b = k0; b + 1024 <= k1; b += 1024, blocks++)
+        for (int m = -8; m <= 8; m++) {
+            const double fb = f + m * 750.0;
+            double re = 0, im = 0;
+            for (int j = 0; j < 1024; j++) {
+                const double w = -2 * M_PI * fb * j / 768000.0, x = iq[2 * (b + j)], y = iq[2 * (b + j) + 1];
+                re += win[j] * (x * cos(w) - y * sin(w));
+                im += win[j] * (x * sin(w) + y * cos(w));
+            }
+            sum += re * re + im * im;
+        }
+    return blocks ? sum / blocks : 0;
+}
+
+/* Each channel alone, and a compact site (cc, fdma, tdma at 12.5 kHz steps, with and without a fourth tdma), as sent:
+ * what lands in the empty neighbor channels, against one carrier. The mix is linear, so only the sources' own
+ * spectra and the mix's interpolation can put anything there. */
+static void test_site_acp(void)
+{
+    static const char *chan[4] = {"cc", "fdma", "tdma", "tdma"};
+    static const struct {
+        int first, nc;
+    } cs[] = {{0, 3}, {0, 4}, {0, 1}, {1, 1}, {2, 1}};
+    for (int ci = 0; ci < 5; ci++) {
+        const int first = cs[ci].first, nc = cs[ci].nc;
+        char json[1024];
+        int at = snprintf(json, sizeof json,
+                          "{\"mode\":\"p25\",\"freq\":%.4f,\"seconds\":2,\"calls\":["
+                          "{\"freq\":425.0625,\"tg\":101,\"phase\":1,\"s\":1.8},"
+                          "{\"freq\":425.075,\"tg\":201,\"slot\":0,\"s\":1.8}],\"carriers\":[",
+                          425.05 + 0.0125 * first);
+        for (int i = 0; i < nc; i++)
+            at += snprintf(json + at, sizeof json - at, "%s{\"freq\":%.4f,\"chan\":\"%s\"}", i ? "," : "",
+                           425.05 + 0.0125 * (first + i), chan[first + i]);
+        snprintf(json + at, sizeof json - at, "]}");
+        const int root = rdof_jparse(&doc, json, strlen(json));
+        char why[200] = "";
+        double secs = 0;
+        void *tx = rdof_sigmulti_tx_new(&rdof_mode_p25, &doc, root, rdof_jget(&doc, root, "carriers"),
+                                        425.05 + 0.0125 * first, FS, 768000, &secs, why, sizeof why);
+        CHECK(tx != NULL, "%d carriers: %s", nc, why);
+        if (!tx)
+            continue;
+        rdof_sig_src_t s = rdof_sigmulti_tx_src(tx);
+        const long want = 768000 * 18 / 10;
+        float *iq = malloc(sizeof(float) * 2 * want);
+        long n = 0;
+        while (n < want) {
+            const int got = s.iq(s.ctx, iq + 2 * n, want - n > 8192 ? 8192 : (int)(want - n));
+            n += got;
+            if (got == 0)
+                break;
+        }
+        const long k0 = 768000 / 2;
+        double one = 0;
+        for (int i = 0; i < nc; i++)
+            one = fmax(one, chan_power(iq, k0, n, 12500.0 * i));
+        /* a carrier alone: its 12.5 kHz neighbors (C4FM's skirt reaches in, -40 here with 750 Hz bins; H-DQPSK
+         * -55), nothing 25 kHz out; a site: the same next to its outer carriers, every other empty channel under
+         * -50 (the mix's images, -54 to -58) */
+        for (int i = -3; i <= nc + 2; i++) {
+            if (i >= 0 && i < nc)
+                continue;
+            const double dbc = 10 * log10(chan_power(iq, k0, n, 12500.0 * i) / one + 1e-30);
+            const int away = i < 0 ? -i : i - nc + 1;
+            const double lim = nc > 1 && away > 1 ? -50 : away > 1 ? -60 : first == 2 && nc == 1 ? -50 : -37;
+            CHECK(dbc < lim, "%s x%d: %+.1f kHz at %.1f dBc, over %.0f", chan[first], nc, 12.5 * i, dbc, lim);
+        }
+        free(iq);
+        rdof_sigmulti_tx_free(tx);
+    }
+}
+
 int main(void)
 {
     test_cc();
@@ -397,6 +480,7 @@ int main(void)
     test_site();
     test_site_768();
     test_site_centered();
+    test_site_acp();
     if (fails) {
         printf("%d failed\n", fails);
         return 1;
