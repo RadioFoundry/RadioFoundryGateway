@@ -116,6 +116,28 @@ static void test_cc(void)
     rdof_sigp25_tx_free(tx);
 }
 
+/* A Phase 2 call's own DMR AMBE frames: taken by the TDMA carrier the call is on, counted in its report. */
+static void test_tdma_ambe(void)
+{
+    char why[200];
+    double secs = 0;
+    void *tx = make("{\"chan\":\"tdma\",\"freq\":461.05,\"calls\":[{\"freq\":461.05,\"tg\":100,\"s\":0.5,"
+                    "\"ambe_hex\":\"0123456789abcdef01fedcba987654321001\"},{\"freq\":461.0625,\"tg\":7,"
+                    "\"ambe_hex\":\"0123456789abcdef01\"}]}",
+                    &secs, why, sizeof why);
+    CHECK(tx != NULL, "tdma ambe: %s", why);
+    if (!tx)
+        return;
+    rdof_sig_src_t s = rdof_sigp25_tx_src(tx);
+    float buf[2 * 4096];
+    while (s.iq(s.ctx, buf, 4096) == 4096)
+        ;
+    char rep[600];
+    rdof_sigp25_tx_report(tx, rep, sizeof rep);
+    CHECK(strstr(rep, "\"ambe_frames\":2") != NULL, "%s", rep);
+    rdof_sigp25_tx_free(tx);
+}
+
 static void test_tdma(void)
 {
     char why[200];
@@ -200,6 +222,10 @@ static void test_refusals(void)
         {"{\"chan\":\"cc\",\"freq\":461,\"tsbks\":[{\"hex\":\"zz\"}]}", "10 octets"},
         {"{\"chan\":\"tdma\",\"freq\":461,\"voice_u\":[[1,2,3]]}", "4 numbers"},
         {"{\"chan\":\"tdma\",\"freq\":461,\"records\":\"all\"}", "records"},
+        {"{\"chan\":\"fdma\",\"freq\":461,\"calls\":[{\"freq\":461,\"tg\":1,\"phase\":1,"
+         "\"ambe_hex\":\"000000000000000000\"}]}",
+         "Phase 2"},
+        {"{\"chan\":\"tdma\",\"freq\":461,\"calls\":[{\"freq\":461,\"tg\":1,\"ambe_hex\":\"0011\"}]}", "9 bytes"},
     };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         char why[200];
@@ -475,6 +501,7 @@ int main(void)
 {
     test_cc();
     test_tdma();
+    test_tdma_ambe();
     test_fdma();
     test_refusals();
     test_site();

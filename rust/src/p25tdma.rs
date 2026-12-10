@@ -36,6 +36,9 @@ pub struct Call {
     /// the non-SACCH burst index (of this LCH) of the first MAC_PTT, and how many voice bursts follow the two
     pub j0: u64,
     pub nv: u64,
+    /// its own frames (the client's AMBE), [a0, a0 + na) of Tdma::amb, in order and looped; na 0: the job's voice
+    pub a0: u32,
+    pub na: u32,
 }
 
 impl Call {
@@ -107,6 +110,10 @@ pub struct Tdma {
     /// voice frames sent on each LCH, and the given frames' index
     pub frames: [u64; 2],
     gi: [usize; 2],
+    /// the calls' own frames (u0..u3), and each LCH's call (its j0) and frames into it so far
+    pub amb: &'static [[u16; 4]],
+    cj0: [u64; 2],
+    cf: [u64; 2],
     /// the superframe so far
     pub info: [SlotInfo; 12],
 }
@@ -175,6 +182,9 @@ impl Tdma {
             t: 0,
             frames: [0; 2],
             gi: [0; 2],
+            amb: &[],
+            cj0: [u64::MAX; 2],
+            cf: [0; 2],
             info: [SlotInfo::default(); 12],
         }
     }
@@ -182,10 +192,15 @@ impl Tdma {
     /// Adds a call: lch, tg, src, from slot `start` (its first MAC_PTT on the LCH's next FACCH) with `nv` voice
     /// bursts. false: it overlaps another on the LCH, or no room.
     pub fn add_call(&mut self, lch: u8, tg: u16, src: u32, start: u64, nv: u64) -> bool {
+        self.add_call_amb(lch, tg, src, start, nv, 0, 0)
+    }
+
+    /// add_call with the call's own frames: amb[a0..a0 + na].
+    pub fn add_call_amb(&mut self, lch: u8, tg: u16, src: u32, start: u64, nv: u64, a0: u32, na: u32) -> bool {
         if self.ncalls == MAX_CALLS {
             return false;
         }
-        let c = Call { lch, tg, src, j0: burst_at_or_after(lch, start), nv: nv.max(1) };
+        let c = Call { lch, tg, src, j0: burst_at_or_after(lch, start), nv: nv.max(1), a0, na };
         for o in self.calls[..self.ncalls].iter() {
             if o.lch == lch && c.j0 < o.j0 + o.nv + 4 && o.j0 < c.j0 + c.nv + 4 {
                 return false;
@@ -217,15 +232,24 @@ impl Tdma {
     }
 
     /// The next voice frame on an LCH as its 36 dibits.
-    fn frame(&mut self, lch: u8, out: &mut [u8; 36]) {
-        let k = self.frames[lch as usize];
-        self.frames[lch as usize] += 1;
-        let u = match self.cfg.voice {
-            Voice::Silence => halfrate_silence(),
-            Voice::Pattern => halfrate_u([(k % 120) as u16, 0, 0, 0, 0, 0, 0, 0, 0]),
-            Voice::Given => {
-                let i = self.gi[lch as usize] % self.cfg.ngiven.max(1);
-                self.gi[lch as usize] = i + 1;
+    fn frame(&mut self, c: &Call, out: &mut [u8; 36]) {
+        let l = c.lch as usize;
+        let k = self.frames[l];
+        self.frames[l] += 1;
+        if self.cj0[l] != c.j0 {
+            self.cj0[l] = c.j0;
+            self.cf[l] = 0;
+        }
+        let kc = self.cf[l];
+        self.cf[l] += 1;
+        let own = (c.na > 0).then(|| self.amb.get(c.a0 as usize + (kc % c.na as u64) as usize)).flatten();
+        let u = match (own, self.cfg.voice) {
+            (Some(u), _) => *u,
+            (None, Voice::Silence) => halfrate_silence(),
+            (None, Voice::Pattern) => halfrate_u([(k % 120) as u16, 0, 0, 0, 0, 0, 0, 0, 0]),
+            (None, Voice::Given) => {
+                let i = self.gi[l] % self.cfg.ngiven.max(1);
+                self.gi[l] = i + 1;
                 self.cfg.given[i]
             }
         };
@@ -362,7 +386,7 @@ impl Tdma {
             if v < 4 {
                 duid = DUID_4V;
                 for base in [11usize, 48, 96, 133] {
-                    self.frame(c.lch, &mut f);
+                    self.frame(&c, &mut f);
                     out[base..base + 36].copy_from_slice(&f);
                 }
                 // ESS-B: the info's 24 bits v (ALGID and KID, then the MI's thirds)
@@ -373,7 +397,7 @@ impl Tdma {
             } else {
                 duid = DUID_2V;
                 for base in [11usize, 48] {
-                    self.frame(c.lch, &mut f);
+                    self.frame(&c, &mut f);
                     out[base..base + 36].copy_from_slice(&f);
                 }
                 // ESS-A: the 168 parity bits

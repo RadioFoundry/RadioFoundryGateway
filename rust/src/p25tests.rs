@@ -609,3 +609,43 @@ fn hdqpsk_phase_steps() {
     assert!(m.peak.sqrt() > 0.75, "peak {}", m.peak.sqrt());
 }
 
+
+/// A call's own frames go out in order on its LCH, looped; a later call with none falls back to the job's voice.
+#[test]
+fn tdma_call_own_frames() {
+    static AMB: [[u16; 4]; 3] = [[0x123, 0x456, 0x78, 0x1abc], [0xfed, 0xcba, 0x321, 0x2f0f], [1, 2, 3, 4]];
+    let mut tx = Tdma::new(cfg(false));
+    tx.amb = &AMB;
+    assert!(tx.add_call_amb(0, 1, 2, 0, 3, 0, 3));
+    assert!(tx.add_call(0, 1, 2, 120, 2));
+    let mut b = [0u8; BURST];
+    let (mut got, mut later) = (Vec::new(), Vec::new());
+    for t in 0..12 * 30 {
+        tx.next(&mut b);
+        let s = t % 12;
+        if LCH_OF[s] != 0 || is_sacch(s) {
+            continue;
+        }
+        let bases: &[usize] = match duid_of(&b) {
+            DUID_4V => &[11, 48, 96, 133],
+            DUID_2V => &[11, 48],
+            _ => &[],
+        };
+        for &p in bases {
+            let f: [u8; 36] = b[p..p + 36].try_into().unwrap();
+            if t < 120 { got.push(f) } else { later.push(f) }
+        }
+    }
+    let want: Vec<[u8; 36]> = (0..got.len())
+        .map(|k| {
+            let mut d = [0u8; 36];
+            halfrate_dibits(AMB[k % 3], &mut d);
+            d
+        })
+        .collect();
+    assert!(got.len() >= 10, "{} frames", got.len());
+    assert_eq!(got, want);
+    let mut sil = [0u8; 36];
+    halfrate_dibits(halfrate_silence(), &mut sil);
+    assert!(!later.is_empty() && later.iter().all(|f| *f == sil));
+}

@@ -163,6 +163,21 @@ struct P25Tx {
     seed: u64,
     scramble: bool,
     recs: Recs,
+    /// the calls' own frames (calloc'd, [u16; 4] each; null: none) and how many
+    amb: *mut [u16; 4],
+    namb: usize,
+}
+
+/// A P25Tx tx_new gave up on (its fields not all written): the frame table and itself.
+unsafe fn free_tx(t: *mut P25Tx) {
+    free((*t).amb.cast());
+    free(t.cast());
+}
+
+/// A call's `ambe_hex` (DMR AMBE+2 channel frames, 9 bytes each, hex): how many frames, None when it's malformed.
+fn ambe_frames(h: &[u8]) -> Option<usize> {
+    let h: &[u8] = h.strip_prefix(b"0x").unwrap_or(h);
+    (!h.is_empty() && h.len() % 18 == 0 && h.iter().all(u8::is_ascii_hexdigit)).then_some(h.len() / 18)
 }
 
 unsafe fn node<'a>(d: &'a JDoc, obj: c_int, key: &CStr) -> Option<&'a crate::jsonp::JNode> {
@@ -309,6 +324,13 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                   s 0-600, phase 1 or 2", i as f64);
             return core::ptr::null_mut();
         }
+        if let Some(h) = text(d, o, c"ambe_hex") {
+            if phase != 2.0 || ambe_frames(h).is_none() {
+                say(error, ecap, c"p25: calls[%.0f]: ambe_hex is a Phase 2 call's DMR AMBE frames, 9 bytes each (hex)",
+                    i as f64);
+                return core::ptr::null_mut();
+            }
+        }
         *c = CallReq {
             hz: mhz_hz(f),
             tg: tg as u16,
@@ -394,7 +416,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 || base_hz % 5 != 0
             {
                 say(error, ecap, c"p25: spacing_khz a multiple of 0.125, base_mhz of 5 Hz", 0.0);
-                free(t.cast());
+                free_tx(t);
                 return core::ptr::null_mut();
             }
             let mk = |id, tdma| Iden {
@@ -407,7 +429,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
             let idens = [mk(IDEN_TDMA, true), mk(IDEN_FDMA, false)];
             let Some(cch) = idens[1].channel(own, 0) else {
                 say(error, ecap, c"p25: the control channel's freq isn't on the grid (base_mhz, spacing_khz)", 0.0);
-                free(t.cast());
+                free_tx(t);
                 return core::ptr::null_mut();
             };
             let mut cc = Cc::new(CcCfg {
@@ -427,7 +449,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 let iden = &idens[if c.phase == 2 { 0 } else { 1 }];
                 let Some(ch) = iden.channel(c.hz, c.slot) else {
                     say(error, ecap, c"p25: calls[%.0f]: its freq isn't on the grid (base_mhz, spacing_khz)", i as f64);
-                    free(t.cast());
+                    free_tx(t);
                     return core::ptr::null_mut();
                 };
                 cc.grants[i] = Grant {
@@ -443,7 +465,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
             let (ta, nt) = arr(d, job, c"tsbks");
             if nt > cc.raw.len() {
                 say(error, ecap, c"p25: tsbks: %.0f at most", cc.raw.len() as f64);
-                free(t.cast());
+                free_tx(t);
                 return core::ptr::null_mut();
             }
             for i in 0..nt {
@@ -451,7 +473,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 let mut ten = [0u8; 10];
                 if !text(d, o, c"hex").is_some_and(|h| hex(h, &mut ten)) {
                     say(error, ecap, c"p25: tsbks[%.0f]: hex, the TSBK's first 10 octets (the CRC is added)", i as f64);
-                    free(t.cast());
+                    free_tx(t);
                     return core::ptr::null_mut();
                 }
                 cc.raw[i] = Raw {
@@ -483,7 +505,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 let nldu = (c.s / 0.18 + 0.999) as u32;
                 if !f.add_call(c.tg, c.src, start, nldu) {
                     say(error, ecap, c"p25: calls[%.0f] overlaps another on its channel", i as f64);
-                    free(t.cast());
+                    free_tx(t);
                     return core::ptr::null_mut();
                 }
                 used += 1;
@@ -501,15 +523,44 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 given: given4,
                 ngiven: nv,
             });
+            // the calls' own frames: DMR channel frames to their 49 parameter bits, then u0..u3 (12, 12, 11, 14 bits)
+            let hex_of = |i: usize| text(d, rdof_jat(d, ca, i as c_int), c"ambe_hex");
+            let mine = |c: &CallReq| c.phase == 2 && c.hz == own;
+            let total: usize =
+                (0..nc).filter(|&i| mine(&calls[i])).filter_map(|i| hex_of(i).and_then(ambe_frames)).sum();
+            if total > 0 {
+                (*t).amb = calloc(total, core::mem::size_of::<[u16; 4]>()) as *mut [u16; 4];
+                if (*t).amb.is_null() {
+                    say(error, ecap, c"no memory for the calls' AMBE frames", 0.0);
+                    free_tx(t);
+                    return core::ptr::null_mut();
+                }
+                (*t).namb = total;
+                td.amb = core::slice::from_raw_parts((*t).amb, total);
+            }
+            let mut filled = 0usize;
             for (i, c) in calls[..nc].iter().enumerate() {
-                if c.phase != 2 || c.hz != own {
+                if !mine(c) {
                     continue;
                 }
                 let start = ((c.start_s + VOICE_LAG_S) / 0.03) as u64;
                 let nvb = (c.s / 0.072 + 0.999) as u64;
-                if !td.add_call(c.slot, c.tg, c.src, start, nvb) {
+                let a0 = filled;
+                if let Some(h) = hex_of(i) {
+                    let h: &[u8] = h.strip_prefix(b"0x").unwrap_or(h);
+                    for k in 0..h.len() / 18 {
+                        let mut fr = [0u8; 9];
+                        hex(&h[18 * k..18 * k + 18], &mut fr);
+                        let mut p = [0u8; 49];
+                        crate::ambe::rdof_ambe_decode_frame(&fr, Some(&mut p));
+                        let field = |a: usize, n: usize| p[a..a + n].iter().fold(0u16, |v, &b| v << 1 | b as u16);
+                        *(*t).amb.add(filled) = [field(0, 12), field(12, 12), field(24, 11), field(35, 14)];
+                        filled += 1;
+                    }
+                }
+                if !td.add_call_amb(c.slot, c.tg, c.src, start, nvb, a0 as u32, (filled - a0) as u32) {
                     say(error, ecap, c"p25: calls[%.0f] overlaps another on its slot", i as f64);
-                    free(t.cast());
+                    free_tx(t);
                     return core::ptr::null_mut();
                 }
                 used += 1;
@@ -517,7 +568,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
             let (ma, nm) = arr(d, job, c"mac");
             if nm > MAX_INJECT {
                 say(error, ecap, c"p25: mac: %.0f at most", MAX_INJECT as f64);
-                free(t.cast());
+                free_tx(t);
                 return core::ptr::null_mut();
             }
             for i in 0..nm {
@@ -526,7 +577,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 let slot = num(d, o, c"slot", 0.0);
                 if !text(d, o, c"hex").is_some_and(|h| hex(h, &mut pdu)) || !(slot == 0.0 || slot == 1.0) {
                     say(error, ecap, c"p25: mac[%.0f]: hex (21 octets, the CRC is added), slot 0 or 1", i as f64);
-                    free(t.cast());
+                    free_tx(t);
                     return core::ptr::null_mut();
                 }
                 td.inj[i] = Inject {
@@ -543,7 +594,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
                 Some(b"sf") => true,
                 _ => {
                     say(error, ecap, c"p25: records \"sf\" (a record a superframe) or \"none\"", 0.0);
-                    free(t.cast());
+                    free_tx(t);
                     return core::ptr::null_mut();
                 }
             };
@@ -575,7 +626,9 @@ pub unsafe extern "C" fn rdof_sigp25_tx_new(
 pub unsafe extern "C" fn rdof_sigp25_tx_free(tx: *mut c_void) {
     let t = tx as *mut P25Tx;
     if !t.is_null() {
+        let amb = (*t).amb;
         core::ptr::drop_in_place(t);
+        free(amb.cast());
         free(t.cast());
     }
 }
@@ -670,7 +723,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_report(tx: *mut c_void, out: *mut c_char
             p,
             rest,
             c",\"slots\":%llu,\"voice_frames\":[%llu,%llu],\"scramble\":%s,\"seed\":\"0x%011llx\",\
-              \"records_dropped\":%u"
+              \"records_dropped\":%u,\"ambe_frames\":%llu"
                 .as_ptr(),
             td.t as core::ffi::c_ulonglong,
             td.frames[0] as core::ffi::c_ulonglong,
@@ -678,6 +731,7 @@ pub unsafe extern "C" fn rdof_sigp25_tx_report(tx: *mut c_void, out: *mut c_char
             if t.scramble { c"true".as_ptr() } else { c"false".as_ptr() },
             t.seed as core::ffi::c_ulonglong,
             t.recs.dropped.load(Ordering::Relaxed) as core::ffi::c_uint,
+            t.namb as core::ffi::c_ulonglong,
         ),
     };
     if m < 0 || m as usize >= rest {
