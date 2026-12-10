@@ -3,7 +3,7 @@
 //! A P25 Phase 2 TDMA outbound voice channel's bursts (the bench's `p25` mode, `chan` "tdma"; docs/spec/bench-api.md
 //! 14.6), from BBAC and BBAC-1: two logical channels (LCH 0 and 1) in 30 ms slots, 12 a superframe (360 ms), 4
 //! superframes an ultraframe. Each slot is a 180-symbol burst: the ISCH's halves at its ends, the DUID, and a voice
-//! (4V, 2V) or signaling (I-OEMI: a MAC PDU) payload. A call on an LCH runs: two MAC_PTTs on the FACCH, voice in
+//! (4V, 2V) or signaling payload: a MAC PDU, on the FACCH with a sync (S-OEMI), on the SACCH without (I-OEMI). A call on an LCH runs: two MAC_PTTs on the FACCH, voice in
 //! 4V 4V 4V 4V 2V cycles (18 frames, one superframe), two MAC_END_PTTs; MAC_ACTIVE (a Group VCU) on the SACCH
 //! meanwhile; MAC_IDLE otherwise. Pure integer code (no C, no allocator): a burst at a time, as dibits.
 
@@ -127,6 +127,21 @@ fn payload_pos(k: usize) -> usize {
         48 + (k - 36)
     } else {
         133 + (k - 120)
+    }
+}
+
+/// The S-OEMI's 21-symbol sync at 79-99 (BBAC table E-8), not scrambled.
+pub const S_OEMI_SYNC: [u8; 21] = [1, 1, 1, 3, 1, 1, 1, 3, 1, 3, 3, 1, 3, 1, 1, 3, 3, 3, 3, 3, 3];
+
+/// Burst positions of the S-OEMI's 135 symbols (BBAC table E-8): its info's 78 at 11-46, 48-78, 100-110, the RS
+/// parity's 57 at 111-131, 133-168.
+pub fn s_oemi_pos(k: usize) -> usize {
+    match k {
+        0..=35 => 11 + k,
+        36..=66 => 48 + (k - 36),
+        67..=77 => 100 + (k - 67),
+        78..=98 => 111 + (k - 78),
+        _ => 133 + (k - 99),
     }
 }
 
@@ -284,6 +299,22 @@ impl Tdma {
         bits_to_dibits(&bits, out);
     }
 
+    /// The S-OEMI payload (135 symbols) for a PDU's first 18 octets: the CRC-12 (156 bits), then RS (45,26) (BBAC
+    /// 5.6.1.2: the mother code shortened by 9, its 9 last parity hexbits punctured).
+    fn s_oemi(pdu: &[u8; 21], out: &mut [u8; 135]) {
+        let mut bits = [0u8; 270];
+        octets_to_bits(&pdu[..18], &mut bits[..144]);
+        let crc = crc12(&bits[..144]);
+        let mut at = 144;
+        put_bits(&mut bits, &mut at, crc as u64, 12);
+        let mut info = [0u8; 26];
+        bits_to_hex(&bits[..156], &mut info);
+        let mut cw = [0u8; 45];
+        rs_encode(&info, 9, &mut cw);
+        hex_to_bits(&cw, &mut bits);
+        bits_to_dibits(&bits, out);
+    }
+
     /// The next slot's burst: 180 dibits. The ISCH's half at its end belongs to the next slot.
     pub fn next(&mut self, out: &mut [u8; BURST]) -> SlotInfo {
         let t = self.t;
@@ -371,9 +402,17 @@ impl Tdma {
                     None => (self.mac_pdu(MAC_IDLE, 7, None), MAC_IDLE, true),
                 }
             };
-            Self::oemi(&pdu, &mut pay);
-            for (k, &d) in pay.iter().enumerate() {
-                out[payload_pos(k)] = d;
+            if is_sacch(s) {
+                Self::oemi(&pdu, &mut pay);
+                for (k, &d) in pay.iter().enumerate() {
+                    out[payload_pos(k)] = d;
+                }
+            } else {
+                let mut so = [0u8; 135];
+                Self::s_oemi(&pdu, &mut so);
+                for (k, &d) in so.iter().enumerate() {
+                    out[s_oemi_pos(k)] = d;
+                }
             }
             scr = self.cfg.scramble && scrambled;
             duid = match (is_sacch(s), scr) {
@@ -387,16 +426,21 @@ impl Tdma {
         if !self.cfg.scramble && voice {
             scr = false;
         }
-        // scrambling: the superframe's bit 360 s + 2 p for symbol p, on everything but the ISCH and DUID
+        // scrambling: the superframe's bit 360 s + 2 p for symbol p, on everything but the ISCH, DUID and an S-OEMI's
+        // sync (BBAC 7.2.5)
+        let sync = !voice && !is_sacch(s);
         if scr {
             for p in 10..170 {
-                if p == 10 || p == 47 || p == 132 || p == 169 {
+                if p == 10 || p == 47 || p == 132 || p == 169 || (sync && (79..100).contains(&p)) {
                     continue;
                 }
                 let k = 360 * s + 2 * p;
                 let b = |k: usize| (self.seq[k / 8] >> (7 - k % 8)) & 1;
                 out[p] ^= (b(k) << 1) | b(k + 1);
             }
+        }
+        if sync {
+            out[79..100].copy_from_slice(&S_OEMI_SYNC);
         }
         // DUID
         let dc = duid8(duid);

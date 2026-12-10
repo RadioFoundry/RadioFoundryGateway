@@ -1278,7 +1278,8 @@ seen by all of them:
   16 frames cycled, each its vectors (4 half rate u0-u3, 8 full rate u0-u7). No vocoder.
 - `tdma`: `scramble` (true; MAC_END_PTT is always clear), `seed` (the 44-bit scrambler seed; WACN, SysID and NAC by
   default), `mac`: the client's MAC PDUs, `[{"at_s", "slot", "sacch" (false), "scrambled", "hex": 21 octets}]`
-  (the CRC-12 is added), each on its slot's next burst with no voice from `at_s`; `records` `"sf"`: a record a
+  (the CRC-12 is added; a FACCH burst, `sacch` false, is an S-OEMI with its sync and carries the first 18, a SACCH
+  burst an I-OEMI with all 21), each on its slot's next burst with no voice from `at_s`; `records` `"sf"`: a record a
   superframe, `{"sf":{"n","t","slots":[{"s","isch" ("i" or "s"),"duid","mac","vf","scr","inj"}]}}` (one carrier jobs
   only: a carrier's records aren't passed on).
 - `done` adds `chan`, `nac`, `baud`, `symbols`, `calls` (carried, or granted on `cc`), `peak`, and `cc`: `osps`,

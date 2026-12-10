@@ -193,32 +193,41 @@ fn cfg(scramble: bool) -> TdmaCfg {
     }
 }
 
-/// A signaling burst's PDU back out: descrambled, RS parity checked, the CRC checked; its 21 octets.
+/// A signaling burst's PDU back out: descrambled, RS parity checked, the CRC checked; its octets (21 from a SACCH's
+/// I-OEMI, the first 18 from a FACCH's S-OEMI, whose sync is checked in the clear at 79-99 as BBAC table E-8 has it).
 fn read_pdu(tx: &Tdma, b: &[u8; BURST], slot: usize, scrambled: bool) -> [u8; 21] {
     let seed = scramble_seed(tx.cfg.wacn, tx.cfg.sysid, tx.cfg.nac);
     let mut seq = [0u8; 540];
     scramble_seq(seed, &mut seq);
+    let facch = !is_sacch(slot);
+    let pos: Vec<usize> = if facch {
+        assert_eq!(&b[79..100], &[1, 1, 1, 3, 1, 1, 1, 3, 1, 3, 3, 1, 3, 1, 1, 3, 3, 3, 3, 3, 3], "S-OEMI sync");
+        (11..47).chain(48..79).chain(100..132).chain(133..169).collect()
+    } else {
+        (11..47).chain(48..132).chain(133..169).collect()
+    };
+    let (n, k, punct, nbits) = if facch { (45, 26, 9, 156) } else { (52, 30, 6, 180) };
     let mut bits = [0u8; 312];
-    let pos = (11..47).chain(48..132).chain(133..169);
-    for (k, p) in pos.enumerate() {
+    for (i, &p) in pos.iter().enumerate() {
         let mut d = b[p];
         if scrambled {
             let o = 360 * slot + 2 * p;
             let s = |o: usize| (seq[o / 8] >> (7 - o % 8)) & 1;
             d ^= (s(o) << 1) | s(o + 1);
         }
-        bits[2 * k] = d >> 1;
-        bits[2 * k + 1] = d & 1;
+        bits[2 * i] = d >> 1;
+        bits[2 * i + 1] = d & 1;
     }
+    assert_eq!(pos.len(), 3 * n);
     let mut hex = [0u8; 52];
-    bits_to_hex(&bits, &mut hex);
+    bits_to_hex(&bits[..6 * n], &mut hex[..n]);
     let mut cw = [0u8; 52];
-    rs_encode(&hex[..30], 6, &mut cw);
-    assert_eq!(cw, hex, "RS parity");
-    let crc = bits[168..180].iter().fold(0u16, |a, &x| (a << 1) | x as u16);
-    assert_eq!(crc12(&bits[..168]), crc, "CRC-12");
+    rs_encode(&hex[..k], punct, &mut cw[..n]);
+    assert_eq!(cw[..n], hex[..n], "RS parity");
+    let crc = bits[nbits - 12..nbits].iter().fold(0u16, |a, &x| (a << 1) | x as u16);
+    assert_eq!(crc12(&bits[..nbits - 12]), crc, "CRC-12");
     let mut o = [0u8; 21];
-    for (i, x) in o.iter_mut().enumerate() {
+    for (i, x) in o.iter_mut().enumerate().take((nbits - 12) / 8) {
         *x = bits[8 * i..8 * i + 8].iter().fold(0, |a, &v| (a << 1) | v);
     }
     o
