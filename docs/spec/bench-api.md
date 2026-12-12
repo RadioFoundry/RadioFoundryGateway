@@ -782,7 +782,12 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   The bursts go to the duplex modem as its host's `DMR_DATA1` / `DMR_DATA2`, in the slot queue of their number
   (prebuffer one). Slot k's burst goes when the slot clock's next slot to queue is k - 1, or earlier behind the
   call's burst for k - 2, so it lands in k; one whose slot is already queued (the engine was late) is dropped
-  and its slot is idle (`"late": true` in its record). A jump of the slot clock (`skip`) can put a burst queued
+  and its slot is idle (`"late": true` in its record). On an MMDVM modem (`--mmdvm`) the first slot to queue is
+  0.75 s after the key-up at the earliest: `DMR_START` holds its queues unread for 600 ms, and it takes each burst
+  about 106 ms before air (tier3-hat.md E2, E3), so a call asked for earlier starts there. Each timeslot's queue is
+  flushed (`DMR_ABORT`) before the job's first burst on it, so nothing an earlier owner left plays first. Its
+  slot clock is placed by the first burst a receiver channel on `freq` hears (the site's, or a session's tap),
+  else from when the modem keyed (the records' times are then only as good as that, about 0.1 s). A jump of the slot clock (`skip`) can put a burst queued
   across it one slot of its number late; the log says so. Records: a voice slot's record names its burst (`sync`
   `BS_DATA`, `BS_VOICE` or `EMB`; `kind` `VLC_HDR`, `VOICE_A`-`VOICE_F` or `TERM_LC`; `call` (1-based), `src`,
   `dst`, `burst` (from 0)) in place of `IDLE`; a `call` record follows each call's last slot (`index`, `slot`,

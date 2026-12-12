@@ -141,6 +141,11 @@ try:
     check(any(x.get("exit") == 0 for x in out), f"outbound with voice: {out[-3:]}")
     sent = r.modem()[before:]
     check("cmd 18" in sent, "the voice went through DMR_DATA1: " + sent[-400:])
+    # TS1's queue flushed (DMR_ABORT 1) before the call's first burst; the call after DMR_START's hold (0.75 s)
+    check("cmd 1E" in sent and sent.index("cmd 1E") < sent.index("cmd 18"), "DMR_ABORT before the first burst: " + sent[-400:])
+    placed = [x["err"] for x in out if "err" in x and "call 1 on TS1" in x["err"]]
+    n = int(re.search(r"from slot n=(\d+)", placed[0]).group(1)) if placed else -1
+    check(n >= 25, f"the call after the modem's hold: {placed}")
     # a repeater job through the same modem
     out = r.ask({"op": "run", "session": sid, "job": {"tool": "bench_repeater", "rx": 438.5, "tx": 438.6, "cc": 1, "seconds": 1.0},
                  "wait_max": 10}, 15)

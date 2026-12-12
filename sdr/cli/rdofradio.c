@@ -3030,9 +3030,9 @@ static struct {
     bool mapped;            /* the key-up's edge was heard back: modem sample map_pos was on the air at map_t */
     int64_t map_pos;
     double map_t, keyed_at; /* first seen keyed (0: not yet) */
-    int ch;                 /* --mmdvm: the receiver channel the outbound is heard on, -1 none */
     int64_t key48;          /* --mmdvm: the receiver's 48 kS/s sample when the modem keyed */
     int64_t slot0_48;       /* --mmdvm: where its slot 0 started (a heard burst's slot, else key48) */
+    bool flushed[3];        /* --mmdvm: DMR_ABORT sent for the timeslot (1, 2) before its first write */
     struct {                /* voice bursts the bench's thread pushed, for the main loop to write (bench_ob_fast) */
         uint8_t slot, control, burst[33];
     } q[32];
@@ -3189,7 +3189,12 @@ static bool bench_modem_reply(const uint8_t *f, size_t n)
             pthread_mutex_lock(&BO.mu);
             if (!BO.failed) {
                 BO.failed = true;
-                snprintf(BO.why, sizeof BO.why, "the modem refused command 0x%02X (reason %u)", f[3], f[4]);
+                const bool data = f[3] == RDOF_MMDVM_DMR_DATA1 || f[3] == RDOF_MMDVM_DMR_DATA2;
+                if (data && f[4] == 5) /* tier3-hat.md E6: 30 bursts fit, the 31st is refused */
+                    snprintf(BO.why, sizeof BO.why, "the modem refused a TS%d burst: its queue was full (reason 5)",
+                             f[3] == RDOF_MMDVM_DMR_DATA1 ? 1 : 2);
+                else
+                    snprintf(BO.why, sizeof BO.why, "the modem refused command 0x%02X (reason %u)", f[3], f[4]);
             }
             pthread_mutex_unlock(&BO.mu);
         }
@@ -3325,6 +3330,7 @@ static bool bl_ob_open(void *ctx, const rdof_bl_ob_cfg_t *cfg, char *why, size_t
         BO.s = (rdof_bl_ob_state_t){.first = -1, .next = -1};
         BO.state = 0, BO.mapped = false, BO.keyed_at = 0;
         BO.qhead = BO.qtail = 0;
+        BO.flushed[1] = BO.flushed[2] = false;
     }
     pthread_mutex_unlock(&BO.mu);
     pthread_mutex_unlock(&BT.mu);
@@ -3382,6 +3388,8 @@ static void bl_ob_close(void *ctx)
     pthread_mutex_unlock(&BO.mu);
 }
 
+#define OB_HOLD48 (48000 * 3 / 4) /* --mmdvm: DMR_START 1's hold and the fetch lead, with room (48 kS/s samples) */
+
 static void ob_clock_mm(double now)
 {
     if (!BO.mapped && BO.keyed_at && now - BO.keyed_at > 1.0) { /* never heard (no channel on it): when it keyed */
@@ -3394,6 +3402,12 @@ static void ob_clock_mm(double now)
     long next = BO.s.next; /* the key-up over: the last slot queued stays the last */
     if (!BO.unkeyed) {
         next = (long)floor((double)(mm_now48() - BO.slot0_48) / 1440.0) + 1;
+        /* DMR_START 1 holds the queues unread for 20 slots (600 ms) from when the modem took it, and a burst is taken
+           about 106 ms before it airs (tier3-hat.md E2, E3): no slot of the host's before then. key48 is later than
+           the command (its status showed it keyed) */
+        const long held = (long)ceil((double)(BO.key48 + OB_HOLD48 - BO.slot0_48) / 1440.0);
+        if (next < held)
+            next = held;
         if (next < 0)
             next = 0;
     }
@@ -3570,6 +3584,13 @@ static void bench_ob_fast(void)
         if (BO.unkeyed)
             continue;
         uint8_t p[34], f[40];
+        if (R.mmdvm && (e.slot == 1 || e.slot == 2) && !BO.flushed[e.slot]) {
+            /* what an earlier owner left in the timeslot's queue goes before this job's first burst (tier3-hat.md
+               E7: the write after DMR_ABORT empties the queue first) */
+            BO.flushed[e.slot] = true;
+            const uint8_t ts = e.slot;
+            bt_to_modem(NULL, f, rdof_mmdvm_frame(RDOF_MMDVM_DMR_ABORT, &ts, 1, f, sizeof f));
+        }
         p[0] = e.control;
         memcpy(p + 1, e.burst, 33);
         const size_t fn = rdof_mmdvm_frame(e.slot == 1 ? RDOF_MMDVM_DMR_DATA1 : RDOF_MMDVM_DMR_DATA2, p, sizeof p, f,
@@ -3655,7 +3676,6 @@ static bool bench_ob_poll_mm(double now)
         BO.active = true, BO.keyed_at = now, BO.mapped = false;
         bench_power_on(BO.cfg.power);
         BO.key48 = BO.slot0_48 = mm_now48();
-        BO.ch = channel_of(c.freq_hz);
         say("bench: an outbound has the modem: %.4f MHz cc %d, %.1f s\n", c.freq_hz / 1e6, c.cc, c.seconds);
     }
     if (!BO.active) {
@@ -3690,7 +3710,10 @@ static bool bench_ob_poll_mm(double now)
 static void ob_heard(int c, const rdof_sdr_burst_t *b)
 {
     pthread_mutex_lock(&BO.mu);
-    if (BO.active && !BO.mapped && c == BO.ch && b->has_cach && (b->b.slot == 1 || b->b.slot == 2)) {
+    /* any receiver channel on the job's frequency (the site's, or a bench session's tap), from a burst no earlier
+       than the key-up: key48 is up to 0.5 s after it (mm_dmr_start_keyed's checks) */
+    if (BO.active && !BO.mapped && c >= 0 && c < NCH && fabs(CH[c].freq_hz - BO.cfg.freq_hz) < 1000 && b->has_cach &&
+        (b->b.slot == 1 || b->b.slot == 2) && b->position - 120 >= BO.key48 - 24000) {
         const int64_t s = b->position - 120; /* the burst starts after its slot's 12-symbol CACH */
         long k = (long)floor((double)(s - BO.key48) / 1440.0 + 0.5);
         if (k < 0)
