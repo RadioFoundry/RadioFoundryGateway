@@ -786,8 +786,11 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   0.75 s after the key-up at the earliest: `DMR_START` holds its queues unread for 600 ms, and it takes each burst
   about 106 ms before air (tier3-hat.md E2, E3), so a call asked for earlier starts there. Each timeslot's queue is
   flushed (`DMR_ABORT`) before the job's first burst on it, so nothing an earlier owner left plays first. Its
-  slot clock is placed by the first burst a receiver channel on `freq` hears (the site's, or a session's tap),
-  else from when the modem keyed (the records' times are then only as good as that, about 0.1 s). A jump of the slot clock (`skip`) can put a burst queued
+  slot clock is placed by a receiver channel on `freq` (the site's, or a session's tap): the third of three bursts
+  heard a slot apart on alternating timeslots (the modem's first slots after a key-up are off its grid,
+  tier3-hat.md H12), else from when the modem keyed (the records' times are then only as good as that, about
+  0.1 s). The calls are placed and their bursts queued only once the hold is over (H14); the slots before then
+  are idle in the records. A jump of the slot clock (`skip`) can put a burst queued
   across it one slot of its number late; the log says so. Records: a voice slot's record names its burst (`sync`
   `BS_DATA`, `BS_VOICE` or `EMB`; `kind` `VLC_HDR`, `VOICE_A`-`VOICE_F` or `TERM_LC`; `call` (1-based), `src`,
   `dst`, `burst` (from 0)) in place of `IDLE`; a `call` record follows each call's last slot (`index`, `slot`,

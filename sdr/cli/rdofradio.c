@@ -3033,6 +3033,8 @@ static struct {
     int64_t key48;          /* --mmdvm: the receiver's 48 kS/s sample when the modem keyed */
     int64_t slot0_48;       /* --mmdvm: where its slot 0 started (a heard burst's slot, else key48) */
     bool flushed[3];        /* --mmdvm: DMR_ABORT sent for the timeslot (1, 2) before its first write */
+    int64_t hpos[2];        /* --mmdvm: the last two bursts heard on the job's frequency (ob_heard), newest first */
+    int hslot[2], hn;
     struct {                /* voice bursts the bench's thread pushed, for the main loop to write (bench_ob_fast) */
         uint8_t slot, control, burst[33];
     } q[32];
@@ -3331,6 +3333,7 @@ static bool bl_ob_open(void *ctx, const rdof_bl_ob_cfg_t *cfg, char *why, size_t
         BO.state = 0, BO.mapped = false, BO.keyed_at = 0;
         BO.qhead = BO.qtail = 0;
         BO.flushed[1] = BO.flushed[2] = false;
+        BO.hn = 0;
     }
     pthread_mutex_unlock(&BO.mu);
     pthread_mutex_unlock(&BT.mu);
@@ -3389,6 +3392,10 @@ static void bl_ob_close(void *ctx)
 }
 
 #define OB_HOLD48 (48000 * 3 / 4) /* --mmdvm: DMR_START 1's hold and the fetch lead, with room (48 kS/s samples) */
+/* --mmdvm: the slot clock runs this far ahead of the air. The modem takes slot k's burst from its queue about 106 ms
+ * before k airs (tier3-hat.md E3), and the engine pushes it while the clock is in slot k - 2: so the burst reaches
+ * the queue after slot k - 2's fetch and before k's when the lead is 76-106 ms. */
+#define OB_LEAD48 (48 * 80)
 
 static void ob_clock_mm(double now)
 {
@@ -3401,17 +3408,16 @@ static void ob_clock_mm(double now)
     const double slot = rate * 0.03;
     long next = BO.s.next; /* the key-up over: the last slot queued stays the last */
     if (!BO.unkeyed) {
-        next = (long)floor((double)(mm_now48() - BO.slot0_48) / 1440.0) + 1;
-        /* DMR_START 1 holds the queues unread for 20 slots (600 ms) from when the modem took it, and a burst is taken
-           about 106 ms before it airs (tier3-hat.md E2, E3): no slot of the host's before then. key48 is later than
-           the command (its status showed it keyed) */
-        const long held = (long)ceil((double)(BO.key48 + OB_HOLD48 - BO.slot0_48) / 1440.0);
-        if (next < held)
-            next = held;
+        next = (long)floor((double)(mm_now48() + OB_LEAD48 - BO.slot0_48) / 1440.0) + 1;
         if (next < 0)
             next = 0;
     }
-    BO.s = (rdof_bl_ob_state_t){.keyed = !BO.unkeyed && BO.mapped, .first = 0, .next = next, .base = z,
+    /* DMR_START 1 holds the queues unread for 20 slots (600 ms) from when the modem took it (tier3-hat.md E2): a
+       burst queued before then airs when the hold ends, not in its slot (H14). So the key-up is told to the engine (which
+       then places the calls and queues their bursts) only once the clock is past it. key48 is later than the
+       command (its status showed it keyed) */
+    const bool past = (double)(next - 1) * 1440.0 >= (double)(BO.key48 + OB_HOLD48 - BO.slot0_48) - 2880.0;
+    BO.s = (rdof_bl_ob_state_t){.keyed = !BO.unkeyed && BO.mapped && past, .first = 0, .next = next, .base = z,
                                 .slot = slot, .rate = rate, .sync_off = (int)llround(rate * 775.0 / 48000.0),
                                 .on_air = BO.mapped, .map_pos = z,
                                 .map_t = BO.mapped ? bl_sc_utc(NULL, (uint64_t)z) : 0.0, .ppm = xtal()};
@@ -3714,6 +3720,19 @@ static void ob_heard(int c, const rdof_sdr_burst_t *b)
        than the key-up: key48 is up to 0.5 s after it (mm_dmr_start_keyed's checks) */
     if (BO.active && !BO.mapped && c >= 0 && c < NCH && fabs(CH[c].freq_hz - BO.cfg.freq_hz) < 1000 && b->has_cach &&
         (b->b.slot == 1 || b->b.slot == 2) && b->position - 120 >= BO.key48 - 24000) {
+        /* the modem's first bursts after a key-up are off the grid it then keeps (tier3-hat.md H12; heard on the
+           hat: the first a slot early or 2.5 ms off, its TC the other slot's): the third of three alternating
+           bursts a slot apart places it */
+        const bool on = BO.hn >= 2 && b->b.slot != BO.hslot[0] && BO.hslot[0] != BO.hslot[1] &&
+                        llabs(b->position - BO.hpos[0] - 1440) <= 48 && llabs(BO.hpos[0] - BO.hpos[1] - 1440) <= 48;
+        BO.hpos[1] = BO.hpos[0], BO.hslot[1] = BO.hslot[0];
+        BO.hpos[0] = b->position, BO.hslot[0] = b->b.slot;
+        if (BO.hn < 2)
+            BO.hn++;
+        if (!on) {
+            pthread_mutex_unlock(&BO.mu);
+            return;
+        }
         const int64_t s = b->position - 120; /* the burst starts after its slot's 12-symbol CACH */
         long k = (long)floor((double)(s - BO.key48) / 1440.0 + 0.5);
         if (k < 0)
@@ -5297,7 +5316,9 @@ static bool tap_heard(int c, const rdof_sdr_burst_t *b)
     }
     if (!TU.on || c < 0 || tap_of(c) < 0)
         return false;
-    if (!R.mmdvm)
+    if (R.mmdvm)
+        ob_heard(c, b); /* an outbound's slot clock, from its tap */
+    else
         rdof_sdrmodem_heard(&R.m, c, b);
     ms_heard(c, b, false);
     bench_burst(c, b);
