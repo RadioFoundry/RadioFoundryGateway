@@ -48,3 +48,15 @@ void rdof_txguard_slipped(rdof_txguard_t *g, int64_t n)
     if (n > 0)
         g->skip -= g->skip < n ? g->skip : n;
 }
+
+int64_t rdof_txguard_window(rdof_txguard_t *g)
+{
+    const bool padded = g->pads != g->win_pads;
+    g->win_pads = g->pads;
+    g->stuck = padded && g->skip > 0 ? g->stuck + 1 : 0;
+    if (g->stuck < 2)
+        return 0;
+    const int64_t n = g->skip;
+    g->skip = 0, g->stuck = 0;
+    return n;
+}

@@ -76,6 +76,10 @@ fresh fits; have A flash 1; have B sd 2; ota 1 C; stop 2; run; ran fits "B C"; i
 # one that doesn't goes on the SD card; the flash keeps its own
 fresh big; have A flash 1; ota 1 C; stop 2; run 0; ran big "A C"; is big flash A 1; is big sd C 2
 grep -q "updated: in $R/sd/rdof" $R/tmp/rdof/log || no "big: not in the log"
+# one that would leave the flash 70 KB (under an erase block and run.sh): the SD card's too
+fresh tight; have A flash 1; ota 1 C
+run_kb=$(($(xz -c $W/C | wc -c) / 1024 + 70 - $(wc -c < $R/mnt/jffs2/rdof/rdofradio.xz) / 1024))
+stop 2; run $run_kb; ran tight "A C"; is tight flash A 1; is tight sd C 2
 # no room anywhere: the program as it was
 fresh noroom; have A flash 1; ota 1 C; stop 2; run 0 $R/nosd; ran noroom "A A"; is noroom flash A 1
 grep -q "update failed" $R/tmp/rdof/log || no "noroom: not in the log"

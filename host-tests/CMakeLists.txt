@@ -229,6 +229,46 @@ if(RDOF_COMMON_IS_RUST MATCHES "RDOF_RUST=1")
         target_link_options(rdof_signoise_tests PRIVATE -fsanitize=address,undefined)
     endif()
     add_test(NAME signoise COMMAND rdof_signoise_tests)
+
+    # The p25 signal mode (rust's sigp25.rs, rdof/sigp25.h; Rust only): C4FM back to its frame syncs, the TDMA
+    # superframe records, an FDMA call's key, the refusals, a five-carrier site; and the framers' cargo tests.
+    add_executable(rdof_sigp25_tests test_sigp25.c)
+    target_link_libraries(rdof_sigp25_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_sigp25_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_sigp25_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_sigp25_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_sigp25_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME sigp25 COMMAND rdof_sigp25_tests)
+    add_test(NAME rdof_p25_cargo_tests
+        COMMAND ${RDOF_CARGO} test --no-default-features --features p25
+                --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../rust/Cargo.toml
+                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_p25-cargo-test)
+
+    # A voice key-up's lead (rust's keylead.rs, rdof/keylead.h; Rust only): on the SDR modem's output, the key-up to
+    # the first header's sync against the model, the idle bursts heard back, a carrier lead unmodulated and unbroken.
+    add_executable(rdof_keylead_tests test_keylead.c)
+    target_link_libraries(rdof_keylead_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_keylead_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_keylead_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_keylead_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_keylead_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME keylead COMMAND rdof_keylead_tests)
+
+    # Two receive ports on the FPGA channelizer's design (rust's dualport.rs, rdof/sdr/dualport.h; Rust only): the
+    # block's NCO steps as the float channelizer's, a tone through it at the block's scale, the two-port ring.
+    add_executable(rdof_dualport_tests test_dualport.c)
+    target_link_libraries(rdof_dualport_tests PRIVATE rdof_common rdof_sdr m)
+    set_target_properties(rdof_dualport_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_dualport_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_dualport_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_dualport_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME dualport COMMAND rdof_dualport_tests)
 endif()
 
 # The trunked site controller (rust's t3 feature, rdof/t3.h): its own tests (cargo test: the PDU codec and the

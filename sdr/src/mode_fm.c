@@ -269,7 +269,8 @@ static bool fm_done(void *ctx) { return rdof_fmg_done(ctx); }
 static rdof_sig_src_t fm_tx_src(void *tx)
 {
     fm_tx_t *t = tx;
-    return (rdof_sig_src_t){.freq = fm_freq, .done = fm_done, .peak_hz = rdof_fmg_peak_hz(&t->g.c), .ctx = &t->g};
+    return (rdof_sig_src_t){.freq = fm_freq, .done = fm_done, .peak_hz = rdof_fmg_peak_hz(&t->g.c),
+                            .bw_hz = rdof_fmg_bw_hz(&t->g.c, t->g.fs), .ctx = &t->g};
 }
 
 uint64_t rdof_prog_tx_in_want(void *tx)

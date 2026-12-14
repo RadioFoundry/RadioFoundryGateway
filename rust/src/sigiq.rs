@@ -33,6 +33,7 @@ pub struct RdofSigSrc {
     pub rate: f64,
     pub span_lo_hz: f64,
     pub span_hi_hz: f64,
+    pub bw_hz: f64,
     pub ctx: *mut c_void,
 }
 
@@ -263,6 +264,7 @@ pub unsafe extern "C" fn rdof_sigiq_tx_src(tx: *mut c_void) -> RdofSigSrc {
         rate: t.rate,
         span_lo_hz: 0.0,
         span_hi_hz: 0.0,
+        bw_hz: 0.0,
         ctx: tx,
     }
 }

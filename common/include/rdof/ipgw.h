@@ -48,6 +48,7 @@ extern "C" {
  * only, so RDOF_IPGW_MAX_PACKET there). */
 #define RDOF_IPGW_MAX_UP 3044
 #define RDOF_IPGW_MAX_BURSTS 128 /* a header and up to 127 blocks */
+#define RDOF_IPGW_MAX_PREAMBLES 16 /* fewer when a long packet leaves no room among the bursts */
 #define RDOF_IPGW_HEARD 16       /* radios remembered with where they were heard */
 
 #define RDOF_SAP_IP 4
@@ -94,6 +95,7 @@ typedef struct {
     int max_bytes;             /* the longest datagram either way */
     double up_pps, down_pps;   /* datagrams a second, each way (0: no limit); bursts of twice that */
     double idle_s;             /* a flow with nothing either way this long is closed */
+    int preambles;             /* data preamble CSBKs before each packet down (0-16): wake a radio, cover a key-up */
     int max_flows;
     rdof_ipgw_route_t routes[RDOF_IPGW_MAX_ROUTES];
     int nroutes;

@@ -143,9 +143,10 @@ static void test_fec(void)
     }
     {
         /* A rate 3/4 block heard on air from a radio whose trellis encoder started in state 4, not 0 (2026-11-14):
-           the spec decode (from state 0) gets octets 0-1 wrong; the block decode tries any start once the CRC-9 fails. */
-        static const char heard[] = "b432f22f7d08a2c2222226b8ca2dff57d75df5dc2d1327222eada4a82a2275dbe7";
-        static const char sent[] = "01e745000024000000004011481e0c2f63ca";
+           its source address replaced, the block re-encoded. The spec decode (from state 0) gets octets 0-1 wrong;
+           the block decode tries any start once the CRC-9 fails. */
+        static const char heard[] = "b532f22f27f5b24222222d27ca2dff57d75df5dc2fe327222ea05a682a2275cb94";
+        static const char sent[] = "012345000024000000004011d57d0c12d687";
         uint8_t want[18];
         unhex(heard, in);
         unhex(sent, want);

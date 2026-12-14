@@ -81,12 +81,14 @@ places() {
     fi
 }
 newest_seq() { A=$(seq_of $D); B=0; sd_ok && B=$(seq_of $S/rdof); [ $A -gt $B ] && echo $A || echo $B; }
-# room for image $1 in the flash, the image there freed (the flash's own estimate, a little to spare)
+# room for image $1 in the flash, the image there freed, with 80 KB left: jffs2 writes nothing more once less than
+# an erase block (64 KB) is free past what it writes (2026-11-29: at 68 KB free, run.sh's 9 KB failed half-written,
+# and busybox cp left it cut short), and run.sh, VERSION and the settings are written after the program
 fits() {
     O=0
     F=$(img_in $D) && O=$(($(wc -c < $F) / 1024))
     R=${RDOF_RUN_ROOM_KB:-$(df -k $D | awk 'NR == 2 {print $4}')}
-    [ $(($(wc -c < $1) / 1024 + 16)) -le $((R + O)) ]
+    [ $(($(wc -c < $1) / 1024 + 80)) -le $((R + O)) ]
 }
 # put image $1 in place $2 with sequence number $3. The flash has no room for two: the one there goes first
 put() {

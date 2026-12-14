@@ -18,11 +18,18 @@ path = "src/lib.rs"
 #     with no C, so `cargo test --no-default-features --features t3` runs it alone.
 # tier3: the whole Tier III site: t3, plus its radio layer, settings, unit, simulated air and split carrier, which call
 #     common's C (the FEC, mqtt-net, the settings plan) and legacy's modules. Rust only: there is no C twin.
+# p25: P25 channel coding and framing (the bench's p25 mode, docs/spec/bench-api.md 14.6); no_std with no C, so
+#     `cargo test --no-default-features --features p25` runs it alone. legacy brings it, for the mode's glue.
 [features]
 default = ["legacy"]
-legacy = []
+legacy = ["p25"]
+p25 = []
 t3 = []
 tier3 = ["legacy", "t3"]
+# the bench's measure op (rdof/sdr/meas.h): meas the runner, power, fm and cal; meas_full adds acp, spurs, harmonics,
+# sweep and ramp
+meas = ["legacy"]
+meas_full = ["meas"]
 
 [profile.dev]
 panic = "abort"

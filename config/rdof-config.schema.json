@@ -518,6 +518,7 @@
         "down_pps": true,
         "idle_s": true,
         "max_flows": true,
+        "preambles": true,
         "routes": true,
         "nat": true,
         "routed": true

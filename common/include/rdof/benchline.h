@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "rdof/keylead.h"
 #include "rdof/sigmode.h"
 #include "rdof/txpower.h"
 
@@ -90,11 +91,16 @@ enum {
 };
 
 /* A frequency the bench lists. Receiver channels come first, in the receiver's order (ch is their index). */
-/* A raw capture, ready: n samples at fs, the first at UTC t0; those at the rails; the ADC's full scale, in counts */
+/* A raw capture, ready: n samples at fs, the first at UTC t0; those at the rails; the ADC's full scale, in counts.
+ * rx_port: the receive port they're from (0: the one asked); gain_db: the gain that port had, as the device reported
+ * it (NAN: not known, the one asked stands); peak: the largest I or Q, in counts (0: not measured). */
 typedef struct {
     long n, clipped;
     double fs, t0, full_scale, center_hz;
     int bits;
+    int rx_port;
+    double gain_db;
+    long peak;
 } rdof_bl_raw_t;
 
 typedef struct {
@@ -102,6 +108,7 @@ typedef struct {
     int ch;              /* the receiver channel, -1: none (a TX-only frequency) */
     char id[16];         /* the channel's name, "" none */
     unsigned caps;
+    int rx_port;         /* the receive port its channel hears on (0 or 1: the receiver's own; a TX frequency's is 0) */
 } rdof_bl_freq_t;
 
 typedef struct {
@@ -125,7 +132,33 @@ typedef struct {
     double tx_fs;        /* the transmit stream's rate (S/s; 0: not given): an iq job's rate divides it */
     double tx_reach_hz;  /* how far from its LO the transmitter sends (Hz; 0: not given): a span of carriers fits in twice it */
     double iq_scale_db;  /* the captures' cs8 full scale under the ADC's (the ring's scale, in dB; 0: the same) */
+    /* The receive ports the receiver hears on now, sharing the center and the rate (0 or 1: its own port alone). Port
+     * 2's gain and AGC are gain2_db and agc2; agc is port 1's. taps_free, taps2_free: channels a tune can still point
+     * on each port, where taps_known. mode: how the front end feeds them ("software", "fpga"; NULL: not said). */
+    int ports;
+    double gain2_db;
+    bool agc, agc2;
+    bool taps_known;
+    int taps_free, taps2_free;
+    const char *mode;
+    /* ports_max: the ports a port-1 tune's "ports" can switch the front end to (0: ports, no switch). ports_tuned: it
+     * hears on both for a tune now, and that tune's end takes it back to one. no_wide: no wideband history now
+     * (iq_read answers nothing); the ops take a channel's own outputs (ch_open). */
+    int ports_max;
+    bool ports_tuned, no_wide;
+    /* tx_ports: the transmit ports a job's "tx_port" picks from (0 or 1: the transmitter's own alone) */
+    int tx_ports;
 } rdof_bl_window_t;
+
+/* The transmit stream's health since the platform started (tx_health): zeros the device sent in place of samples
+ * that came late (seconds, and how many times), times the device ran dry (the stream went out later from then on),
+ * losses let go (the stream fell behind for good: everything after would have gone out as zeros), and how long ago
+ * the last zeros went (NAN: never). Counts only grow. */
+typedef struct {
+    double zeros_s;
+    long gaps, dry, slips;
+    double last_zeros_ago_s;
+} rdof_bl_txhealth_t;
 
 /* Where a carrier truly at f shows in the window's samples: Hz from the center as they count it. */
 static inline double rdof_bl_seen_hz(const rdof_bl_window_t *w, double f)
@@ -160,11 +193,12 @@ typedef struct {
     rdof_bench_power_t power;
     double hang_s, call_hang_s; /* T_MSInactiv, T_CallHt */
     unsigned slots;             /* bit 1: slot 1, bit 2: slot 2 */
-    int mode;                   /* RDOF_MODE_DMR, or RDOF_MODE_P25 / RDOF_MODE_NXDN where rpt_modes has it (rdof/mmdvm.h) */
+    int mode;                   /* RDOF_MODE_DMR, or RDOF_MODE_P25 / _NXDN / _DSTAR / _YSF where rpt_modes has it
+                                   (rdof/mmdvm.h); D-STAR or YSF with rx == tx: a parrot */
 } rdof_bl_rpt_cfg_t;
 
-/* A P25 or NXDN repeater's events: RDOF_BL_RPT_FRAME for a frame heard (duid, nac, rssi), RDOF_BL_RPT_LOST (slot 0),
- * RDOF_BL_RPT_KEY. */
+/* A P25, NXDN or D-STAR repeater's events: RDOF_BL_RPT_FRAME for a frame heard (duid, nac, rssi; D-STAR's command
+ * and bytes in cmd, frame), RDOF_BL_RPT_LOST (slot 0), RDOF_BL_RPT_KEY. */
 enum { RDOF_BL_RPT_HEARD = 1, RDOF_BL_RPT_LOST, RDOF_BL_RPT_KEY, RDOF_BL_RPT_FRAME };
 
 /* An outbound job's setup (bench_tx outbound): a BS downlink keyed for seconds. */
@@ -201,6 +235,10 @@ typedef struct {
     uint8_t burst[33];
     bool keyed;                 /* key */
     int duid, nac;              /* frame (P25; -1: none) */
+    uint8_t cmd;                /* frame (D-STAR, YSF): RDOF_MMDVM_DSTAR_HEADER, _DATA, _EOT or RDOF_MMDVM_YSF_DATA, and its
+                                   bytes as the modem gave them (YSF: tag, 120) */
+    uint8_t frame_len;
+    uint8_t frame[121];
 } rdof_bl_rpt_ev_t;
 
 /* A retune of the receiver (the tune op; a trigger or rx outside the window): what changes, the rest as it is. */
@@ -211,6 +249,14 @@ typedef struct {
     double gain_db;                 /* RDOF_BL_TUNE_AUTO: the settings', NAN: as it is */
     double taps_hz[RDOF_BL_TAPS];   /* receiver channels at any frequency in the window */
     int ntaps;                      /* -1: as they are */
+    /* The receive port it's for (0 or 1: the receiver's own). Port 2 shares port 1's center: its tune sets its taps and
+     * its gain only (center_hz NAN). keep_center: the other port is in use, so the center stays where it is; a tune
+     * that needs it moved is refused ("busy"). */
+    int rx_port;
+    bool keep_center;
+    /* Port 1's: the ports the receiver hears on after it (2: both, 1: its own alone; 0: as it is). The engine asks for
+     * a switch only with nothing else on the receiver. */
+    int ports;
 } rdof_bl_tune_t;
 
 /* A channel's output instant (rdof_bl_platform_t.ch_read): the wideband sample it stands for, its I/Q in the
@@ -233,12 +279,13 @@ typedef struct {
     /* Where the bench may also transmit (optional): bands, each low, high in Hz; how many it wrote. A frequency in
      * one is a transmit frequency as a listed one with RDOF_BL_CAP_TX is. */
     int (*tx_bands)(void *ctx, double (*out)[2], int max);
-    /* The wideband history, cs8: samples [sc, sc + n) into out (2n bytes). Returns how many it copied from sc on (0:
-     * none yet). *oldest: the oldest sample kept; *next: the next one the receiver will write. NULL: no captures. */
-    long (*iq_read)(void *ctx, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next);
+    /* The wideband history of receive port rx_port (1, or 2 up to the window's ports), cs8: samples [sc, sc + n) into
+     * out (2n bytes). Returns how many it copied from sc on (0: none yet). *oldest: the oldest sample kept; *next: the
+     * next one the receiver will write. The ports count their samples together. NULL: no captures. */
+    long (*iq_read)(void *ctx, int rx_port, uint64_t sc, int8_t *out, long n, uint64_t *oldest, uint64_t *next);
     /* How many of the history's samples [sc, sc + n) are filler (optional): zeros the receiver put where the front
      * end lost samples, so its count kept real time (rdof_bl_fills_t). A capture counts them in gap_samples. */
-    long (*iq_filled)(void *ctx, uint64_t sc, long n);
+    long (*iq_filled)(void *ctx, int rx_port, uint64_t sc, long n);
     /* A capture is open: keep the history warm (optional). */
     void (*iq_warm)(void *ctx);
     /* A channel's own outputs (optional): a channelizer's (an FPGA's, or the receiver's own), one output instant
@@ -251,6 +298,9 @@ typedef struct {
      * ch_read: its instants from wideband sample sc on, up to n (0: none yet). *oldest: the first kept; *next: the
      * next to come. */
     int (*ch_open)(void *ctx, double freq_hz, double off_hz, double seconds, double *bw_hz);
+    /* Optional: as ch_open, among receive port 2's channels (its taps) where ch_open looks among port 1's; its
+     * handle goes to ch_read and ch_close as theirs. NULL: an op on port 2 has no channel to read. */
+    int (*ch_open2)(void *ctx, double freq_hz, double off_hz, double seconds, double *bw_hz);
     long (*ch_read)(void *ctx, int h, uint64_t sc, rdof_bl_chs_t *out, long n, uint64_t *oldest, uint64_t *next);
     void (*ch_close)(void *ctx, int h);
     /* Optional, beside ch_read: its instants from wideband sample sc on as one even run, up to n: I then Q straight
@@ -281,6 +331,10 @@ typedef struct {
      * power at the antenna in dBm (NAN: none set), the highest RF level 0-255 (-1: none, a dBm limit or an SDR's
      * --tx-power instead). A job whose seconds are longer is refused before it starts. */
     void (*tx_limits)(void *ctx, double *max_key_s, double *max_dbm, int *power);
+    /* Optional: the transmit stream's health (rdof_bl_txhealth_t). A key's end record has its "tx_fault" (what changed
+     * over the key) and status its "transmitter" from it; NULL or false (this front end doesn't keep them): neither
+     * is known ("tx_fault" left out, "transmitter": null). */
+    bool (*tx_health)(void *ctx, rdof_bl_txhealth_t *h);
     void *ctx;
     /* Transmit jobs (NULL: none), called from the engine's thread with its lock held. tx_open: take the transmitter
      * for a job on freq_hz at the job's power (bench_tx --power-dbm, or the older --power 0-255: the platform says in
@@ -292,6 +346,9 @@ typedef struct {
      * tx_close: the job is over (or cancelled): give the transmitter back. */
     bool (*tx_open)(void *ctx, uint32_t freq_hz, int cc, rdof_bench_power_t power, bool as_built, char *why,
                     size_t cap);
+    /* Optional: the transmit port (1, 2; the window's tx_ports) the next tx_open, sig_open or ob_open keys on, set
+     * just before each. NULL hook: port 1 alone. */
+    void (*tx_port)(void *ctx, int port);
     int (*tx_space)(void *ctx, char *why, size_t cap);
     void (*tx_push)(void *ctx, uint8_t control, const uint8_t burst[33]);
     void (*tx_unkey)(void *ctx);
@@ -303,6 +360,10 @@ typedef struct {
      * --offset-hz and --offset-sweep; the claim, lease and plan stay on the frequency): NULL, or why not. NULL hook:
      * a job with an offset is unsupported here. */
     const char *(*tx_offset)(void *ctx, double hz);
+    /* Optional: the next burst pushed is a voice key-up's first, and the transmitter sends lead (rdof/keylead.h)
+     * before it: NULL with the modeled time from the key-up to that burst's sync center in *key_to_sync_s, or why
+     * not. NULL hook: a job with a lead is unsupported here. */
+    const char *(*tx_lead)(void *ctx, const rdof_keylead_t *lead, double *key_to_sync_s);
     /* Duplex repeater jobs (bench_repeater; NULL: none), as the transmit jobs: rpt_open takes the transmitter for a
      * repeater on cfg (setting it up may take a while); false with why when it can't. rpt_state: 1 it repeats, 0 not
      * yet, -1 it failed (why). rpt_event: the next thing it heard or did (false: none). rpt_wake: a burst into its
@@ -351,10 +412,11 @@ typedef struct {
      * receiver: tune asks for t for session `who` and returns NULL, or an error code ("busy", "refused",
      * "unavailable", "bad_request") with why. tune_state: 1 the receiver runs at what was last asked (a tune or an
      * untune), 0 not yet, -1 the last tune was refused (why; the one before it stays). untune: back to the
-     * settings. */
+     * settings. Each receive port has its own (t->rx_port; rx_port 0 or 1: the receiver's own): a port 2 tune
+     * changes nothing on port 1. */
     const char *(*tune)(void *ctx, const rdof_bl_tune_t *t, const char *who, char *why, size_t cap);
-    int (*tune_state)(void *ctx, char *why, size_t cap);
-    void (*untune)(void *ctx);
+    int (*tune_state)(void *ctx, int rx_port, char *why, size_t cap);
+    void (*untune)(void *ctx, int rx_port);
     /* The timed confirmed-data responder (the mssim op, rdof/mssim.h; NULL: none). action "arm": take the
      * transmitter on freq_hz at cc and power for up to seconds and answer as req (the request line, its profile)
      * says; "disarm": stop and give the transmitter back; "status": armed or not and the log after `since`. true with
@@ -365,15 +427,15 @@ typedef struct {
     /* What transmits, for info (optional; NULL: the gateway's own SDR modem, kind "sdrmodem"): its kind ("mmdvm": an
      * MMDVM modem on a serial port, which the channels' caps then name alone), and into model what it is. */
     const char *(*station)(void *ctx, char *model, size_t cap);
-    /* Why this hardware can't do a kind of job at all ("signal_tx": the tx op's signal modes; "repeater"; "outbound";
-     * "mssim"): the physical reason, refused with the job's name and given in info's jobs. NULL: it can (the other
+    /* Why this hardware can't do a kind of job at all ("signal_tx": the tx op's signal modes; "repeater"; "parrot",
+     * a D-STAR or YSF repeater job on one frequency; "outbound"; "mssim"): the physical reason, refused with the job's name and given in info's jobs. NULL: it can (the other
      * hooks still decide). Optional. */
     const char *(*cannot)(void *ctx, const char *what);
     /* A repeater job hears on its own receive path, the platform's (an MMDVM modem), not on a receiver channel: its
      * input needs none, and no tune for one. */
     bool rpt_own_rx;
-    /* The repeater jobs' modes besides DMR, each as bit (1u << mode): RDOF_MODE_P25, RDOF_MODE_NXDN (an MMDVM modem's
-     * own modes). 0: DMR only. */
+    /* The repeater jobs' modes besides DMR, each as bit (1u << mode): RDOF_MODE_P25, _NXDN, _DSTAR, _YSF (an MMDVM
+     * modem's own modes). 0: DMR only. */
     unsigned rpt_modes;
     /* Its transmitter adds noise to a job (rdof/signoise.h: noise_bw with cn_db or noise_dbm on tx, bench_tx and
      * outbound jobs, and the noise mode if it lists it): an SDR that sends complex baseband. false: such a job is
@@ -381,19 +443,45 @@ typedef struct {
     bool tx_noise;
     /* A raw capture (optional): the ADC's own samples, int16 I, Q, for a capture with "raw": a receiver that has to stop
      * listening to hand them over does it for this long. raw_start begins one in the background: 0 begun, 1 another is
-     * running (try again), -1 it can't (why in err). raw_state: 0 still running, 1 ready (*info), -1 failed (why in err).
+     * running (try again), -1 it can't (why in err). raw_state: 0 still running, 1 ready (*info), -1 failed (why in err);
+     * running, once its samples are being taken at its rate and tuning, *info's t0 the UTC its first kept one has (with
+     * its fs, center_hz and gain_db as known; t0 0 until then): the engine says ready then, else at 1.
      * raw_read: its samples [at, at + n) into out. raw_close: done with them.
      * fs_hz: its rate (0: the receiver's); center_hz: where it's tuned (NAN: where the receiver is); gain_db: the RX
- * gain for it, the receiver's own again after (NAN: as it is). */
-    int (*raw_start)(void *ctx, double seconds, double fs_hz, double center_hz, double gain_db, char *err, size_t cap);
+     * gain for it, the receiver's own again after (NAN: as it is). rx_port: the receive port its samples come from, 1
+     * the receiver's own; 2 and up another of the front end's, at gain_db (fixed, never NAN there), the receiver's own
+     * port and gain untouched. raw_ports (optional; NULL: 1): how many ports a raw capture can be from; the engine
+     * refuses a port past it, so raw_start sees only those. */
+    int (*raw_start)(void *ctx, double seconds, double fs_hz, double center_hz, double gain_db, int rx_port, char *err,
+                     size_t cap);
+    int (*raw_ports)(void *ctx);
     int (*raw_state)(void *ctx, rdof_bl_raw_t *info, char *err, size_t cap);
     void (*raw_read)(void *ctx, long at, int16_t *out, long n);
     void (*raw_close)(void *ctx);
+    /* Optional: end the raw capture being taken now ({"op":"end"}): raw_state then says ready with the samples so far
+     * in n. NULL: a capture still being taken can't end early. */
+    void (*raw_end)(void *ctx);
     /* A raw bursts stream's decoder (bench-api.md 14.2, "raw"): n outputs at 48 kS/s (I/Q pairs, full scale 1), in order,
      * from a stream begun with reset; cc the color code to take (-1 any). n 0: the stream's end, what's left. The bursts
      * found go in out (at most cap; their count back, -1 no memory): pos48 from the stream's first output, cfo_hz from
      * the channel's center, level_dbfs; the engine sets t and ch. */
     int (*raw_demod)(void *ctx, bool reset, int cc, const float *iq, int n, rdof_bl_burst_t *out, int cap);
+    /* The measure op (bench-api.md 14.12; optional, NULL: unsupported): a plan of raw captures measured on the board.
+     * meas_start takes the request's text (its "plan"): 0 held, -1 not a plan this can run (why in err: bad_request).
+     * meas_go when the receiver's turn comes (no raw capture running): 0 begun, 1 not yet (one winds down), -1 can't
+     * (why in err: unavailable). meas_poll: the next of its output into out, its length (JSON lines, each with its
+     * '\n'); *iq_n > 0: the samples of a capture follow (keep_iq), read with meas_read before the next meas_poll; 0
+     * nothing now; -1 all out, the plan over. meas_stop: done with it (finished or its client gone), at once; the
+     * receiver comes back when the capture under way ends. meas_analyses: the analyses this build has, a JSON list. */
+    int (*meas_start)(void *ctx, const char *text, size_t len, char *err, size_t cap);
+    int (*meas_go)(void *ctx, char *err, size_t cap);
+    long (*meas_poll)(void *ctx, char *out, size_t cap, long *iq_n);
+    void (*meas_read)(void *ctx, long at, int16_t *out, long n);
+    void (*meas_stop)(void *ctx);
+    /* Optional: end the plan early ({"op":"end"}): no capture after the one under way, then its done line (meas_poll
+     * as before). NULL: a plan runs to its end. */
+    void (*meas_end)(void *ctx);
+    size_t (*meas_analyses)(void *ctx, char *out, size_t cap);
 } rdof_bl_platform_t;
 
 typedef struct rdof_bl rdof_bl_t;
@@ -453,6 +541,9 @@ void rdof_bl_udp_input(rdof_bl_t *bl, uint32_t ip, uint16_t port, const uint8_t 
 bool rdof_bl_wants_bursts(const rdof_bl_t *bl);
 /* Whether a capture is open (the receiver keeps the history then). */
 bool rdof_bl_wants_iq(const rdof_bl_t *bl);
+/* Whether a session holds the modem (a hold) or a request waits for it: its owner may stay paused between jobs.
+ * 1 yes, 0 no, -1 not known now (the engine is busy: never waits for it). */
+int rdof_bl_modem_wanted(rdof_bl_t *bl);
 /* The history's cs8 gain (rdof_bl_ring_t.scale) for a front end whose native samples run to native_full_scale (127
  * or 128: an RTL-SDR's 8 bits, 2048: a 12-bit ADC): the ADC's own 8 bits at 1, its low bits, where a bench signal
  * is, for a wider ADC (16 at most: a 16-bit front end keeps the same 24 dB of headroom). 0 or less: not known, 1. */

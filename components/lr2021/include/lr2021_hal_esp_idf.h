@@ -11,7 +11,9 @@
 
 #include <stdbool.h>
 
+#include "driver/spi_master.h"
 #include "lr2021_hal.h"
+#include "soc/soc_caps.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +35,18 @@ lr2021_err_t lr2021_hal_esp_open(const lr2021_esp_cfg_t *cfg, lr2021_hal_t *hal)
 uint32_t lr2021_hal_esp_bounces(const lr2021_hal_t *hal);
 /* The longest transfer since the last call, in microseconds: what a reader that lost samples was waiting on. */
 uint32_t lr2021_hal_esp_worst_us(lr2021_hal_t *hal);
+
+#if SOC_SPI_SCT_SUPPORTED
+/* SPI segmented transfers (ESP-IDF's SCT mode) on the HAL's own bus: the bus set up again with descs DMA descriptors
+ * and *dev a half-duplex device with queue SCTs pending and cmd_bits / addr_bits command and address phases (sent
+ * from each segment's conf buffer, so its DMA data can stay a multiple of 4 bytes: SCT's DMA stream needs that), in
+ * SCT mode. hal's own transfers fail until _sct_end puts
+ * the normal device back; call it after any _sct_begin, failed or not. *step: how far _sct_begin got (0 nothing
+ * changed, 1 device removed, 2 bus freed, 3 bus set up, 4 device added). Not with a bus the app shares. */
+esp_err_t lr2021_hal_esp_sct_begin(lr2021_hal_t *hal, int descs, int queue, int cmd_bits, int addr_bits,
+                                  spi_device_handle_t *dev, int *step);
+esp_err_t lr2021_hal_esp_sct_end(lr2021_hal_t *hal, spi_device_handle_t dev);
+#endif
 
 #ifdef __cplusplus
 }

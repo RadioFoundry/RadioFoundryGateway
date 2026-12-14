@@ -6,8 +6,9 @@
  * frames from whatever buffers the DMA hands over.
  *
  * Use: rdof_chzhw_probe (starts the block's HLS control once, checks ID, reads CAPS), rdof_chzhw_start with a
- * rdof_chzfx_design configuration, rdof_chzhw_set_inc for the AFC or a retune, rdof_chzhw_stop on exit (the board
- * looks like a stock Pluto again). rdof_chzhw_rx_feed parses the DMA's words: frames may straddle buffers.
+ * rdof_chzfx_design configuration, rdof_chzhw_set_inc for the AFC or a retune (rdof_chzhw_set_steps to move channels
+ * between the receivers too, on a block with two inputs), rdof_chzhw_stop on exit (the board looks like a stock
+ * Pluto again). rdof_chzhw_rx_feed parses the DMA's words: frames may straddle buffers.
  */
 #ifndef RDOF_SDR_CHZHW_H
 #define RDOF_SDR_CHZHW_H
@@ -37,6 +38,8 @@ extern "C" {
 #define RDOF_CHZHW_FRAMES 0x088
 #define RDOF_CHZHW_CIC_R 0x0A0     /* a block with a CIC (CAPS0's largest R not 0) */
 #define RDOF_CHZHW_CIC_SHIFT 0x0A8
+#define RDOF_CHZHW_PORTS 0x0B0     /* a block with two inputs (CAPS2): bit c, channel c takes the second */
+#define RDOF_CHZHW_CAPS2 0x0C0     /* an older block reads 0 */
 #define RDOF_CHZHW_INC 0x400
 #define RDOF_CHZHW_PHASE0 0x800
 #define RDOF_CHZHW_COEF 0x4000
@@ -50,6 +53,7 @@ extern "C" {
 #define RDOF_CHZHW_STATUS_IN_OVF 2u      /* the input FIFO was full when a sample came */
 #define RDOF_CHZHW_STATUS_DMA_OVF 4u     /* the DMA had no buffer for a word */
 #define RDOF_CHZHW_CAPS1_NO_RAW 0x80000000u /* a build without RAW frames */
+#define RDOF_CHZHW_CAPS2_PORTS 1u           /* two inputs, the AD9361's two receivers: PORTS */
 
 typedef struct {
     uint32_t (*rd)(void *ctx, uint32_t off);
@@ -62,7 +66,9 @@ typedef struct {
     int channels, lanes, max_decim, max_taps, hist; /* CAPS0, CAPS1 */
     int max_cic;                                    /* CAPS0 31..24: the largest CIC R, 0 for none */
     int raw;                                        /* RAW frames: CAPS1 bit 31 clear */
+    int ports;                                      /* two inputs: CAPS2 */
     uint32_t ctrl;                                  /* what CTRL holds */
+    uint32_t port2;                                 /* what PORTS holds */
     int nch;                                        /* channels started */
 } rdof_chzhw_t;
 
@@ -70,11 +76,14 @@ typedef struct {
 int rdof_chzhw_probe(rdof_chzhw_t *h, const rdof_chzhw_io_t *io, char *err, size_t cap);
 /* Configure and ENABLE (which resets the block: frame 0 next). RAW frames: snap_len in a row every snap_period
  * output instants, 0 for none (none with a CIC, nor from a block without them). 0, or -1 with why in err (cfg past
- * the block's or the model's sizes). */
+ * the block's or the model's sizes, or channels on the second input of a block with one). */
 int rdof_chzhw_start(rdof_chzhw_t *h, const rdof_chzfx_cfg_t *cfg, int snap_period, int snap_len, char *err,
                      size_t cap);
 /* New steps for every started channel, taken after the next output instant (all at once: APPLY). */
 void rdof_chzhw_set_inc(rdof_chzhw_t *h, const uint32_t *inc);
+/* New steps (inc NULL: as they are) and inputs (port2 as rdof_chzfx_cfg_t's) together, taken after the next output
+ * instant. -1 if port2 asks for a second input the block hasn't. */
+int rdof_chzhw_set_steps(rdof_chzhw_t *h, const uint32_t *inc, uint32_t port2);
 /* STATUS and FRAMES (output instants since ENABLE). */
 uint32_t rdof_chzhw_status(const rdof_chzhw_t *h);
 uint32_t rdof_chzhw_frames(const rdof_chzhw_t *h);
@@ -105,24 +114,36 @@ void rdof_chzhw_rx_feed(rdof_chzhw_rx_t *r, const uint64_t *w, size_t n);
 
 /* The TX interpolator beside the block (a build with both): between the TX DMA and the DAC, a CIC that takes the
  * DMA's samples at the DAC's rate over R, so the transmitter's stream is narrow while the receiver runs wide. Off,
- * the stock path. Only TX1 is interpolated. Its gain, R^(order - 1), is undone by GAIN = 2^shift / R^(order - 1),
- * the hold's multiplier, so a sample comes out at the level it went in. */
+ * the stock path. Its gain, R^(order - 1), is undone by GAIN = 2^shift / R^(order - 1), the hold's multiplier, so a
+ * sample comes out at the level it went in. An older one interpolates TX1 only; a newer one (CAPS2) has a lane for
+ * each TX channel, each with an NCO after it (INCn: a step of the DAC's rate times 2^32, 0 for none), so the two
+ * send different signals on different frequencies inside the shared LO's window. */
 #define RDOF_CHZHW_DUC_ID 0x00
 #define RDOF_CHZHW_DUC_CAPS 0x04   /* 7..0 the order, 15..8 INTERP's bits, 23..16 GAIN's bits, 31..24 the shift */
 #define RDOF_CHZHW_DUC_CTRL 0x08   /* bit 0 on; INTERP and GAIN are written while off */
 #define RDOF_CHZHW_DUC_INTERP 0x0C /* R */
 #define RDOF_CHZHW_DUC_GAIN 0x10
 #define RDOF_CHZHW_DUC_STATUS 0x14
+#define RDOF_CHZHW_DUC_INC0 0x18   /* TX1's NCO step (CAPS2 NCO) */
+#define RDOF_CHZHW_DUC_INC1 0x1C   /* TX2's */
+#define RDOF_CHZHW_DUC_CAPS2 0x20  /* an older one reads 0 */
 #define RDOF_CHZHW_DUC_SPAN 0x1000
 
 #define RDOF_CHZHW_DUC_ID_RTX1 0x52545831u /* "RTX1" */
 #define RDOF_CHZHW_DUC_STATUS_ON 1u
 #define RDOF_CHZHW_DUC_STATUS_UNDERFLOW 2u /* the DMA had no sample when one was read, since on */
+#define RDOF_CHZHW_DUC_CTRL_ON 1u
+#define RDOF_CHZHW_DUC_CTRL_TX2 2u         /* TX2's lane on (CAPS2 TX2) */
+#define RDOF_CHZHW_DUC_CTRL_TX1_OFF 4u     /* TX1's lane off: zeros */
+#define RDOF_CHZHW_DUC_CAPS2_TX2 1u        /* TX2 has a lane */
+#define RDOF_CHZHW_DUC_CAPS2_NCO 2u        /* an NCO a lane */
 
 typedef struct {
     rdof_chzhw_io_t io;
     int order, r_bits, gain_bits, shift; /* CAPS */
+    int tx2, nco;                        /* CAPS2 */
     int r;                               /* started at, 0 off */
+    unsigned lanes;                      /* bit 0 TX1, bit 1 TX2: the lanes on */
 } rdof_chzhw_duc_t;
 
 /* Check ID, read CAPS, and leave it off. 0, or -1 with why in err. */
@@ -130,8 +151,14 @@ int rdof_chzhw_duc_probe(rdof_chzhw_duc_t *d, const rdof_chzhw_io_t *io, char *e
 /* The R it takes: from the smallest whose GAIN fits to the largest INTERP holds. */
 int rdof_chzhw_duc_min_r(const rdof_chzhw_duc_t *d);
 int rdof_chzhw_duc_max_r(const rdof_chzhw_duc_t *d);
-/* On at R (off first). 0, or -1 with why in err. */
+/* On at R (off first), TX1's lane only. 0, or -1 with why in err. */
 int rdof_chzhw_duc_start(rdof_chzhw_duc_t *d, int r, char *err, size_t cap);
+/* On at R (off first) with the lanes in `lanes` (bit 0 TX1, bit 1 TX2), the NCOs at 0. */
+int rdof_chzhw_duc_start_lanes(rdof_chzhw_duc_t *d, int r, unsigned lanes, char *err, size_t cap);
+/* While on: the lanes on now (one turned on starts from zero). -1 if TX2 is asked of one without its lane. */
+int rdof_chzhw_duc_set_lanes(rdof_chzhw_duc_t *d, unsigned lanes);
+/* TX channel `tx` (0 or 1)'s NCO step. -1 without NCOs (inc must then be 0). */
+int rdof_chzhw_duc_set_nco(rdof_chzhw_duc_t *d, int tx, uint32_t inc);
 uint32_t rdof_chzhw_duc_status(const rdof_chzhw_duc_t *d);
 /* Off: the stock path. */
 void rdof_chzhw_duc_stop(rdof_chzhw_duc_t *d);

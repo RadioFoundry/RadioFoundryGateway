@@ -2756,6 +2756,8 @@ static int ppm_step(rdof_ppm_t *p, double est, double t)
  * against where it would without the stall. Returns the worst move (seconds); guarded or not. lost_s of the stall
  * the loop never makes up (the receiver lost those samples, and the loop's pace is what it reads); slip_at > 0: the
  * loop says so then (rdof_txguard_slipped). *late: of the last half second's samples, the share that went out. */
+static bool txguard_sim_windows; /* the loop calls rdof_txguard_window each half second it isn't behind in */
+
 static double txguard_sim_lost(bool guarded, double stall_at, double stall_s, double lost_s, double slip_at,
                                rdof_txguard_t *g, double *late)
 {
@@ -2775,7 +2777,13 @@ static double txguard_sim_lost(bool guarded, double stall_at, double stall_s, do
     /* samples the loop has put in by time t: the lead, then the rate, frozen through the stall, caught up after (all
      * but lost_s) */
     #define MADE(t) ((int64_t)((lead + ((t) < stall_at ? (t) : (t) < stall_at + stall_s ? stall_at : (t) - lost_s) - 1e-9) * rate))
+    double next_win = 0.5;
     while (t < 3.0) {
+        if (guarded && txguard_sim_windows && t >= next_win) {
+            if (t < stall_at || t >= stall_at + stall_s + 0.05) /* not behind: the catch-up is long done */
+                rdof_txguard_window(g);
+            next_win += 0.5;
+        }
         if (guarded && slip_at > 0 && !slipped && t >= slip_at) {
             rdof_txguard_slipped(g, (int64_t)(lost_s * rate));
             slipped = true;
@@ -2879,12 +2887,29 @@ static void test_txguard(void)
           (long long)g.skip);
     txguard_sim_lost(true, 1.0, 0.4, 0.3, 1.9, &g, &late);
     CHECK(late > 0.95 && g.skip == 0, "a loss said: %.0f%% went out, %lld to drop", 1e2 * late, (long long)g.skip);
+    /* The loss not said, with the half-second check: two windows that sent zeros, not behind, let what's owed go.
+     * A stall made up in full keeps its place, the check notwithstanding. */
+    txguard_sim_windows = true;
+    txguard_sim_lost(true, 1.0, 0.4, 0.3, 0, &g, &late);
+    CHECK(late > 0.95 && g.skip == 0, "a loss not said, caught by the check: %.0f%% went out, %lld to drop", 1e2 * late,
+          (long long)g.skip);
+    CHECK(txguard_sim(true, 1.0, 0.06, &g) < 1e-4 && g.pads > 0, "a stall made up stays put with the check");
+    CHECK(txguard_sim(true, 1.0, 0.4, &g) < 1e-4, "a long one too");
+    txguard_sim_windows = false;
     rdof_txguard_init(&g, 864000, 12288, 3);
     rdof_txguard_padded(&g, 5000);
     rdof_txguard_slipped(&g, 3000);
     CHECK(g.skip == 2000, "a slip takes off as much: %lld", (long long)g.skip);
     rdof_txguard_slipped(&g, 3000);
     CHECK(g.skip == 0, "and no more than there is: %lld", (long long)g.skip);
+    rdof_txguard_init(&g, 864000, 12288, 3);
+    rdof_txguard_padded(&g, 5000);
+    CHECK(rdof_txguard_window(&g) == 0 && g.skip == 5000, "one window that sent zeros: owed still");
+    CHECK(rdof_txguard_window(&g) == 0 && g.stuck == 0, "a window with none breaks the run");
+    rdof_txguard_padded(&g, 100);
+    CHECK(rdof_txguard_window(&g) == 0, "zeros again: one window");
+    rdof_txguard_padded(&g, 100);
+    CHECK(rdof_txguard_window(&g) == 5200 && g.skip == 0, "and a second: what's owed is let go");
 }
 
 static void test_ppm_edges(void)

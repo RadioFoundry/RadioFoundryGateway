@@ -14,10 +14,11 @@ use crate::hblink::{RdofHbSink, RdofLocation, RdofNetBurst, RdofTune};
 use crate::jitter::{RdofJb, RdofJbKey, RdofJbStream};
 use crate::json::RdofJson;
 use crate::jsonp::{JDoc, JNode};
+use crate::keylead::{RdofKeylead, RdofKeyleadSeg};
 use crate::lastheard::{RdofLh, RdofLhEntry};
 use crate::mmdvm::{RdofMmdvmReader, RdofMmdvmStatus, RdofModemConfig};
 use crate::modem::{RdofModem, RdofModemPort, RdofRadio, RdofRssiMap};
-use crate::mrelay::{RdofMrelay, RdofMrelayHeard};
+use crate::mrelay::{RdofDstarHeader, RdofMrelay, RdofMrelayHeard};
 use crate::netcalls::{RdofNetcalls, RdofTxCallInfo};
 use crate::oled::{RdofFrameBuf, RdofOledStatus};
 use crate::parrot::{RdofIpgwDmr, RdofParrot, RdofParrotBurst};
@@ -94,9 +95,12 @@ static LAYOUTS: &[Layout] = &layouts![
     ("rdof_sig_src_t", RdofSigSrc),
     ("rdof_sig_mode_t", RdofSigMode),
     ("rdof_bench_noise_t", RdofBenchNoise),
+    ("rdof_keylead_t", RdofKeylead),
+    ("rdof_keylead_seg_t", RdofKeyleadSeg),
     ("rdof_modem_t", RdofModem),
     ("rdof_mrelay_t", RdofMrelay),
     ("rdof_mrelay_heard_t", RdofMrelayHeard),
+    ("rdof_dstar_header_t", RdofDstarHeader),
     ("rdof_rssi_map_t", RdofRssiMap),
     ("rdof_radio_t", RdofRadio),
     ("rdof_burst_t", RdofBurst),

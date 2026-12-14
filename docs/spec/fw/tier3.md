@@ -1228,7 +1228,7 @@ Checks (refusals name the key): exactly one `tscc` carrier; every carrier's `out
 `in` on a device that receives; the TSCC carrier's `in` and `out` on one full-duplex SDR, every carrier's `in` on that SDR, another carrier's `out` on
 an SDR or a split TX half (one carrier a radio); or the TSCC's `out` on a split TX half (a radio in hotspot mode),
 and then every carrier's `out` on its own radio and every `in` on one SDR, which sends none of them (the TSCC's
-half must take the CACH with each burst: rdofradio checks at start, radiofoundry-handoff.md 1.4); or, with that, the
+half must take the CACH with each burst: rdofradio checks at start); or, with that, the
 TSCC's `in` on a radio in hotspot mode (a split's RX half), and then every carrier's `in` on its own radio, no radio a
 half of two carriers. Carrier B out of the TSCC's SDR needs its `tx.carriers` at 2, which a
 host's I/Q driver (`iio`, `soapy`, `sim`) takes when the site is all that SDR sends (the board's drivers send one);
@@ -1866,7 +1866,7 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
 - A split carrier is keyed only once its half is on the UTC grid (`rdof_split_align_pending`; a half that can't
   align uses the FIFO at once). Scheduled, a fresh key-up's first two slots fall inside the half's guard: they are
   taken from the controller (a payload channel's warm-up idles) but not sent. A half that takes the CACH with each
-  burst (`RDOF_OPS_CACH`, proposed: [radiofoundry-handoff.md](radiofoundry-handoff.md) 1.4) gets every slot while
+  burst (`RDOF_OPS_CACH`, proposed for the split protocol) gets every slot while
   keyed, idle ones included, each with the CACH the controller's AT and short LC make (`rdof_t3rf_cach4`): the TSCC's
   carrier can then go out of a split radio. The TSCC's carrier on a split is never idle, so it stays keyed; held keyed
   off the grid, it releases the key so the half can return to the grid. `rdof_t3split2_tests`: both carriers on fake
@@ -1875,8 +1875,7 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
 - A carrier on two radios, no SDR: a split TX half sends its `out`, a split RX half (a radio in hotspot mode, role
   RX) hears its `in` (`rdof_t3split_init_radios`; the split's radio index 2i+1 its RX half, `to_rx_radio`). The RX
   half's bursts come as `DMR_DATA` labeled TS1/TS2 from its own epoch (the split's `SET_EPOCH`, the UTC slot the TX
-  half aligns to). Each burst's UTC slot: with RX_META (INFO capability bit 3, asked for in `SET_ROLE`'s options;
-  radiofoundry-handoff.md 1.4a) the event before the burst gives its slot number from E, read signed (a burst from
+  half aligns to). Each burst's UTC slot: with RX_META (INFO capability bit 3, asked for in `SET_ROLE`'s options) the event before the burst gives its slot number from E, read signed (a burst from
   the slot before a new E, reported after it, is -1), the split adds the counter of E and sends it up with the burst
   (`rdof_t3split_take_at`: `RDOF_SPLIT_META_COUNTER`, `_UTC` when the TX half was on UTC when E was taken), and the
   host unwraps it near the slot it came in (`rdof_t3split_unwrap`). Without RX_META, the slot of its label's parity

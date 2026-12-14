@@ -1501,6 +1501,56 @@ static void t_routed(void)
 }
 #endif
 
+#if RDOF_FEATURE_DATA_BLOCKS
+/* preambles: data preamble CSBKs ahead of each packet down, counting the bursts to come; fewer when a long one leaves
+ * no room; heard back, they're ignored and the packet is still ours */
+static void t_preambles(void)
+{
+    fake_t f;
+    rdof_ipgw_t *g = gw(&f, 7, "\"preambles\": 3, \"routes\": [{\"name\": \"ars\", \"private\": 9990, "
+                              "\"to\": \"192.0.2.20:5005\"}]");
+    uint8_t d[2048], back[2048];
+    size_t n = datagram(RADIO_IP, 4001, IP(13, 0, 0, 1), 4005, "hello", d);
+    radio_sends(g, RADIO, 9990, false, d, n, 10.0);
+    rdof_ipgw_from_net(g, f.last_flow, IP(192, 0, 2, 20), 5005, (const uint8_t *)"ok", 2, 10.5);
+    CHECK(f.dmr == 1 && f.out.nbursts == 3 + 1 + 3, "3 preambles, a header, 3 blocks: %d", f.out.nbursts);
+    for (int i = 0; i < 3 && f.out.nbursts > 3; i++) {
+        uint8_t c[12];
+        rdof_bptc196_decode(f.out.bursts[i], c);
+        const uint16_t crc = rdof_crc16_ccitt(c, 10) ^ RDOF_MASK_CSBK;
+        CHECK((f.out.control[i] & 0x0F) == RDOF_DT_CSBK && (c[0] & 0x3F) == RDOF_CSBK_PREAMBLE && c[2] == 0x80 &&
+                  c[3] == 6 - i && rdof_be24(c + 4) == RADIO && rdof_be24(c + 7) == 9990 &&
+                  c[10] == (crc >> 8) && c[11] == (uint8_t)crc,
+              "preamble %d: %02x %02x %02x %02x", i, c[0], c[1], c[2], c[3]);
+    }
+    static rdof_ipgw_dmr_t p;
+    p = f.out;
+    p.nbursts -= 3;
+    memmove(p.bursts, p.bursts + 3, sizeof p.bursts[0] * (size_t)p.nbursts);
+    memmove(p.control, p.control + 3, (size_t)p.nbursts);
+    rdof_data_header_t h;
+    CHECK(unpack(&p, &h, back) == 30 && !memcmp(back + 28, "ok", 2), "the packet after them");
+    hear(g, &W, &f.out, 10.7);
+    CHECK(g->n.rx_dup == 1 && f.sent == 1, "heard back: ours, dup %u", g->n.rx_dup);
+    /* 1400 octets: a header and 117 blocks, room for all 3; 1500 (126 blocks): room for 1 */
+    static uint8_t big[1472];
+    memset(big, 0x55, sizeof big);
+    rdof_ipgw_from_net(g, f.last_flow, IP(192, 0, 2, 20), 5005, big, 1400 - 28, 11.5);
+    CHECK(f.dmr == 2 && f.out.nbursts == 3 + 1 + 117, "1400 B: %d bursts", f.out.nbursts);
+    rdof_ipgw_from_net(g, f.last_flow, IP(192, 0, 2, 20), 5005, big, 1500 - 28, 12.5);
+    CHECK(f.dmr == 3 && f.out.nbursts == RDOF_IPGW_MAX_BURSTS, "1500 B: %d bursts, the room's", f.out.nbursts);
+    free(g);
+    /* off by default; more than 16 refused */
+    g = gw(&f, 7, "\"nat\": true");
+    CHECK(g->cfg.preambles == 0, "default 0");
+    free(g);
+    rdof_ipgw_config_t c;
+    char err[160];
+    const char *json = app_id(7, "\"preambles\": 17");
+    CHECK(!rdof_ipgw_settings_parse(json, strlen(json), &c, err, sizeof err) && strstr(err, "preambles"), "17: %s", err);
+}
+#endif
+
 void test_ipgw(void)
 {
     t_settings();
@@ -1508,6 +1558,7 @@ void test_ipgw(void)
 #if RDOF_FEATURE_DATA_BLOCKS
     t_packets();
     t_route();
+    t_preambles();
     t_nat();
     t_confirmed();
     t_assembly();

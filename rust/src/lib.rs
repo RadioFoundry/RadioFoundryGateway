@@ -17,6 +17,8 @@ pub mod bits;
 #[cfg(feature = "legacy")]
 pub mod config;
 #[cfg(feature = "legacy")]
+pub mod dualport;
+#[cfg(feature = "legacy")]
 mod ffi;
 #[cfg(feature = "legacy")]
 pub mod hblink;
@@ -26,6 +28,10 @@ pub mod jitter;
 pub mod json;
 #[cfg(feature = "legacy")]
 pub mod jsonp;
+#[cfg(feature = "meas")]
+pub mod meas;
+#[cfg(feature = "legacy")]
+pub mod keylead;
 #[cfg(feature = "legacy")]
 pub mod lastheard;
 #[cfg(feature = "legacy")]
@@ -42,6 +48,18 @@ pub mod mrelay;
 pub mod netcalls;
 #[cfg(feature = "legacy")]
 pub mod oled;
+#[cfg(feature = "p25")]
+pub mod p25code;
+#[cfg(feature = "p25")]
+pub mod p25cc;
+#[cfg(feature = "p25")]
+pub mod p25tdma;
+#[cfg(feature = "p25")]
+pub mod p25fdma;
+#[cfg(feature = "p25")]
+pub mod p25mod;
+#[cfg(all(test, feature = "p25"))]
+mod p25tests;
 #[cfg(feature = "legacy")]
 pub mod parrot;
 #[cfg(feature = "legacy")]
@@ -58,6 +76,8 @@ pub mod sigiq;
 pub mod sigmulti;
 #[cfg(feature = "legacy")]
 pub mod signoise;
+#[cfg(feature = "legacy")]
+pub mod sigp25;
 #[cfg(feature = "legacy")]
 pub mod slotgrid;
 #[cfg(feature = "legacy")]

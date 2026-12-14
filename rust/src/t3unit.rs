@@ -1466,7 +1466,7 @@ unsafe fn data_event(u: *mut Unit, e: &Event) {
     if e.op == t3::PD_OPEN && ch < CHANNELS {
         (*u).site_party[ch] = e.kind == t3::PARTY_SITE || ((*d).on && (*d).group && e.dst == (*d).dst);
         if (*u).site_party[ch] {
-            // "tier3: packet data on ch 3: 3101276 -> 16776899, to the site's gateway"
+            // "tier3: packet data on ch 3: 7654321 -> 16776899, to the site's gateway"
             log(u, |o| {
                 o.bytes(b"tier3: packet data on ch ");
                 o.int(ch as i64, 0);
@@ -1582,7 +1582,7 @@ pub unsafe extern "C" fn rdof_t3unit_data_tx(
     bursts: *const u8,
 ) -> bool {
     let d = addr_of_mut!((*u).dl);
-    // "tier3: site data 16776899 -> 3101276 not sent: one waiting"
+    // "tier3: site data 16776899 -> 7654321 not sent: one waiting"
     let refused = move |why: &[u8]| {
         log(u, |o| {
             o.bytes(b"tier3: site data ");

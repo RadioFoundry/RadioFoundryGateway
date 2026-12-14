@@ -92,6 +92,10 @@ runs anyway.
 - **The clock:** the Pluto starts in 1970. With `ntp` servers in the settings, `rdofradio` sets it
   (`--set-os-clock`); with no route to them, opening the page sets it from the browser.
 - **Keep it from starting:** `touch /mnt/jffs2/rdof/disabled`, then reboot.
+- **The chip left in alert:** the AD9363's driver can leave its state machine in `alert` after an LO or rate change
+  (a large TX LO jump during a raw capture, 2026-12-06): the receiver reads zeros and the log fills with "the loop
+  fell behind". `rdofradio` sets it back after each change ("the chip was left in alert" in the log); by hand,
+  `echo fdd > /sys/bus/iio/devices/iio:deviceN/ensm_mode` on the `ad9361-phy` device.
 - **HBlink4:** add a `networks` list and a `callsign` to the settings: [settings.md](settings.md).
 
 ## 5. Update

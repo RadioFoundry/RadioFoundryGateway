@@ -23,8 +23,8 @@ static int checks, failures;
         }                                                                                                            \
     } while (0)
 
-#define SENDER 3105738u
-#define ME 3101276u
+#define SENDER 1234567u
+#define ME 7654321u
 #define F48 2880
 
 static struct {

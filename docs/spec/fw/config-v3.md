@@ -471,6 +471,7 @@ The IP gateway: IP packets as DMR data between radios and the network ([ipgw.md]
 | `max_bytes` | int, 68..3044 | 1500 | the longest IP packet (down at most 1520: rate 1/2) |
 | `up_pps`, `down_pps` | int, 0..1000 | 10, 2 | datagrams a second each way (a token bucket of twice that) |
 | `idle_s` | int, 5..86400 | 120 | a flow's idle time |
+| `preambles` | int, 0..16 | 0 | data preamble CSBKs before each packet down |
 | `max_flows` | int, 1..16 | 8 | NAT flows; cut to the build's `CONFIG_RDOF_IPGW_MAX_SOCKETS` |
 | `routes` | list, up to 8 | `[]` | below |
 | `nat` | bool or `{enabled, allow, deny}` | off | radios reach the internet through the gateway. `enabled` (default true), `allow` (empty: any) and `deny` are CIDR lists, up to 8; a `deny` replaces the default 10/8, 172.16/12, 192.168/16, 100.64/10 and 13/8 ([ipgw.md](ipgw.md) §4) |

@@ -46,7 +46,8 @@ The `sdr` device's `driver` ([config-v3.md](config-v3.md) §4.1) picks the front
 | `set_xtal_ppm(ctx, ppm)` (optional) | the crystal's error as the board knows it now, fractional (the LR2021 sets its TX carrier and the DMR receiver's from it; the chip's LO correction stays whole) |
 | `post(ctx, x, n)` (optional) | runs on the float samples after conversion (sim: offset and loopback) |
 | `spike` (optional) | USB throughput test |
-| `tx_set(ctx, src, dBm)` (optional) | start or stop pulling transmit samples from `rdof_fe_tx_source_t {pull_iq, pull_freq, ctx}` |
+| `tx_set(ctx, src, dBm)` (optional) | start or stop pulling transmit samples from `rdof_fe_tx_source_t {pull_iq, pull_freq, ctx, freq_bw}` (`freq_bw`: the signal's one-sided bandwidth, Hz, from the
+source's `bw_hz`; 0 when unknown; the LR2021 sends one within 4 kHz by the PLL's word, R3.66) |
 
 `rdof_fe_check` refuses, when settings are saved, a rate or a channel outside the caps, with a message.
 

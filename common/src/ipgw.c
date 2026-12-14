@@ -543,6 +543,33 @@ static bool relay_up(rdof_ipgw_t *g, const rdof_ipgw_where_t *w, uint32_t src, u
     return true;
 }
 
+/* Data preamble CSBKs (TS 102 361-2: "data content follows", the bursts still to come) ahead of g->out's packet,
+ * as many as cfg.preambles and the room allow */
+static void add_preambles(rdof_ipgw_t *g, bool group)
+{
+    rdof_ipgw_dmr_t *o = &g->out;
+    int n = g->cfg.preambles;
+    if (n > RDOF_IPGW_MAX_BURSTS - o->nbursts)
+        n = RDOF_IPGW_MAX_BURSTS - o->nbursts;
+    if (n <= 0)
+        return;
+    memmove(o->bursts + n, o->bursts, sizeof o->bursts[0] * (size_t)o->nbursts);
+    memmove(o->control + n, o->control, (size_t)o->nbursts);
+    for (int i = 0; i < n; i++) {
+        uint8_t info[12];
+        info[0] = 0x80 | RDOF_CSBK_PREAMBLE; /* last block */
+        info[1] = 0;
+        info[2] = (uint8_t)(0x80 | (group ? 0x40 : 0));
+        info[3] = (uint8_t)((n - 1 - i + o->nbursts) & 0xFF);
+        rdof_put_be24(info + 4, o->dst);
+        rdof_put_be24(info + 7, o->src);
+        put16(info + 10, rdof_crc16_ccitt(info, 10) ^ RDOF_MASK_CSBK);
+        rdof_data_burst(info, RDOF_DT_CSBK, o->cc, g->sync48, o->bursts[i]);
+        o->control[i] = RDOF_SYNC_DATA | RDOF_DT_CSBK;
+    }
+    o->nbursts += n;
+}
+
 static void transmit(rdof_ipgw_t *g, const rdof_ipgw_where_t *w)
 {
     g->out.slot = w->slot;
@@ -778,6 +805,7 @@ static void send_down(rdof_ipgw_t *g, rdof_ipgw_flow_t *f, uint32_t radio, uint8
         g->n.down_too_big++;
         return;
     }
+    add_preambles(g, false);
     /* heard back by a receiver here, it's ours: not relayed again */
     int k = g->dedup_next;
     g->dedup_next = (k + 1) % RDOF_IPGW_DEDUP;

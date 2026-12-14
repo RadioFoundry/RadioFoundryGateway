@@ -190,6 +190,11 @@ for name, kind, sdr in (("standalone-mmdvm-simplex.json", "mmdvm_hs", ()),
         out = b.job(438.75, "csbk", power_dbm=-40, noise_bw=12500, cn_db=10)
         check(out and out[-1].get("code") == "unsupported" and "noise" in out[-1]["error"],
               f"{name}: noise on a modem: {out[-2:]}")
+        # a modem keys up on its own (its preamble, then tx_delay): no lead before a voice call
+        check(info["features"]["lead"] is False, f"{name}: lead {info['features']}")
+        out = b.job(438.75, "voice", superframes=1, lead="carrier", lead_ms=100)
+        check(out and out[-1].get("code") == "unsupported" and "tx_delay" in out[-1]["error"],
+              f"{name}: a lead on a modem: {out[-2:]}")
         modem = read(b.log)
         check(re.search(r"TX s[12] ", modem), f"{name}: the modem sent the jobs' bursts: {modem[-300:]}")
         if duplex and has_sdr:
@@ -275,6 +280,14 @@ for name in ("standalone-pluto-simplex.json", "standalone-pluto-duplex.json"):
             out = b.job(146.52, "voice", superframes=1, power_dbm=-40, noise_bw=12500, cn_db=15,
                         noise_offset_hz=100000)    # past 288 kS/s's room around a DMR carrier
             check(exited(out, 1) and "past the" in json.dumps(out), f"{name}: noise past the room: {out[-3:]}")
+            # a lead before each voice call's first header (bench-api.md 14.3): the record gives it as sent
+            check(info["features"]["lead"] is True, f"{name}: lead {info['features']}")
+            out = b.job(146.52, "voice", superframes=1, calls=2, gap_ms=200, lead="idle", lead_ms=300)
+            leads = [json.loads(o["out"]) for o in out if "out" in o and '"type":"lead"' in o["out"]]
+            check(exited(out) and len(leads) == 2 and leads[1]["lead_ms"] == 300.0 and leads[1]["lead"] == "idle"
+                  and abs(leads[0]["key_to_sync_ms"] - 314.58) < 0.01
+                  and "lead: idle for 300.0 ms before the first header" in json.dumps(out),
+                  f"{name}: two calls with an idle lead: {out[-6:]}")
         if "duplex" in name:
             out = b.job(438.75, "outbound", seconds=12)
             check(out and "max_key_s 10.0" in json.dumps(out), f"{name}: a 12 s outbound: {out[-2:]}")

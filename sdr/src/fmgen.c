@@ -213,6 +213,39 @@ double rdof_fmg_peak_hz(const rdof_fmg_cfg_t *c)
     return peak * c->dev_hz + (c->sub ? c->sub_dev_hz : 0);
 }
 
+double rdof_fmg_bw_hz(const rdof_fmg_cfg_t *c, double fs)
+{
+    /* the subaudio: a CTCSS tone, or DCS's 134.4 bit/s square wave to its third harmonic (its deviation is small) */
+    double bw = c->sub == RDOF_FMG_SUB_CTCSS ? c->ctcss_hz : c->sub == RDOF_FMG_SUB_DCS ? 3 * RDOF_FMG_DCS_BAUD : 0;
+    for (int i = 0; i < c->nseg; i++) {
+        const rdof_fmg_seg_t *s = &c->seg[i];
+        double top = 0;
+        switch (s->kind) {
+        case RDOF_FMG_TONE:
+        case RDOF_FMG_SWEEP:
+        case RDOF_FMG_FSK:
+            for (int k = 0; k < RDOF_FMG_TONES; k++)
+                top = s->hz[k] > top ? s->hz[k] : top;
+            if (s->kind == RDOF_FMG_FSK)
+                top += s->baud; /* the keying's sidebands, to the first null past the higher tone */
+            break;
+        case RDOF_FMG_DTMF:
+            top = 1633;
+            break;
+        case RDOF_FMG_NOISE:
+            top = fs / 2;
+            break;
+        case RDOF_FMG_PCM:
+            top = c->pcm_rate / 2;
+            break;
+        default:
+            break;
+        }
+        bw = top > bw ? top : bw;
+    }
+    return bw;
+}
+
 int rdof_fmg_init(rdof_fmg_t *g, const rdof_fmg_cfg_t *c, double fs, int16_t *ring, uint32_t ring_samples)
 {
     memset(g, 0, sizeof *g);
@@ -317,6 +350,20 @@ static void seg_start(rdof_fmg_t *g, int i, uint64_t at)
 }
 
 /* The program's value at its sample k of segment s (k from the segment's start), -1..1 times the level. */
+/* inc_of at the generator's rate, remembered (rdof_fmg_t.inc_hz) */
+static uint32_t inc_g(rdof_fmg_t *g, float hz)
+{
+    for (int i = 0; i < g->inc_n; i++)
+        if (g->inc_hz[i] == hz)
+            return g->inc_v[i];
+    const uint32_t v = inc_of(hz, g->fs);
+    const int n = (int)(sizeof g->inc_hz / sizeof g->inc_hz[0]);
+    const int i = g->inc_n < n ? g->inc_n++ : g->inc_next++ % n;
+    g->inc_hz[i] = hz;
+    g->inc_v[i] = v;
+    return v;
+}
+
 static float seg_value(rdof_fmg_t *g, const rdof_fmg_seg_t *s, uint64_t k)
 {
     const double fs = g->fs;
@@ -325,7 +372,7 @@ static float seg_value(rdof_fmg_t *g, const rdof_fmg_seg_t *s, uint64_t k)
         float v = 0;
         for (int t = 0; t < s->ntones; t++) {
             v += rdof_fm_sin(g->ph[t]);
-            g->ph[t] += inc_of(s->hz[t], fs);
+            g->ph[t] += inc_g(g, s->hz[t]);
         }
         return v * s->level / s->ntones;
     }
@@ -344,7 +391,7 @@ static float seg_value(rdof_fmg_t *g, const rdof_fmg_seg_t *s, uint64_t k)
         float lo = 0, hi = 0; /* the digits were checked when the job was set */
         rdof_dtmf_tones((char)g->c.data[s->off + d], &lo, &hi);
         const float v = rdof_fm_sin(g->ph[0]) + rdof_fm_sin(g->ph[1]);
-        g->ph[0] += inc_of(lo, fs), g->ph[1] += inc_of(hi, fs);
+        g->ph[0] += inc_g(g, lo), g->ph[1] += inc_g(g, hi);
         return v * s->level * 0.5f;
     }
     case RDOF_FMG_FSK: {
@@ -358,7 +405,7 @@ static float seg_value(rdof_fmg_t *g, const rdof_fmg_seg_t *s, uint64_t k)
             g->fsk_tone = s->nrzi ? (bit ? g->fsk_tone : !g->fsk_tone) : bit;
         }
         const float v = rdof_fm_sin(g->ph[0]);
-        g->ph[0] += inc_of(g->fsk_tone ? s->hz[0] : s->hz[1], fs); /* continuous phase */
+        g->ph[0] += inc_g(g, g->fsk_tone ? s->hz[0] : s->hz[1]); /* continuous phase */
         return v * s->level;
     }
     case RDOF_FMG_NOISE:
@@ -406,7 +453,9 @@ int rdof_fmg_render(rdof_fmg_t *g, float *dev_hz, float *env, int n)
         /* the program */
         float a = 0;
         if (p >= g->lead && p < prog_end && g->prog) {
-            const uint64_t q = (p - g->lead) % g->prog;
+            const uint64_t q = g->q_at == p ? g->q_next : (p - g->lead) % g->prog;
+            g->q_at = p + 1;
+            g->q_next = q + 1 == g->prog ? 0 : q + 1;
             if (q == 0 || g->seg < 0) {
                 g->seg = -1;
                 uint64_t at = 0;

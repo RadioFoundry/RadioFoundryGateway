@@ -297,6 +297,8 @@ size_t rdof_benchtx_next_event(rdof_benchtx_t *t, char *out, size_t cap)
 
 bool rdof_benchtx_settled(const rdof_benchtx_t *t) { return !t->tailing; }
 
+void rdof_benchtx_lead(rdof_benchtx_t *t, double seconds) { t->lead_s = seconds > 0 ? seconds : 0; }
+
 static void finish(rdof_benchtx_t *t, const char *code, const char *why)
 {
     if (t->state == RDOF_TXS_DONE)
@@ -568,7 +570,8 @@ void rdof_benchtx_tick(rdof_benchtx_t *t, double now)
             t->space_min = 255;
             t->track_first = t->track ? t->track->n : 0;
             t->key_start = now;
-            t->air_free = now;
+            t->air_free = now + t->lead_s;
+            t->lead_s = 0;
             t->key_bursts = 0;
             t->keyings++;
             tool(t, "{\"type\":\"keyed\",\"t\":%.6f,\"freq_hz\":%lu}", utc(t, now), (unsigned long)t->freq);

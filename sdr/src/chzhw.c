@@ -41,6 +41,7 @@ int rdof_chzhw_probe(rdof_chzhw_t *h, const rdof_chzhw_io_t *io, char *err, size
     h->max_taps = (int)(c1 & 0xFFFF);
     h->hist = (int)(c1 >> 16 & 0x7FFF);
     h->raw = !(c1 & RDOF_CHZHW_CAPS1_NO_RAW);
+    h->ports = !!(rd(h, RDOF_CHZHW_CAPS2) & RDOF_CHZHW_CAPS2_PORTS);
     if (h->channels < 1 || h->max_decim < 1 || h->max_taps < 1 || h->hist < 2) {
         snprintf(err, cap, "the channelizer's CAPS make no sense: 0x%08x 0x%08x", (unsigned)c0, (unsigned)c1);
         return -1;
@@ -72,8 +73,15 @@ int rdof_chzhw_start(rdof_chzhw_t *h, const rdof_chzfx_cfg_t *cfg, int snap_peri
                  R > 1 ? ", with a CIC" : !h->raw ? ", from a block without them" : "");
         return -1;
     }
+    if (cfg->port2 && !h->ports) {
+        snprintf(err, cap, "channels on the second receiver: this channelizer has one input");
+        return -1;
+    }
     h->ctrl = 0;
     wr(h, RDOF_CHZHW_CTRL, h->ctrl);
+    if (h->ports)
+        wr(h, RDOF_CHZHW_PORTS, cfg->port2);
+    h->port2 = cfg->port2;
     wr(h, RDOF_CHZHW_DECIM, (uint32_t)cfg->decim);
     wr(h, RDOF_CHZHW_TAPS, (uint32_t)cfg->taps);
     wr(h, RDOF_CHZHW_CHANNELS, (uint32_t)cfg->channels);
@@ -98,10 +106,22 @@ int rdof_chzhw_start(rdof_chzhw_t *h, const rdof_chzfx_cfg_t *cfg, int snap_peri
 
 void rdof_chzhw_set_inc(rdof_chzhw_t *h, const uint32_t *inc)
 {
-    for (int c = 0; c < h->nch; c++)
-        wr(h, RDOF_CHZHW_INC + 4u * (uint32_t)c, inc[c]);
+    rdof_chzhw_set_steps(h, inc, h->port2);
+}
+
+int rdof_chzhw_set_steps(rdof_chzhw_t *h, const uint32_t *inc, uint32_t port2)
+{
+    if (port2 && !h->ports)
+        return -1;
+    if (inc)
+        for (int c = 0; c < h->nch; c++)
+            wr(h, RDOF_CHZHW_INC + 4u * (uint32_t)c, inc[c]);
+    if (h->ports)
+        wr(h, RDOF_CHZHW_PORTS, port2);
+    h->port2 = port2;
     h->ctrl ^= RDOF_CHZHW_CTRL_APPLY;
     wr(h, RDOF_CHZHW_CTRL, h->ctrl);
+    return 0;
 }
 
 uint32_t rdof_chzhw_status(const rdof_chzhw_t *h)
@@ -232,6 +252,9 @@ int rdof_chzhw_duc_probe(rdof_chzhw_duc_t *d, const rdof_chzhw_io_t *io, char *e
         snprintf(err, cap, "the TX interpolator's CAPS make no sense: 0x%08x", (unsigned)c);
         return -1;
     }
+    const uint32_t c2 = d->io.rd(d->io.ctx, RDOF_CHZHW_DUC_CAPS2);
+    d->tx2 = !!(c2 & RDOF_CHZHW_DUC_CAPS2_TX2);
+    d->nco = !!(c2 & RDOF_CHZHW_DUC_CAPS2_NCO);
     rdof_chzhw_duc_stop(d);
     return 0;
 }
@@ -249,8 +272,23 @@ int rdof_chzhw_duc_max_r(const rdof_chzhw_duc_t *d)
     return (1 << d->r_bits) - 1;
 }
 
+static uint32_t duc_ctrl(unsigned lanes)
+{
+    return RDOF_CHZHW_DUC_CTRL_ON | (lanes & 2u ? RDOF_CHZHW_DUC_CTRL_TX2 : 0) |
+           (lanes & 1u ? 0 : RDOF_CHZHW_DUC_CTRL_TX1_OFF);
+}
+
 int rdof_chzhw_duc_start(rdof_chzhw_duc_t *d, int r, char *err, size_t cap)
 {
+    return rdof_chzhw_duc_start_lanes(d, r, 1u, err, cap);
+}
+
+int rdof_chzhw_duc_start_lanes(rdof_chzhw_duc_t *d, int r, unsigned lanes, char *err, size_t cap)
+{
+    if ((lanes & 2u) && !d->tx2) {
+        snprintf(err, cap, "TX2 through the TX interpolator: this one has TX1's lane only");
+        return -1;
+    }
     if (r < rdof_chzhw_duc_min_r(d) || r > rdof_chzhw_duc_max_r(d)) {
         snprintf(err, cap, "an interpolation of %d: the TX interpolator takes %d to %d", r, rdof_chzhw_duc_min_r(d),
                  rdof_chzhw_duc_max_r(d));
@@ -259,8 +297,33 @@ int rdof_chzhw_duc_start(rdof_chzhw_duc_t *d, int r, char *err, size_t cap)
     rdof_chzhw_duc_stop(d);
     d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_INTERP, (uint32_t)r);
     d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_GAIN, (uint32_t)duc_gain(d, r));
-    d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_CTRL, 1);
+    if (d->nco) {
+        d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_INC0, 0);
+        d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_INC1, 0);
+    }
+    d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_CTRL, d->tx2 ? duc_ctrl(lanes) : RDOF_CHZHW_DUC_CTRL_ON);
     d->r = r;
+    d->lanes = d->tx2 ? lanes & 3u : 1u;
+    return 0;
+}
+
+int rdof_chzhw_duc_set_lanes(rdof_chzhw_duc_t *d, unsigned lanes)
+{
+    if ((lanes & 2u) && !d->tx2)
+        return -1;
+    if (!d->tx2) /* an older one: TX1 always */
+        return lanes & 1u ? 0 : -1;
+    d->lanes = lanes & 3u;
+    if (d->r)
+        d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_CTRL, duc_ctrl(d->lanes));
+    return 0;
+}
+
+int rdof_chzhw_duc_set_nco(rdof_chzhw_duc_t *d, int tx, uint32_t inc)
+{
+    if (!d->nco)
+        return inc ? -1 : 0;
+    d->io.wr(d->io.ctx, tx ? RDOF_CHZHW_DUC_INC1 : RDOF_CHZHW_DUC_INC0, inc);
     return 0;
 }
 
@@ -273,6 +336,7 @@ void rdof_chzhw_duc_stop(rdof_chzhw_duc_t *d)
 {
     d->io.wr(d->io.ctx, RDOF_CHZHW_DUC_CTRL, 0);
     d->r = 0;
+    d->lanes = 0;
 }
 
 #endif

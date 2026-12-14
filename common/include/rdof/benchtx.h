@@ -140,6 +140,7 @@ typedef struct {
     rdof_mmdvm_reader_t reader;
     rdof_jnode_t nodes[RDOF_BENCHTX_NODES];
     char strbuf[8192];
+    double lead_s;         /* the next key-up's first burst goes on air this much after it's handed over (a lead) */
 } rdof_benchtx_t;
 
 /* A job on freq, cc for SET_CONFIG; max_key_s and rf_level from the policy. */
@@ -149,6 +150,9 @@ void rdof_benchtx_init(rdof_benchtx_t *t, const rdof_benchtx_io_t *io, uint32_t 
 void rdof_benchtx_tool(rdof_benchtx_t *t, const char *json, size_t n, double now);
 /* The tool is alive (a WebSocket ping). */
 void rdof_benchtx_alive(rdof_benchtx_t *t, double now);
+/* The next key-up's first burst goes on air seconds after it's handed over: the modem sends a lead before it
+ * (rdof/keylead.h). The pacing and the key-up's length count it. */
+void rdof_benchtx_lead(rdof_benchtx_t *t, double seconds);
 /* A separate receiver will report what it hears (rdof_benchtx_heard): compare each burst with it. NULL, with why,
  * says why not: a keying's tx_check then gives its figures as estimates. */
 void rdof_benchtx_track(rdof_benchtx_t *t, rdof_benchtx_track_t *track, const char *why);
