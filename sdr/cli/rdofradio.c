@@ -2768,7 +2768,9 @@ static bool bench_noise_atten(rdof_bench_power_t p, double room_hz, double *a, c
     return false;
 }
 /* A job's power_dbm on the SDR: dB under --tx-power (rdof_bench_sdr_atten_db; with noise, bench_noise_atten). An
- * MMDVM modem takes its RF level. */
+ * MMDVM modem takes its RF level. Under the device's least gain the samples scale down for up to BENCH_DIGITAL_DB
+ * more (squelch and sensitivity tests): a 12-bit DAC still draws a clean carrier 30 dB under full scale. */
+#define BENCH_DIGITAL_DB 30
 static double bench_atten_db(rdof_bench_power_t p)
 {
     if (R.mmdvm || !dev)
@@ -2776,7 +2778,14 @@ static double bench_atten_db(rdof_bench_power_t p)
     double a = 0;
     if (p.noise.bw_hz > 0 && bench_noise_atten(p, 0, &a, NULL, 0))
         return a;
-    return rdof_bench_sdr_atten_db(&bench_cfg_lim, p, gain_dbm(txg_full), txg_full - dev->tx_gain_min);
+    return rdof_bench_sdr_atten_db(&bench_cfg_lim, p, gain_dbm(txg_full),
+                                   txg_full - dev->tx_gain_min + BENCH_DIGITAL_DB);
+}
+/* The part of an attenuation (dB) past the device's least gain: the samples take it (bench_atten_db) */
+static double bench_digital_db(double a)
+{
+    const double d = a - (txg_full - dev->tx_gain_min);
+    return d > 0 ? d : 0;
 }
 /* A job's deviation on the SDR's modulator, from its next sample on. Only the main loop sets it, and the main loop
  * pulls the modulator. An MMDVM modem keeps its own (a job that asks another is refused: bl_cannot). */
@@ -2909,9 +2918,14 @@ static void bench_note(rdof_bench_power_t p, char *why, size_t cap)
                      : "");
     else if (!isnan(p.dbm)) {
         const double a = bench_atten_db(p), d = gain_dbm(txg_full) - a - bench_noise_db(p);
-        if (fabs(d - p.dbm) > 0.05)
-            snprintf(why, cap, "%s: the SDR transmits at %.1f dBm (%s)", asked, d,
-                     d > p.dbm ? "its least gain" : "--tx-power, its most");
+        const double dg = bench_digital_db(a);
+        if (fabs(d - p.dbm) > 0.05 && d > p.dbm)
+            snprintf(why, cap, "%s: the SDR transmits at %.1f dBm (the least: its least gain, the samples %d dB down)",
+                     asked, d, BENCH_DIGITAL_DB);
+        else if (fabs(d - p.dbm) > 0.05)
+            snprintf(why, cap, "%s: the SDR transmits at %.1f dBm (--tx-power, its most)", asked, d);
+        else if (dg > 0)
+            snprintf(why, cap, "%s: the samples %.1f dB down, past the SDR's least gain", asked, dg);
     } else if (p.level != 255)
         snprintf(why, cap, "%s isn't applied: the SDR transmits at %.1f dBm (--tx-power; power_dbm sets it)", asked,
                  gain_dbm(txg_full));
@@ -9986,8 +10000,11 @@ int main(int argc, char **argv)
             tx_gain(dev->tx_gain_min);
             hot = false;
         }
+        /* a bench job under the device's least gain: the samples take the rest (bench_digital_db) */
+        const float sc = keyed && keyed_cdb >= 0 ? (float)(0.7 * pow(10, -bench_digital_db(keyed_cdb / 100.0) / 20))
+                                                 : 0.7f;
         for (int i = 0; i < ntx; i++)
-            out[i].re *= 0.7f, out[i].im *= 0.7f;
+            out[i].re *= sc, out[i].im *= sc;
         const double t1 = now_s();
         tx_put(out, ntx);
         const double d_write = now_s() - t1;

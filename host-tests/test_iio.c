@@ -394,25 +394,25 @@ int main(void)
         CHECK(d && d->tx_ports == 2 && d->set_tx_port && !d->start(d), "two transmit ports: %s", err);
         struct iio_channel *t1 = iio_device_find_channel(&F.phy, "voltage0", true),
                            *t2 = iio_device_find_channel(&F.phy, "voltage1", true);
-        CHECK(t2 && t2->gain == -89 && F.txd.ch[2].on && F.txd.ch[3].on, "TX2 at its least, its channels on");
+        CHECK(t2 && t2->gain == -89.75 && F.txd.ch[2].on && F.txd.ch[3].on, "TX2 at its least, its channels on");
         if (d && t1 && t2) {
             static rdof_cf_t x[4];
             for (int i = 0; i < 4; i++)
                 x[i] = (rdof_cf_t){0.25f, -0.5f};
             d->set_tx_gain(d, 60);
-            CHECK(t1->gain == -29 && t2->gain == -89, "port 1's gain: %.0f %.0f", t1->gain, t2->gain);
+            CHECK(t1->gain == -29 && t2->gain == -89.75, "port 1's gain: %.2f %.2f", t1->gain, t2->gain);
             CHECK(d->write(d, x, 2, 0) == 2, "two samples on port 1");
-            CHECK(!d->set_tx_port(d, 2) && t1->gain == -89 && t2->gain == -29, "the gain moves to port 2: %.0f %.0f",
+            CHECK(!d->set_tx_port(d, 2) && t1->gain == -89.75 && t2->gain == -29, "the gain moves to port 2: %.0f %.0f",
                   t1->gain, t2->gain);
             CHECK(d->write(d, x, 2, 0) == 2, "two samples on port 2");
             d->set_tx_gain(d, 80);
-            CHECK(t1->gain == -89 && t2->gain == -9, "port 2's gain set: %.0f %.0f", t1->gain, t2->gain);
+            CHECK(t1->gain == -89.75 && t2->gain == -9, "port 2's gain set: %.0f %.0f", t1->gain, t2->gain);
             int16_t want[16] = {8192, -16384, 0, 0, 8192, -16384, 0, 0, 0, 0, 8192, -16384, 0, 0, 8192, -16384};
             const int16_t *mem = (const int16_t *)tx_mem; /* the transmit buffer */
             CHECK(mem && !memcmp(mem, want, sizeof want), "the lanes: %d %d %d %d / %d %d %d %d", mem ? mem[0] : 0,
                   mem ? mem[1] : 0, mem ? mem[2] : 0, mem ? mem[3] : 0, mem ? mem[8] : 0, mem ? mem[9] : 0,
                   mem ? mem[10] : 0, mem ? mem[11] : 0);
-            CHECK(!d->set_tx_port(d, 1) && t1->gain == -9 && t2->gain == -89, "back to port 1");
+            CHECK(!d->set_tx_port(d, 1) && t1->gain == -9 && t2->gain == -89.75, "back to port 1");
         }
         if (d)
             d->close(d);

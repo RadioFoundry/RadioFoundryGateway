@@ -1625,7 +1625,7 @@ gunzip -c rdof-pluto.tar.gz | tar -xf -
   FPGA's decimator stays off.
 - The RX and TX LOs are separate, so the split is anything both tune to (70 MHz to 6 GHz on an AD9361, 325 MHz to
   3.8 GHz on an AD9363). The receiver hears its own outbound only during the calibration.
-- TX gain is 0..89 dB (89..0 dB attenuation), as SoapyPlutoSDR's. The LOs are powered up at the start and down at the
+- TX gain is -0.75..89 dB (89.75..0 dB attenuation): SoapyPlutoSDR's 0..89 and the chip's last 0.75 dB. The LOs are powered up at the start and down at the
   end: SoapyPlutoSDR leaves both down when it closes, and the transmitter then sends nothing.
 - The receiver shares each chunk with a helper thread on the other core: the forward FFTs split in half, the
   channels a third and two thirds; the bursts go to the sinks on the loop's thread. The IIO buffer is copied out

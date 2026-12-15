@@ -932,7 +932,10 @@ idle downlink, and the records' slot times come from a burst of it the SDR hears
 one is heard). A simplex hotspot has one transceiver and no CACH: an `outbound` or a `bench_repeater` there is
 `unsupported`, naming that. The frequencies are `--bench-tx`'s. On an SDR the job transmits at `--tx-power`, or
 lower when it asks a `power_dbm` under that (and under `bench.tx.max_dbm`): the SDR's gain turns down by the
-difference for the job, down to the device's least gain, and the log says the dBm. A `power` 0-255 isn't applied on
+difference for the job, down to the device's least gain (a Pluto's 89.75 dB of attenuation), then the samples scale
+down for up to 30 dB more (squelch and sensitivity tests; a Pluto at +7 dBm reaches -112.75 dBm). The log says the
+dBm; the `started` record's note says when the samples take part of it, and the least it sends when a `power_dbm`
+is under that. A `power` 0-255 isn't applied on
 an SDR (a job naming no power asks 0), and the note says so. A job's `dev_scale` sets the modulator's deviation
 when the job takes the transmitter, and it goes back to 1.0 once what the job queued has gone out. The ESP32 boards run no repeater jobs (`unsupported`).
 
