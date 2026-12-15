@@ -1124,7 +1124,7 @@ bench's radios may run, as `fsk4` fields:
 | M17 | `shape` `rrc`, `rolloff` 0.5, `dev_hz` 2400 |
 | D-STAR (GMSK) | `shape` `gauss`, `bt` 0.5, `bits` 1, `dev_hz` 1200 (the `gauss` defaults) |
 | dPMR | `shape` `rrc`, `baud` 2400, `dev_hz` 1050 |
-| YSF | 4800 baud 4FSK: `shape` and `dev_hz` from its spec (not yet checked on the bench) |
+| YSF | `shape` `rrc`, `dev_hz` 2700; `rx` `sync` `D471C9634D` (checked both ways with a commercial portable on a Pluto, 2026-12-14) |
 
 NXDN sent as `rrc` (the unshaped pulse) still works, but behind NXDN's receive filter it carries intersymbol
 interference (about 11% EVM, against 1.5% for `nxdn`): a stress test, not what a radio sends.
