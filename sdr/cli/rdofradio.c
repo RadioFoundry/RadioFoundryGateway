@@ -4719,6 +4719,8 @@ static void bench_start(void)
 #endif
     if (R.mmdvm) { /* the modem transmits DMR only: no signal modes */
         p.sig_open = NULL, p.sig_state = NULL, p.sig_close = NULL;
+        /* nor a carrier off its frequency: an offset job is refused (unsupported) before it starts, not after */
+        p.tx_offset = NULL;
         p.station = bl_station, p.cannot = bl_cannot;
         p.rpt_own_rx = true; /* the repeater job hears on the modem's own receiver */
 #if RDOF_RUST

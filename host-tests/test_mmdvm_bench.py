@@ -113,6 +113,12 @@ try:
                                                       "src": 1, "dst": 2, "listen_after": 0}, "wait_max": 10}, 12)
     check(any(x.get("exit") == 0 for x in out), f"csbk: {out}")
     check("TX" in r.modem(), "the modem sent the csbk")
+    # a carrier offset: refused before anything starts (bench-api.md 14.3), not a job that starts and exits 1
+    out = r.ask({"op": "run", "session": sid, "job": {"tool": "bench_tx", "cmd": "csbk", "freq": 438.6, "cc": 1,
+                                                      "src": 1, "dst": 2, "listen_after": 0, "offset_hz": 500},
+                 "wait_max": 10}, 12)
+    check(out[-1].get("code") == "unsupported" and not any("started" in x for x in out[:-1]),
+          f"an offset job on the modem: {out}")
     # a tune with a gain, on a device that sets it, and its release
     out = r.ask({"op": "tune", "session": sid, "center": 438.1, "gain": 25.0, "taps": [438.2]}, 10)
     check("tuned" in out[-1] and out[-1]["tuned"]["window"]["gain"] is not None, f"tune with a gain: {out}")
