@@ -356,6 +356,34 @@ static void core(void)
     }
     CHECK(!lost.m.fit_ok && nc_clock_rate(&lost, &rate, &skew, &learned) && !learned && fabs(rate - 10e-6) < 0.5e-6,
           "after a step: the rate %.3f ppm kept, not learned (fit_ok %d)", rate * 1e6, lost.m.fit_ok);
+    // ...and with a temperature table, the table's rate at the die's temperature, not the held one
+    static nc_clock_t tab;
+    tab = lost;
+    nc_tcal_init(&tab.tcal);
+    nc_tcal_put(&tab.tcal, 52.0, 1.3);
+    tab.die_c = 52.0f;
+    CHECK(nc_clock_rate(&tab, &rate, &skew, &learned) && !learned && fabs(rate - 1.3e-6) < 1e-9 && skew == 0,
+          "no fit: the table's %.3f ppm", rate * 1e6);
+    // A loose fit (NTP over Wi-Fi: references up to 20 ms off the line, as W12-3 saw): a fit, but not a learned rate, never
+    // stored, and the table's rate in its place
+    static nc_clock_t loose;
+    nc_clock_init(&loose, 0, false);
+    nc_tcal_init(&loose.tcal);
+    nc_tcal_put(&loose.tcal, 52.0, 1.3);
+    bool loose_store = false;
+    uint32_t lcg = 12345;
+    for (int i = 0; i <= 20; i++) {
+        lcg = lcg * 1664525u + 1013904223u;
+        int64_t t = 2000000 + i * 120000000LL, noise = (int64_t)(lcg >> 16) % 40001 - 20000;
+        bool st = false;
+        nc_clock_add(&loose, NETCLOCK_SRC_NTP, t, UTC0 + (int64_t)(i * 120000000LL * (1 + 10e-6)) + noise, "x", 52.0f,
+                     &st);
+        loose_store |= st && !loose.tcal_changed;
+    }
+    CHECK(loose.m.fit_ok && loose.m.rate_skew > NC_TCAL_SKEW && !loose_store, "a loose fit (skew %.2f ppm): not stored",
+          loose.m.rate_skew * 1e6);
+    CHECK(nc_clock_rate(&loose, &rate, &skew, &learned) && !learned && fabs(rate - 1.3e-6) < 1e-9,
+          "a loose fit: the table's %.3f ppm, not learned", rate * 1e6);
 
     double q0, q1;
     CHECK(!nc_clock_quality(&none, 0, &q0), "no quality before a reference");

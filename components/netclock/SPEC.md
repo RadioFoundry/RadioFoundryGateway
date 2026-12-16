@@ -298,7 +298,7 @@ Status: `pps_by_gnss` (edges numbered by labels), `gnss_times`, `gnss_refs`, `gn
 
 After `nc_clock_add`, store (`rate_ppb` = `fit_rate`, plus `tcal` if it changed) when
 
-`(rate_learned ∧ rate_n ≥ 8 ∧ |fit_rate − stored| > 0.3e-6 ∧ (never stored ∨ t − last_store > 3600 s)) ∨ table_changed`
+`(rate_learned ∧ rate_n ≥ 8 ∧ skew ≤ 0.3e-6 ∧ |fit_rate − stored| > 0.3e-6 ∧ (never stored ∨ t − last_store > 3600 s)) ∨ table_changed`
 
 The write waits while `netclock_set_store_hold`'s hook says so, 15 min at most: a flash write stops every task not in
 IRAM, and a measurement running then loses its samples.
@@ -381,7 +381,7 @@ Not thread safe; the ESP-IDF glue locks.
 | | `bool nc_clock_takes(const nc_clock_t*, netclock_source_t, int64_t t)` | source rules |
 | | `bool nc_clock_utc(…, int64_t t, int64_t *u)`, `bool nc_clock_offset(…, int64_t t, int64_t u, double *off)` | false before any reference |
 | | `bool nc_clock_rate_settled(const nc_clock_t*)` | learned ∧ `rate_n ≥ 8` |
-| | `bool nc_clock_rate(const nc_clock_t*, double *r, double *skew, bool *learned)` | as `netclock_rate`, in s/s |
+| | `bool nc_clock_rate(const nc_clock_t*, double *r, double *skew, bool *learned)` | as `netclock_rate`, in s/s: learned = `rate_learned ∧ fit_ok ∧ skew ≤ 0.3e-6`; else the table at `die_c` when it has one, else the model's rate (stored or held) |
 | | `void nc_clock_status(const nc_clock_t*, int64_t now, netclock_status_t*)` | tracking fields and log (not NTP, PPS or die fields) |
 | `netclock_pps.h` | `void nc_pps_init(nc_pps_t*)`, `bool nc_pps_edge(nc_pps_t*, int64_t t, bool clock_ok, int64_t clock_u, int64_t *ref_u)` | edge rules |
 | `netclock_tempcal.h` | `nc_settle_init/add/range/ok`, `nc_tcal_init/valid/bin/put/get/find` | table and tracker rules |
