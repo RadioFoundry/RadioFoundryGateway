@@ -345,6 +345,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME rx2_fx_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_fx_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(rx2_fx_bench_e2e PROPERTIES TIMEOUT 120)
+    # a second request's tap added to the first's tune: the first hears on through it
+    add_test(NAME tap_share_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tap_share.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tap_share_e2e PROPERTIES TIMEOUT 120)
     # a tap ending mid-call: none of the call reaches the site's tracker on the borrowed channel
     add_test(NAME tap_end_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tap_end.py
              $<TARGET_FILE:rdofradio>)

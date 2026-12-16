@@ -539,7 +539,11 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   request is using it: `{"note": "tuning the receiver to F MHz for this request"}`, the center an eighth of the rate
   under the frequency (clear of the DC) with a tap on it (a board's tap decodes DMR), then the op as usual; the
   settings come back when the request ends. `"tune": false` refuses instead; while another request uses the window,
-  or another session holds the tune, it is `busy`.
+  or another session holds the tune, it is `busy`. One exception: a request with no session, at a frequency in the
+  window, while another such request's own tune holds it, adds its tap to that tune (`{"note": "tuning the receiver
+  to F MHz for this request (a tap more on another request's tune, the center as it is)"}`). The taps already there
+  stay on their channels, so the requests on them hear on; the tune lasts until the last request on it ends. With
+  no channel left for the tap it is `busy`.
 - So do transmit jobs (`run`'s bench_tx jobs, `outbound`, `tx`) on a frequency past the transmitter's reach around
   the center (`tx_lo_hz`-`tx_hi_hz` in the window, `tx_fs` its stream's rate, `tx_reach_hz` how far from its LO it
   sends a span of carriers: a W12 transmits within 1 MHz of where it receives), and a `run` job that hears (`listen`, `listen_after`) where no channel decodes DMR: the receiver tuned there for the job, back

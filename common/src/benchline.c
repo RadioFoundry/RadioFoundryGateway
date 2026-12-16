@@ -300,6 +300,11 @@ typedef struct {
     double center0;
     int ports0;               /* and the ports it heard on (a switch of them moved both ports' windows too) */
     bool revert_wait;         /* port 1: its tune ended, and its going back to one port waits for port 2's users */
+    /* the taps it asked for (-1: as they were); adding: a request's tap being added to another request's tune (its
+     * taps before it in ntaps0), the window as it is */
+    double taps_hz[RDOF_BL_TAPS];
+    int ntaps, ntaps0;
+    bool adding;
 } tune_t;
 
 struct rdof_bl {
@@ -2297,6 +2302,10 @@ static bool tune_ask(rdof_bl_t *bl, conn_t *c, const rdof_bl_tune_t *t, double n
     T->center0 = w.center_hz;
     T->ports0 = live_ports(&w);
     T->revert_wait = false;
+    T->adding = false;
+    T->ntaps = tt.ntaps > RDOF_BL_TAPS ? RDOF_BL_TAPS : tt.ntaps;
+    for (int i = 0; i < T->ntaps; i++)
+        T->taps_hz[i] = tt.taps_hz[i];
     return true;
 }
 
@@ -2349,10 +2358,16 @@ static void tune_end(rdof_bl_t *bl, int port, double now)
  * (but `except`, the request the tune was for). */
 static void window_changed(rdof_bl_t *bl, int port, bool moved, int except, double now, const char *what)
 {
+    const bool added = !moved && bl->tn[port_of(port) - 1].adding;
     for (int i = 0; i < RDOF_BL_CONNS; i++) {
         conn_t *c = &bl->c[i];
         if (i == except || c->state != C_ACTIVE || (!moved && cport(c) != port_of(port)))
             continue;
+        if (added) { /* a tap added, the window as it was: a request whose channel stays hears on */
+            const int k = c->ch >= 0 ? freq_on(bl, c->freq_hz / 1e6, port) : -1;
+            if (c->ch < 0 || (k >= 0 && bl->f[k].ch == c->ch))
+                continue;
+        }
         if (c->op == OP_BURSTS || c->op == OP_LISTEN)
             bursts_done(bl, c, "retuned", now);
         else if (c->op == OP_CAPTURE || c->op == OP_TRIGGER || c->op == OP_RX)
@@ -2407,6 +2422,13 @@ static void tick_tune_1(rdof_bl_t *bl, int port, double now)
     const int wi = T->wait;
     T->wait = -1;
     conn_t *wc = wi >= 0 && bl->c[wi].state == C_ACTIVE && bl->c[wi].op == OP_TUNE ? &bl->c[wi] : NULL;
+    if (st != 1 && T->adding && st != 0) { /* a tap that couldn't be added: the tune it was for stays */
+        T->adding = false;
+        T->ntaps = T->ntaps0;
+        if (wc)
+            fail(bl, wc, "busy", "%s", why[0] ? why : "the receiver has no channel for another tap");
+        return;
+    }
     if (st != 1) { /* refused (the tune before it stays), or it never came back (then the settings again) */
         if (st == 0)
             snprintf(why, sizeof why, "the receiver didn't come back in %.0f s", RETUNE_MAX_S);
@@ -2423,6 +2445,7 @@ static void tick_tune_1(rdof_bl_t *bl, int port, double now)
     }
     T->tuned = true;
     window_changed(bl, port, moved, wi, now, "was retuned");
+    T->adding = false;
     if (T->untune_after) { /* the owner went meanwhile */
         if (wc)
             fail(bl, wc, "refused", "the session ended");
@@ -2594,6 +2617,33 @@ static bool tune_ports(rdof_bl_t *bl, conn_t *c, int root, rdof_bl_tune_t *t)
     return true;
 }
 
+/* A request with no session, at a frequency in the window, while another such request's own tune holds the port:
+ * its tap added to that tune, the center and the taps there as they are (the requests on them hear on). The tune
+ * then lasts as long as any request on it. False when it can't be shared so (a session's tune, a retune under way,
+ * its taps all used). */
+static bool share_tap(rdof_bl_t *bl, conn_t *c, double mhz, double now)
+{
+    const int ci = (int)(c - bl->c), port = cport(c);
+    tune_t *T = &bl->tn[port - 1];
+    if (c->sess >= 0 || T->sess >= 0 || T->conn < 0 || T->conn == ci || !T->tuned || T->ms_until > 0 ||
+        port_retuning(bl, port) || T->ntaps < 1 || T->ntaps >= RDOF_BL_TAPS)
+        return false;
+    rdof_bl_tune_t t = {.center_hz = NAN, .gain_db = NAN, .ntaps = T->ntaps + 1, .rx_port = port};
+    for (int i = 0; i < T->ntaps; i++)
+        t.taps_hz[i] = T->taps_hz[i];
+    t.taps_hz[T->ntaps] = mhz * 1e6;
+    const int owner = T->conn, n0 = T->ntaps;
+    if (!tune_ask(bl, c, &t, now))
+        return true; /* failed c */
+    T->conn = owner, T->adding = true, T->ntaps0 = n0;
+    c->op = OP_TUNE;
+    c->autotune = true;
+    c->state = C_ACTIVE;
+    emit(bl, c, "{\"note\":\"tuning the receiver%s to %.4f MHz for this request (a tap more on another request's "
+         "tune, the center as it is)\"}", port_name(port), mhz);
+    return true;
+}
+
 /* A request's frequency is outside the window, or has no channel (a trigger, rx, capture, bursts): busy while its
  * port's tune is someone else's; with nothing else using that port's window, a tune of its own there (with or without
  * a session: the request's connection holds it) for as long as the request lasts; else refused. Outside the window
@@ -2606,11 +2656,13 @@ static void outside(rdof_bl_t *bl, conn_t *c, int root, double mhz, const rdof_b
     const tune_t *T = &bl->tn[port - 1];
     if (isfinite(mhz) && rerun_after_tune(bl, c)) /* a retune under way: this asks again when it's done */
         return;
+    const bool in = isfinite(mhz) && mhz * 1e6 >= w->lo_hz && mhz * 1e6 <= w->hi_hz;
+    if (in && bl->p.tune && !(jhas(bl, root, "tune") && !jbool(bl, root, "tune")) && share_tap(bl, c, mhz, now))
+        return;
     if (isfinite(mhz) && tuned_for_other(bl, c)) {
         fail_tuned(bl, c, mhz);
         return;
     }
-    const bool in = isfinite(mhz) && mhz * 1e6 >= w->lo_hz && mhz * 1e6 <= w->hi_hz;
     const char *why = NULL;
     if (!isfinite(mhz) || !bl->p.tune || (jhas(bl, root, "tune") && !jbool(bl, root, "tune")))
         why = "";

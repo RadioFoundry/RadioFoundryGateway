@@ -4940,6 +4940,78 @@ static bool in_window(double center, double f)
     return fabs(f - center) <= 0.4 * R.rate && fabs(f - center) >= 25e3; /* clear of the DC */
 }
 
+/* Another set of taps on the tune in force, the LO and the gain as they are: a tap in both stays on its channel,
+ * untouched (a request on it hears on through the change), the others go back or come. False (and nothing changed)
+ * when the receiver has no channel for one. */
+static bool tap_merge(const double *f, int nf, char *why, size_t cap)
+{
+    bool kept[RDOF_BL_TAPS] = {false};
+    for (int i = 0; i < TU.ntap; i++)
+        for (int j = 0; j < nf; j++)
+            kept[i] |= fabs(CH[TU.tap[i]].freq_hz - f[j]) < 1.0;
+    const int keep[6] = {channel_of(R.rx_hz), channel_of(R.tx_hz), R.tx_ch, R.tx_img, R.echo_ch, R.echo_img};
+    int add[RDOF_BL_TAPS], na = 0;
+    double addf[RDOF_BL_TAPS];
+    for (int j = 0; j < nf; j++) {
+        if (channel_of(f[j]) >= 0)
+            continue; /* heard as it is: a channel, or a tap kept */
+        int c = -1;
+        for (int pass = 0; pass < 2 && c < 0; pass++) /* the site's own only when none is left (the job first) */
+            for (int k = NCH - 1; k >= 0 && c < 0; k--) {
+                bool used = p2_tap_of(k) >= 0 || tap_of(k) >= 0;
+                for (int m = 0; m < 6 && !pass; m++)
+                    used |= keep[m] == k;
+                for (int m = 0; m < na; m++)
+                    used |= add[m] == k;
+                if (!used)
+                    c = k;
+            }
+        if (c < 0) {
+            snprintf(why, cap, "%d taps: the receiver has %d channels%s", nf, NCH, P2.fx && P2.ntap ? " (port 2's "
+                     "taps hold some)" : "");
+            return false;
+        }
+        addf[na] = f[j], add[na++] = c;
+    }
+    int back[RDOF_BL_TAPS], nb = 0, n = 0;
+    pthread_mutex_lock(&TU.mu);
+    bool id_used[RDOF_BL_TAPS] = {false};
+    for (int i = 0; i < TU.ntap; i++) {
+        if (!kept[i]) {
+            CH[back[nb++] = TU.tap[i]] = TU.saved[i];
+            continue;
+        }
+        for (int k = 0; k < RDOF_BL_TAPS; k++)
+            id_used[k] |= CH[TU.tap[i]].id == TAP_ID[k];
+        TU.tap[n] = TU.tap[i], TU.saved[n] = TU.saved[i], n++;
+    }
+    for (int a = 0; a < na; a++) {
+        const int c = add[a];
+        int k = 0;
+        while (k < RDOF_BL_TAPS - 1 && id_used[k])
+            k++;
+        id_used[k] = true;
+        TU.saved[n] = CH[c];
+        TU.tap[n++] = c;
+        CH[c].freq_hz = addf[a];
+        CH[c].cc = -1;
+        CH[c].id = TAP_ID[k];
+    }
+    TU.ntap = n;
+    pthread_mutex_unlock(&TU.mu);
+    for (int i = 0; i < nb; i++)
+        chan_point(back[i]);
+    for (int a = 0; a < na; a++)
+        chan_point(add[a]);
+    char line[300];
+    int ln = snprintf(line, sizeof line, "%d tap%s", TU.ntap, TU.ntap == 1 ? "" : "s");
+    for (int i = 0; i < TU.ntap && ln > 0 && (size_t)ln < sizeof line; i++)
+        ln += snprintf(line + ln, sizeof line - (size_t)ln, "%s %.4f MHz on channel %d", i ? "," : ":",
+                       CH[TU.tap[i]].freq_hz / 1e6, TU.tap[i]);
+    say("bench: the receiver's taps changed, the others as they are: %s\n", line);
+    return true;
+}
+
 static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
 {
     double f[RDOF_BL_TAPS];
@@ -4950,6 +5022,13 @@ static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
     else
         for (int i = 0; i < t->ntaps && i < RDOF_BL_TAPS; i++)
             f[nf++] = t->taps_hz[i];
+    if (TU.on && t->ntaps > 0 && isnan(t->center_hz) && isnan(t->gain_db) && !t->ports) {
+        bool fit = true; /* the taps alone change: the ones kept stay untouched */
+        for (int i = 0; i < nf; i++)
+            fit &= in_window(R.rx.center_hz, f[i]);
+        if (fit)
+            return tap_merge(f, nf, why, cap);
+    }
     /* the gain this tune leaves: the one asked, the last tune's for "as it is", NAN for the settings' */
     const double gain_now = TU.gained ? TU.gain_db : NAN;
     const double want_gain = isfinite(t->gain_db) && t->gain_db != RDOF_BL_TUNE_AUTO ? t->gain_db
