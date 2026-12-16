@@ -5446,17 +5446,20 @@ static void edge_poll(void)
             "power (a radio keying meanwhile can put it a slot late)\n", EB.hz / 1e6);
         return;
     }
-    /* a channel no one needs now: not the site's repeater or transceiver, not the job's RX, not a tap; the last first */
-    const int keep[7] = {channel_of(R.rx_hz), channel_of(R.tx_hz), R.tx_ch, R.tx_img, R.echo_ch, R.echo_img,
-                         channel_of(EB.rx_hz)};
-    int c = NCH - 1;
-    for (; c >= 0; c--) {
-        bool used = tap_of(c) >= 0 || p2_tap_of(c) >= 0 || c >= RDOF_CHZFX_MAX_CH;
-        for (int k = 0; k < 7; k++)
-            used |= keep[k] == c;
-        if (!used)
-            break;
-    }
+    /* a channel no one needs now: not the site's repeater or transceiver, not a tap; the last first. None (a Pluto
+       running two channels, the job's RX and the TX's image): one of the site's own, never the job's RX, until the
+       edge (a second or so; the job's slots come first) */
+    const int keep[6] = {channel_of(R.rx_hz), channel_of(R.tx_hz), R.tx_ch, R.tx_img, R.echo_ch, R.echo_img};
+    const int job_rx = channel_of(EB.rx_hz);
+    int c = -1;
+    for (int pass = 0; pass < 2 && c < 0; pass++)
+        for (int k = NCH - 1; k >= 0 && c < 0; k--) {
+            bool used = k == job_rx || tap_of(k) >= 0 || p2_tap_of(k) >= 0 || k >= RDOF_CHZFX_MAX_CH;
+            for (int m = 0; m < 6 && !pass; m++)
+                used |= keep[m] == k;
+            if (!used)
+                c = k;
+        }
     if (c < 0) {
         say("bench: no channel to borrow for the job's TX %.4f MHz: its key-up's edge from every channel's power (a "
             "radio keying meanwhile can put it a slot late)\n", EB.hz / 1e6);
