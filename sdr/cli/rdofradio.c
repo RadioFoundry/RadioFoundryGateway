@@ -1148,6 +1148,7 @@ static struct {
     /* a tx op's fsk4 with "air" (bl_air_open): the frames in air_in played as a parrot's call (mrelay's load), plays
        times in one key-up; nothing heard is relayed or held */
     bool air, air_done;
+    double air_polled; /* the last GET_STATUS after its frames were all handed over */
     size_t air_n;
     int air_plays;
 #endif
@@ -4299,7 +4300,7 @@ static int bl_air_open(void *ctx, const char *air, uint32_t freq_hz, rdof_bench_
         BR.cfg = (rdof_bl_rpt_cfg_t){.rx_hz = freq_hz, .tx_hz = freq_hz, .power = power, .mode = air_mode_of(air)};
         BR.ready = BR.failed = false;
         BR.nev = BR.nwake = 0;
-        BR.air = true, BR.air_done = false;
+        BR.air = true, BR.air_done = false, BR.air_polled = 0;
         memcpy(air_in, b, n);
         BR.air_n = n, BR.air_plays = plays;
     }
@@ -4351,7 +4352,7 @@ static bool mr_send(uint8_t cmd, const uint8_t *p, size_t n)
 #endif
 
 /* The main loop's turn (POLL_S): true while a repeater job has the modem (the transceiver isn't polled). */
-#define RDOF_AIR_TAIL_S 0.3
+#define RDOF_AIR_TAIL_S 3.0
 
 static bool bench_rpt_poll(double now)
 {
@@ -4537,12 +4538,18 @@ static bool bench_rpt_poll(double now)
             if (h.end && !air)
                 br_on_key(&R, false);
         }
-        /* an air job is done when its last frame has left: its air time after the playback's start, and the
-           modem's own key-up delay (SET_CONFIG's tx_delay, 100 ms) with some margin */
-        if (air && BR.relay.play_end > 0 && now >= BR.relay.play_end + RDOF_AIR_TAIL_S) {
-            pthread_mutex_lock(&BR.mu);
-            BR.air_done = true;
-            pthread_mutex_unlock(&BR.mu);
+        /* an air job is done when its last frame has left: the modem unkeyed after all of them were handed over. It
+           sends them later than their air time from the playback's start says (an MMDVM_HS's key-up put the first
+           YSF sync 600 ms after the carrier, 2026-12-16), so ask it, 5 times a second, RDOF_AIR_TAIL_S at most */
+        if (air && BR.relay.play_end > 0 && now >= BR.relay.play_end && now - BR.air_polled >= 0.2) {
+            BR.air_polled = now;
+            rdof_mmdvm_status_t st;
+            const bool idle = rdof_modem_status(&R.client, &st) && !st.transmitting;
+            if (idle || now >= BR.relay.play_end + RDOF_AIR_TAIL_S) {
+                pthread_mutex_lock(&BR.mu);
+                BR.air_done = true;
+                pthread_mutex_unlock(&BR.mu);
+            }
         }
         return true;
     }

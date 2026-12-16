@@ -1191,8 +1191,8 @@ preamble, then `tx_delay`). Refused before anything keys: any of `shape`, `baud`
 (`unsupported`: the modem does its own); `fsk4` with no `air` (`unsupported`); hex that isn't whole frames of the air
 (`bad_request`, naming the frame and its byte offset); more than the modem's player holds (about 120 KB of frames).
 The frames go to the modem as they're due, each one 200 ms before the one ahead of it starts on the air, so its
-queue never runs dry. `done` adds `air`, `bytes` and `repeat`; `on_air_s` runs from the key-up to 0.3 s past the
-last frame's end.
+queue never runs dry. `done` adds `air`, `bytes` and `repeat`, once the modem says it has unkeyed (3 s past the
+frames' air time at most): an MMDVM_HS puts its first YSF sync about 600 ms after its carrier comes up.
 
 ```
 {"op":"tx","mode":"fsk4","air":"ysf","freq":461.0375,"repeat":4,"hex":"d471c9634d..."}
