@@ -10188,12 +10188,26 @@ int main(int argc, char **argv)
                         R.cal = 0, R.cal_tries = 0;
                         R.ring_ref = -1; /* the ring's floor taken again against this */
                     } else if (BR.active && BR.cal) {
-                        /* a repeater job's first key-up, heard in the receiver's band: its inbound slots follow it */
-                        R.m.tx_late48 = path48 = (at - R.onset) * 48000 / (int64_t)rate;
+                        /* a repeater job's first key-up, heard in the receiver's band: its inbound slots follow it.
+                           The edge is looked for from the key-up on, so a wrong one is late: a whole number of slots
+                           past the path last measured is something else (a radio's burst on the input, a later point
+                           of the outbound), and the path stays; one that many slots early was the right one, the path
+                           before it late (2026-12-15, D890 jobs at 630 and 690 ms against 600 put every inbound burst
+                           on the other slot) */
+                        const int64_t got48 = (at - R.onset) * 48000 / (int64_t)rate;
+                        const double off = (double)(got48 - path48) / 48.0;
+                        const double slots = round(off / 30.0);
                         BR.cal = false;
-                        atomic_store(&late_rebase, 1);
-                        say("bench: the job's transmit path is %.2f ms past its place\n",
-                            1e3 * (double)(at - R.onset) / rate);
+                        if (path48 >= 0 && off > 15 && fabs(off - 30 * slots) < 3) {
+                            say("bench: the job's transmit path reads %.2f ms past its place, %.0f slot%s past the "
+                                "%.2f ms last measured: that is kept\n", (double)got48 / 48.0, slots,
+                                slots == 1 ? "" : "s", (double)path48 / 48.0);
+                        } else {
+                            R.m.tx_late48 = path48 = got48;
+                            atomic_store(&late_rebase, 1);
+                            say("bench: the job's transmit path is %.2f ms past its place\n",
+                                1e3 * (double)(at - R.onset) / rate);
+                        }
                     } else if (BO.active && !BO.mapped) {
                         /* an outbound's key-up: its modem samples on the receiver's timeline */
                         const double t = bl_sc_utc(NULL, (uint64_t)at);
