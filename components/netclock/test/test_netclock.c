@@ -345,6 +345,17 @@ static void core(void)
     CHECK(nc_clock_rate_settled(&c), "settled");
     CHECK(nc_clock_rate(&c, &rate, &skew, &learned) && learned && fabs(rate - 10e-6) < 0.5e-6 && skew >= 0 &&
               skew < 0.1e-6, "the learned rate %.3f ppm, skew %.4f", rate * 1e6, skew * 1e6);
+    // The clock steps (references a second off, NC_STEP_CONFIRM of them): the fit is gone, the rate stays, and it's no
+    // longer the learned kind (its error isn't the old fit's skew)
+    static nc_clock_t lost;
+    lost = c;
+    for (int i = 21; i <= 24; i++) {
+        int64_t t = 2000000 + i * 120000000LL;
+        nc_clock_add(&lost, NETCLOCK_SRC_NTP, t, UTC0 + 2000400 + (int64_t)(i * 120000000LL * (1 + 10e-6)), "x", NAN,
+                     NULL);
+    }
+    CHECK(!lost.m.fit_ok && nc_clock_rate(&lost, &rate, &skew, &learned) && !learned && fabs(rate - 10e-6) < 0.5e-6,
+          "after a step: the rate %.3f ppm kept, not learned (fit_ok %d)", rate * 1e6, lost.m.fit_ok);
 
     double q0, q1;
     CHECK(!nc_clock_quality(&none, 0, &q0), "no quality before a reference");
@@ -442,6 +453,35 @@ static void pps_edges(void)
     nc_pps_hint(&p, 1000000, UTC0 / 1000000);
     CHECK(!nc_pps_edge(&p, 1500000, false, 0, &ref) && p.by_hint == 0 && p.unlabeled == 1, "off the grid");
     CHECK(!nc_pps_edge(&p, 500000, false, 0, &ref) && p.by_hint == 0, "before the labeled edge");
+}
+
+// The receiver's labels checked: its lag learned, a burst off it names no edge; NTP's whole seconds taken twice
+static void gnss_labels(void)
+{
+    nc_gnss_t g;
+    nc_gnss_init(&g);
+    int ok = 0;
+    for (int i = 0; i < 20; i++) {
+        ok += nc_gnss_lag(&g, 820000 + (i % 3) * 20000);
+    }
+    CHECK(ok == 20 && fabs(g.lag_us - 840000) < 15000, "the lag learned: %.0f us", g.lag_us);
+    // late past the next pulse: 1.05 s after its own, 50 ms after the next one
+    CHECK(!nc_gnss_lag(&g, 50000) && g.rejected == 1, "a burst after the next pulse names none");
+    CHECK(nc_gnss_lag(&g, 990000) && g.rejected == 1, "a late one before the next pulse still names its own");
+    // a lag that changed for good: learned again after NC_GNSS_LAG_RESET off in a row
+    for (int i = 0; i < NC_GNSS_LAG_RESET; i++) {
+        nc_gnss_lag(&g, 100000);
+    }
+    CHECK(g.n == 0 && nc_gnss_lag(&g, 100000), "a new lag: learned again");
+
+    // NTP a second ahead of the clock, twice: the labels take +1 s; once, or not whole seconds, nothing
+    nc_gnss_init(&g);
+    CHECK(!nc_gnss_ntp(&g, 999600) && g.fix_s == 0, "once: waits");
+    CHECK(nc_gnss_ntp(&g, 1003700) && g.fix_s == 1 && g.fixes == 1, "twice: labels +1 s");
+    CHECK(!nc_gnss_ntp(&g, 6000) && !nc_gnss_ntp(&g, -4000) && g.fix_s == 1, "in step: unchanged");
+    CHECK(!nc_gnss_ntp(&g, 600000) && !nc_gnss_ntp(&g, 600000) && g.fix_s == 1, "600 ms: no whole second, nothing");
+    CHECK(!nc_gnss_ntp(&g, -1000300) && !nc_gnss_ntp(&g, 5000) && g.fix_s == 1, "not twice in a row: nothing");
+    CHECK(!nc_gnss_ntp(&g, -998000) && nc_gnss_ntp(&g, -1001000) && g.fix_s == 0, "back: -1 s");
 }
 
 // NTP for the first hour, then a pulse per second (2 us stamp jitter) for 2 h, then the pulse stops: the error
@@ -1106,6 +1146,7 @@ int main(void)
     ntp();
     core();
     pps_edges();
+    gnss_labels();
     model_runs();
     tcal();
     model_edges();

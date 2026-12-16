@@ -363,7 +363,7 @@ static void pps_start(void)
 
 static uint32_t s_gnss_times, s_gnss_refs;
 static int64_t s_gnss_last_us;
-static double s_gnss_lag_us = NAN;  // the burst's start after its pulse, averaged
+static nc_gnss_t s_gnss;  // the burst's lag after its pulse, and the labels' correction from NTP (under s_mux)
 
 void netclock_gnss_time(int64_t start_us, int64_t utc_s)
 {
@@ -373,11 +373,12 @@ void netclock_gnss_time(int64_t start_us, int64_t utc_s)
     // The burst follows the pulse that started its second: that edge is utc_s.
     const int64_t e = s_pps_last_us, lag = start_us - e;
     if (e && lag > 0 && lag < 1000000) {
-        s_gnss_lag_us = isnan(s_gnss_lag_us) ? (double)lag : s_gnss_lag_us + ((double)lag - s_gnss_lag_us) / 16;
         taskENTER_CRITICAL(&s_mux);
-        s_hint_t = e;
-        s_hint_sec = utc_s;
-        s_hint_new = true;
+        if (nc_gnss_lag(&s_gnss, lag)) {  // else it followed another pulse than the latest: it names none
+            s_hint_t = e;
+            s_hint_sec = utc_s + s_gnss.fix_s;
+            s_hint_new = true;
+        }
         taskEXIT_CRITICAL(&s_mux);
         return;
     }
@@ -386,9 +387,12 @@ void netclock_gnss_time(int64_t start_us, int64_t utc_s)
     if ((s_gnss_times - 1) % CONFIG_NETCLOCK_GNSS_EVERY) {
         return;
     }
-    const double lag_us = isnan(s_gnss_lag_us) ? CONFIG_NETCLOCK_GNSS_LAG_MS * 1000.0 : s_gnss_lag_us;
+    taskENTER_CRITICAL(&s_mux);
+    const double lag_us = s_gnss.n ? s_gnss.lag_us : CONFIG_NETCLOCK_GNSS_LAG_MS * 1000.0;
+    const int32_t fix = s_gnss.fix_s;
+    taskEXIT_CRITICAL(&s_mux);
     bool ignored = false;
-    add_reference(NETCLOCK_SRC_GNSS, start_us - (int64_t)lag_us, utc_s * 1000000, NULL, &ignored);
+    add_reference(NETCLOCK_SRC_GNSS, start_us - (int64_t)lag_us, (utc_s + fix) * 1000000, NULL, &ignored);
     if (!ignored) {
         s_gnss_refs++;
     }
@@ -422,7 +426,11 @@ void netclock_status(netclock_status_t *out)
     out->no_majority = s_no_majority;
     out->gnss_times = s_gnss_times;
     out->gnss_refs = s_gnss_refs;
-    out->gnss_lag_ms = (float)(s_gnss_lag_us / 1000);
+    taskENTER_CRITICAL(&s_mux);
+    out->gnss_lag_ms = s_gnss.n ? (float)(s_gnss.lag_us / 1000) : NAN;
+    out->gnss_off_lag = s_gnss.rejected;
+    out->gnss_fix_s = s_gnss.fix_s;
+    taskEXIT_CRITICAL(&s_mux);
     out->gnss_last_s = s_gnss_last_us ? (int32_t)((now - s_gnss_last_us) / 1000000) : -1;
     out->pps_gpio = -1;
 #if CONFIG_NETCLOCK_PPS_GPIO >= 0
@@ -594,6 +602,17 @@ static void ntp_task(void *arg)
             bool had = false;
             int bi = nc_combine(s_src, s_n, offset_vs_model, NULL, &t, &u, &had);
             if (bi >= 0) {
+                // While the pulse leads, NTP checks the receiver's whole seconds (nc_gnss_ntp)
+                int64_t c = 0;
+                taskENTER_CRITICAL(&s_mux);
+                const bool pps = s_clock.source == NETCLOCK_SRC_PPS && nc_clock_utc(&s_clock, t, &c);
+                const bool fixed = pps && nc_gnss_ntp(&s_gnss, u - c);
+                const int32_t fix = s_gnss.fix_s;
+                taskEXIT_CRITICAL(&s_mux);
+                if (fixed) {
+                    ESP_LOGW(TAG, "NTP puts the clock %.3f s off the receiver's seconds: its labels now %+d s",
+                             (double)(u - c) / 1e6, (int)fix);
+                }
                 add_reference(NETCLOCK_SRC_NTP, t, u, s_src[bi].name, NULL);
             } else if (had) {
                 s_no_majority++;

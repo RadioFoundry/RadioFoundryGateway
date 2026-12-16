@@ -174,8 +174,11 @@ bool nc_clock_rate_settled(const nc_clock_t *c)
 
 bool nc_clock_rate(const nc_clock_t *c, double *rate, double *skew, bool *learned)
 {
-    *learned = c->m.rate_learned;
-    if (!*learned && !c->rate_from_store) {
+    // Learned: fitted this boot, and the fit still holds. A rate fitted once and then held through hours of failed
+    // fits (the clock stepping a second and back) is the stored kind: its error isn't the old fit's skew. A W12's
+    // board rate sat 1.3 ppm off for hours while it claimed 0.19 (2026-12-16).
+    *learned = c->m.rate_learned && c->m.fit_ok;
+    if (!c->m.rate_learned && !c->rate_from_store) {
         return false;
     }
     *rate = c->m.rate;

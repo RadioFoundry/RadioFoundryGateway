@@ -275,15 +275,24 @@ Missed pulses are fine when the labels agree (`n > 1`). Numbering needs the rece
 The app gives each second's time from the receiver: `start_us`, the local time the burst of sentences carrying it
 began, and `utc_s`, its whole UTC second (only from a receiver with a fix; `components/gnss` does this).
 
-- With `NETCLOCK_PPS_GPIO` and an edge `e` with `0 < start_us − e < 1 s`: the burst follows the pulse that began
-  its second, so `nc_pps_hint(e, utc_s)` goes to the PPS task (applied before its next edge), and the lag
-  `start_us − e` is averaged (1/16 a step) into `gnss_lag_ms`. Nothing else: the pulse makes the references.
+- With `NETCLOCK_PPS_GPIO` and an edge `e` with `0 < start_us − e < 1 s`: the lag `start_us − e` goes to
+  `nc_gnss_lag`. The first 8 are averaged into the learned lag (`gnss_lag_ms`); after that one within 250 ms of it
+  is averaged in (1/16 a step) and the burst follows the pulse that began its second, so
+  `nc_pps_hint(e, utc_s + fix_s)` goes to the PPS task (applied before its next edge). One further off came after
+  the next pulse (a burst late past it would name that edge with the second before: the clock stepped a second and
+  back every few minutes, and the rate fit never finished; a W12 whose bursts trail its pulse by 820 ms): it names
+  no edge (`gnss_off_lag`). 30 off in a row: the receiver's lag changed, and it is learned again. Nothing else: the
+  pulse makes the references.
 - Otherwise (no pulse within the second): every `NETCLOCK_GNSS_EVERY`-th call (16; the first one too) is a
-  reference with source GNSS at `start_us − lag` (the measured lag, or `NETCLOCK_GNSS_LAG_MS` when no pulse was
-  ever seen), UTC `utc_s·1e6`. Good to the burst's timing: some ms with the lag measured.
+  reference with source GNSS at `start_us − lag` (the learned lag, or `NETCLOCK_GNSS_LAG_MS` when no pulse was
+  ever seen), UTC `(utc_s + fix_s)·1e6`. Good to the burst's timing: some ms with the lag measured.
+- A receiver whose bursts all come a second late (a true lag over 1 s, seen as a short one) passes the gate.
+  While the pulse leads, each NTP poll's majority (`u`, at `t`) is checked against the clock: `nc_gnss_ntp(u −
+  clock(t))`. Within 200 ms of a nonzero whole number of seconds `k`, twice in a row (the same `k`), `fix_s += k`
+  (logged), and the labels carry it from then on (`gnss_fix_s`); NTP never sets the clock while the pulse leads.
 
 Status: `pps_by_gnss` (edges numbered by labels), `gnss_times`, `gnss_refs`, `gnss_lag_ms` (null until measured),
-`gnss_last_s` (−1 never).
+`gnss_off_lag`, `gnss_fix_s`, `gnss_last_s` (−1 never).
 
 ### Storing the rate
 

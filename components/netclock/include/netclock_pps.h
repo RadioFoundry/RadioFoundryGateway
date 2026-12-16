@@ -45,6 +45,32 @@ void nc_pps_hint(nc_pps_t *p, int64_t edge_t_us, int64_t utc_sec);
 
 bool nc_pps_edge(nc_pps_t *p, int64_t t_us, bool clock_ok, int64_t clock_utc_us, int64_t *ref_utc_us);
 
+// The receiver's labels, checked. Its NMEA burst for a second follows that second's pulse by a lag of its own (tens
+// of ms on one W12's L76K, 820 ms on another's). A burst late past the next pulse would name that one with the
+// second before: the clock stepped a second and back every few minutes, and the rate fit never finished. So the lag
+// is learned, and a burst far off it names no edge. A receiver whose bursts are all a second late (lag over 1 s,
+// seen as a short one) passes that: NTP, good to tens of ms, says so, and the labels take the whole seconds it
+// says (twice in a row) from then on.
+#define NC_GNSS_LAG_TOL_US 250000  // a burst this far off the learned lag followed another pulse
+#define NC_GNSS_LAG_LEARN  8       // bursts taken as they come before the gate
+#define NC_GNSS_LAG_RESET  30      // this many off in a row: the receiver's lag changed, learn it again
+#define NC_GNSS_FIX_US     200000  // NTP's offset within this of whole seconds names a label error
+
+typedef struct {
+    double lag_us;           // learned (after NC_GNSS_LAG_LEARN), the burst's start after its pulse
+    uint32_t n, off_run;     // bursts learned; off the lag in a row
+    uint32_t rejected;       // bursts that named no edge
+    int32_t fix_s;           // whole seconds added to the receiver's labels
+    int32_t fix_pending;     // what the last NTP poll said, waiting for the next
+    uint32_t fixes;          // times fix_s changed
+} nc_gnss_t;
+
+void nc_gnss_init(nc_gnss_t *g);
+// A burst lag_us after the latest pulse: true if it follows that pulse (it may name it)
+bool nc_gnss_lag(nc_gnss_t *g, int64_t lag_us);
+// NTP's majority, less the clock (us), at a poll while the pulse leads: true if fix_s changed
+bool nc_gnss_ntp(nc_gnss_t *g, int64_t ntp_minus_clock_us);
+
 #ifdef __cplusplus
 }
 #endif
