@@ -742,10 +742,12 @@ static struct {
     uint32_t port2;          /* the channels on receive port 2 (a block with two inputs): port 2's taps */
     bool dirty;              /* inc or port2 changed: to the block after the receiver's turn */
     bool cal;                /* channel 0 on the duplex calibration's pulse */
+    int edge_ch;             /* a repeater job's key-up edge looked for on its transmit channel alone (-1: none) */
     bool have0;
     uint32_t seq0, expect;   /* the first frame's number, the next one's */
     rdof_iq16_t *y;          /* the last read's output instants (zeros for lost ones), C samples each */
-    float *pw;               /* each one's power: the strongest channel's (channel 0's while calibrating) */
+    float *pw;               /* each one's power: the strongest channel's (channel 0's while calibrating, edge_ch's
+                                while a repeater job looks for its key-up) */
     bool *fl;                /* each one's a lost one's zeros */
     long long nall, base;    /* instants so far, as the receiver counts them; the last read's first one's */
     struct fx_nco {          /* a channel's NCO offset (wideband Hz from the center) as the bench reads it: the one */
@@ -758,7 +760,7 @@ static struct {
     uint32_t status;         /* STATUS at the last read */
     long ovf;                /* overflow bits seen set (STATUS IN_OVF, DMA_OVF) */
     double t_rx;             /* seconds the last read spent in the receiver */
-} FX = {.addr = FX_ADDR};
+} FX = {.addr = FX_ADDR, .edge_ch = -1};
 
 /* Two receive ports with --fpga-chz (rdof/sdr/dualport.h, Rust): a port-1 tune's "ports": [1, 2] stops the block and
  * streams both ports' plain samples (rdofradio_iio.c rx_dual). The float channelizer does the block's work on port 1
@@ -4020,6 +4022,7 @@ static bool ms_send(void *ctx, int64_t at48, const uint8_t burst[33], int64_t *p
  * one off, 2026-11-08) */
 static atomic_int late_rebase;
 static int64_t path48 = -1; /* the transmit path's delay last measured from a key-up's edge (48 kS/s), -1: none yet */
+static bool path48_clean;  /* measured on the transmit channel alone (a calibration's, or a job's with FX.edge_ch) */
 
 /* The transmit path's delay moved by d48: the SDR modem's tx_late48, or the MMDVM path's lead. */
 static void ms_late(int64_t d48)
@@ -4316,6 +4319,12 @@ static bool bench_rpt_poll(double now)
         /* the inbound slots follow the transmit path's delay: the first key-up's edge in what's received sets it */
         BR.late48 = R.m.tx_late48;
         BR.cal = true;
+        /* the edge on the job's transmit channel alone: the strongest channel's power is a radio's bursts on the
+           input when one keys meanwhile (2026-12-15: D890 wake-ups put the edge 1 to 3 slots late) */
+        FX.edge_ch = FX.on ? channel_of(cfg.tx_hz) : -1;
+        if (FX.on && FX.edge_ch < 0)
+            say("bench: no receiver channel on the job's TX %.4f MHz: its key-up's edge from every channel's power "
+                "(a radio keying meanwhile can put it a slot late)\n", cfg.tx_hz / 1e6);
         /* until this job's own edge (missed when something else in the band raised the power before it): the path as
            last measured, not the site's tracked value, which can be a slot out */
         if (path48 >= 0)
@@ -4351,7 +4360,7 @@ static bool bench_rpt_poll(double now)
                 (long long)BR.relay.calls, (long long)BR.relay.lost, (long long)BR.relay.played,
                 (long long)BR.relay.dropped);
             pthread_mutex_lock(&BR.mu);
-            BR.active = false, BR.nev = 0, BR.want = 0;
+            BR.active = false, BR.nev = 0, BR.want = 0, FX.edge_ch = -1;
             bench_power_off();
             pthread_mutex_unlock(&BR.mu);
             owner_resume(true);
@@ -4365,7 +4374,7 @@ static bool bench_rpt_poll(double now)
         if (BR.rx_ch >= 0)
             rdof_sdr_rx_set_cc(&R.rx, BR.rx_ch, CH[BR.rx_ch].cc);
         pthread_mutex_lock(&BR.mu);
-        BR.active = false, BR.nev = 0, BR.want = 0;
+        BR.active = false, BR.nev = 0, BR.want = 0, FX.edge_ch = -1;
         bench_power_off();
         pthread_mutex_unlock(&BR.mu);
         owner_resume(true);
@@ -6282,7 +6291,9 @@ static void fx_put(const rdof_iq16_t *x)
     float p = 0.0f;
     if (x) {
         memcpy(o, x, sizeof *o * (size_t)FX.C);
-        for (int c = 0; c < (FX.cal ? 1 : FX.C); c++) {
+        const int e = FX.edge_ch; /* a racy read: set on the modem's thread, an int */
+        const int c0 = FX.cal ? 0 : e >= 0 && e < FX.C ? e : 0, c1 = FX.cal ? 1 : e >= 0 && e < FX.C ? e + 1 : FX.C;
+        for (int c = c0; c < c1; c++) {
             const float q = (float)x[c].i * x[c].i + (float)x[c].q * x[c].q;
             p = q > p ? q : p;
         }
@@ -10181,6 +10192,7 @@ int main(int argc, char **argv)
                     if (R.cal == 2) {
                         /* the modem's inbound slots follow it: a handheld keeps to what's on the air */
                         R.m.tx_late48 = path48 = (at - R.onset) * 48000 / (int64_t)rate;
+                        path48_clean = true;
                         say("calibration: the transmit path is %.2f ms past its place\n",
                                 1e3 * (double)(at - R.onset) / rate);
                         dev->set_rx_freq(dev, R.rx.center_hz);
@@ -10197,12 +10209,16 @@ int main(int argc, char **argv)
                         const int64_t got48 = (at - R.onset) * 48000 / (int64_t)rate;
                         const double off = (double)(got48 - path48) / 48.0;
                         const double slots = round(off / 30.0);
+                        const bool clean = FX.edge_ch >= 0;
                         BR.cal = false;
-                        if (path48 >= 0 && off > 15 && fabs(off - 30 * slots) < 3) {
-                            say("bench: the job's transmit path reads %.2f ms past its place, %.0f slot%s past the "
-                                "%.2f ms last measured: that is kept\n", (double)got48 / 48.0, slots,
-                                slots == 1 ? "" : "s", (double)path48 / 48.0);
+                        FX.edge_ch = -1;
+                        if (path48 >= 0 && path48_clean && fabs(off) > 15 && fabs(off - 30 * slots) < 3 &&
+                            (!clean || off > 0)) {
+                            say("bench: the job's transmit path reads %.2f ms past its place, %+.0f slot%s from the "
+                                "%.2f ms last measured on its own channel: that is kept\n", (double)got48 / 48.0,
+                                slots, fabs(slots) == 1 ? "" : "s", (double)path48 / 48.0);
                         } else {
+                            path48_clean = clean;
                             R.m.tx_late48 = path48 = got48;
                             atomic_store(&late_rebase, 1);
                             say("bench: the job's transmit path is %.2f ms past its place\n",
