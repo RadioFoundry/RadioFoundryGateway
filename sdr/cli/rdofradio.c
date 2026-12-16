@@ -429,6 +429,7 @@ static void say_log(void *ctx, const char *msg) { say("%s\n", msg); }
 /* ── the transmit writer ───────────────────────────────────────────────────── */
 
 #define GUARD_MARGIN_S 0.006 /* the guard's zeros go in this long before the device's queue would run out */
+#define KEY_HOLD_S 0.06      /* the TX gain's hold past the device's queue after the last keyed sample (key_hold) */
 
 static struct {
     rdof_cf_t buf[RING];
@@ -9915,6 +9916,13 @@ int main(int argc, char **argv)
     }
     const double t_start = now_s();
     double last_poll = 0, keyed_until = -1;
+    /* How long the gain stays up past the last keyed sample written and the ring: the device's own queue (its
+     * buffers and the one being filled), then KEY_HOLD_S so a DMR slot's 32.5 ms gap doesn't take it down. 0.3 s
+     * flat held it through most of a 0.5 s gap between a repeater's beacons, the chip's residual with the zeros 50 dB
+     * under the carrier (a D890, 2026-12-16): no rekey to a radio that goes by quieting. */
+    const double key_hold = dev->tx_block > 0 && dev->tx_nbuf > 0
+                                ? (double)(dev->tx_nbuf + 1) * dev->tx_block / txrate + KEY_HOLD_S
+                                : 0.3;
     long long total = 0;
     int overflows = 0, rx_errors = 0, timeouts = 0;
     double last_read = now_s(); /* when a read last brought samples, or a raw capture had the receiver */
@@ -10141,7 +10149,7 @@ int main(int argc, char **argv)
             pthread_mutex_lock(&W.mu);
             const int64_t ring = W.head - W.tail;
             pthread_mutex_unlock(&W.mu);
-            keyed_until = (double)(txn + ntx + ring) / txrate + 0.3;
+            keyed_until = (double)(txn + ntx + ring) / txrate + key_hold;
             const int cdb = atomic_load(&bench_atten_cdb);
             if (hot && cdb != keyed_cdb) { /* a bench job took or left it while keyed */
                 keyed_cdb = cdb;
