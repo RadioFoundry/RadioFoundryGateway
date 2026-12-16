@@ -1145,10 +1145,16 @@ static struct {
     } fq[16];
     int nfq;
     rdof_mrelay_t relay; /* the main loop's */
+    /* a tx op's fsk4 with "air" (bl_air_open): the frames in air_in played as a parrot's call (mrelay's load), plays
+       times in one key-up; nothing heard is relayed or held */
+    bool air, air_done;
+    size_t air_n;
+    int air_plays;
 #endif
 } BR = {.mu = PTHREAD_MUTEX_INITIALIZER};
 #if RDOF_RUST
 static uint8_t parrot_store[128 * 1024]; /* about 100 s of YSF (123 bytes a 100 ms frame), 3 min of D-STAR */
+static uint8_t air_in[sizeof parrot_store - 4096]; /* the air job's frames as the client sent them */
 #endif
 
 static double wall_s(void);
@@ -3015,8 +3021,8 @@ static const char *bl_cannot(void *ctx, const char *what)
     if (!strcmp(what, "dev_scale"))
         return "an MMDVM modem sets its own deviation: --dev-scale scales the SDR's modulator";
     if (!strcmp(what, "signal_tx"))
-        return "an MMDVM modem's serial protocol sends DMR bursts: no FM, AM or arbitrary I/Q, and the SDR beside it "
-               "only receives";
+        return "an MMDVM modem's serial protocol sends DMR bursts and its own airs' frames (fsk4 with air): no FM, AM "
+               "or arbitrary I/Q, and the SDR beside it only receives";
     if (!strcmp(what, "noise"))
         return "an MMDVM modem's serial protocol sends DMR bursts: no complex baseband to add noise to";
     if (!strcmp(what, "lead"))
@@ -4250,6 +4256,74 @@ static void bl_rpt_close(void *ctx)
     pthread_mutex_unlock(&BR.mu);
 }
 
+#if RDOF_RUST
+static int air_mode_of(const char *air)
+{
+    return !strcmp(air, "ysf") ? RDOF_MODE_YSF : !strcmp(air, "p25") ? RDOF_MODE_P25
+           : !strcmp(air, "nxdn") ? RDOF_MODE_NXDN : -1;
+}
+
+/* fsk4 with "air": b is whole frames of it (mrelay's check), and the player holds them. */
+static const char *bl_air_check(void *ctx, const char *air, const uint8_t *b, size_t n, double *seconds, char *why,
+                                size_t cap)
+{
+    const int m = air_mode_of(air);
+    if (m < 0) {
+        snprintf(why, cap, "air %s: ysf, p25 or nxdn", air);
+        return why;
+    }
+    const int k = rdof_mrelay_check(m, b, n, seconds, why, cap);
+    if (k < 0)
+        return why;
+    if (n > sizeof air_in || n + 2 * (size_t)k > sizeof parrot_store) {
+        snprintf(why, cap, "%zu bytes of frames: the modem's player holds %zu", n, sizeof air_in);
+        return why;
+    }
+    return NULL;
+}
+
+/* The tx op's air job: as a repeater job, which the main loop runs (bench_rpt_poll), with the frames to play. */
+static int bl_air_open(void *ctx, const char *air, uint32_t freq_hz, rdof_bench_power_t power, const uint8_t *b,
+                       size_t n, int plays, char *why, size_t cap)
+{
+    double once = 0;
+    if (bl_air_check(ctx, air, b, n, &once, why, cap))
+        return -1;
+    if (!bench_gates(once * plays, why, cap))
+        return -1;
+    last_job_closes();
+    pthread_mutex_lock(&BR.mu);
+    const bool busy = BR.want || BR.active || BT.want || BT.active || BO.want || BO.active;
+    if (!busy) {
+        BR.want = 1, BR.asked = now_s();
+        BR.cfg = (rdof_bl_rpt_cfg_t){.rx_hz = freq_hz, .tx_hz = freq_hz, .power = power, .mode = air_mode_of(air)};
+        BR.ready = BR.failed = false;
+        BR.nev = BR.nwake = 0;
+        BR.air = true, BR.air_done = false;
+        memcpy(air_in, b, n);
+        BR.air_n = n, BR.air_plays = plays;
+    }
+    pthread_mutex_unlock(&BR.mu);
+    if (busy) {
+        snprintf(why, cap, "the transmitter is still busy with the last job");
+        return 0;
+    }
+    bench_note(power, why, cap);
+    return 1;
+}
+
+/* sig_state for an air job: 2 once the last frame has left the antenna. */
+static int bl_air_state(void *ctx, char *why, size_t cap)
+{
+    pthread_mutex_lock(&BR.mu);
+    const int st = BR.failed ? -1 : BR.air_done ? 2 : 1;
+    if (BR.failed)
+        snprintf(why, cap, "%s", BR.why);
+    pthread_mutex_unlock(&BR.mu);
+    return st;
+}
+#endif
+
 static void br_on_key(void *ctx, bool keyed)
 {
     say("bench: the job's repeater %s\n", keyed ? "keyed" : "unkeyed");
@@ -4277,6 +4351,8 @@ static bool mr_send(uint8_t cmd, const uint8_t *p, size_t n)
 #endif
 
 /* The main loop's turn (POLL_S): true while a repeater job has the modem (the transceiver isn't polled). */
+#define RDOF_AIR_TAIL_S 0.3
+
 static bool bench_rpt_poll(double now)
 {
     if (!BL.bl)
@@ -4294,21 +4370,33 @@ static bool bench_rpt_poll(double now)
 #if RDOF_RUST
         if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25, NXDN, D-STAR or YSF mode: no slots, no color code */
             BR.nfq = 0;
-            if (cfg.rx_hz == cfg.tx_hz) /* D-STAR, YSF (benchjob refuses the others on one frequency) */
+            const bool air = BR.air;
+            if (cfg.rx_hz == cfg.tx_hz) /* D-STAR, YSF (benchjob refuses the others on one frequency), an air job */
                 rdof_mrelay_init_parrot(&BR.relay, cfg.mode, parrot_store, sizeof parrot_store);
             else
                 rdof_mrelay_init(&BR.relay, cfg.mode);
             pthread_mutex_unlock(&BR.mu);
-            const bool ok = rdof_modem_start(&R.client, 1) &&
-                            rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
+            bool ok = rdof_modem_start(&R.client, 1) &&
+                      rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
+            int frames = 0;
+            if (ok && air) { /* the client's frames from now (checked by bl_air_open) */
+                frames = rdof_mrelay_load(&BR.relay, air_in, BR.air_n, BR.air_plays - 1, now);
+                if (frames < 0)
+                    ok = false, snprintf(R.client.error, sizeof R.client.error, "the frames didn't load");
+            }
             pthread_mutex_lock(&BR.mu);
             BR.ready = ok, BR.failed = !ok;
             if (!ok)
                 snprintf(BR.why, sizeof BR.why, "%s", R.client.error);
             pthread_mutex_unlock(&BR.mu);
-            say("bench: a job's %s %s has the transmitter: RX %.4f TX %.4f MHz%s%s\n", mode_name(cfg.mode),
-                BR.relay.store ? "parrot" : "repeater", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
-                ok ? "" : R.client.error);
+            if (air)
+                say("bench: a job's %s frames have the transmitter: %.4f MHz, %d frames %d times%s%s\n",
+                    mode_name(cfg.mode), cfg.tx_hz / 1e6, frames, BR.air_plays, ok ? "" : ": ",
+                    ok ? "" : R.client.error);
+            else
+                say("bench: a job's %s %s has the transmitter: RX %.4f TX %.4f MHz%s%s\n", mode_name(cfg.mode),
+                    BR.relay.store ? "parrot" : "repeater", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
+                    ok ? "" : R.client.error);
             return true;
         }
 #endif
@@ -4364,11 +4452,15 @@ static bool bench_rpt_poll(double now)
             BR.nfq = 0;
             pthread_mutex_unlock(&BR.mu);
             rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE);
-            say("bench: the %s %s heard %lld frames in %lld calls, %lld losses; played back %lld, %lld didn't fit\n",
-                mode_name(BR.cfg.mode), BR.relay.store ? "parrot" : "repeater", (long long)BR.relay.frames,
-                (long long)BR.relay.calls, (long long)BR.relay.lost, (long long)BR.relay.played,
-                (long long)BR.relay.dropped);
+            if (BR.air)
+                say("bench: the %s job sent %lld frames\n", mode_name(BR.cfg.mode), (long long)BR.relay.played);
+            else
+                say("bench: the %s %s heard %lld frames in %lld calls, %lld losses; played back %lld, %lld didn't "
+                    "fit\n", mode_name(BR.cfg.mode), BR.relay.store ? "parrot" : "repeater",
+                    (long long)BR.relay.frames, (long long)BR.relay.calls, (long long)BR.relay.lost,
+                    (long long)BR.relay.played, (long long)BR.relay.dropped);
             pthread_mutex_lock(&BR.mu);
+            BR.air = false;
             BR.active = false, BR.nev = 0, BR.want = 0, FX.edge_ch = -1;
             atomic_store(&EB.want, 2);
             bench_power_off();
@@ -4398,7 +4490,8 @@ static bool bench_rpt_poll(double now)
     const bool failed = BR.failed;
 #if RDOF_RUST
     if (BR.cfg.mode != RDOF_MODE_DMR) {
-        const int nfq = BR.nfq;
+        const bool air = BR.air;
+        const int nfq = air ? 0 : BR.nfq; /* an air job relays and holds nothing it hears */
         __typeof__(BR.fq[0]) fq[sizeof BR.fq / sizeof BR.fq[0]];
         memcpy(fq, BR.fq, sizeof fq[0] * (size_t)nfq);
         BR.nfq = 0;
@@ -4437,12 +4530,19 @@ static bool bench_rpt_poll(double now)
             more = rdof_mrelay_next(&BR.relay, now, &cmd, out, sizeof out, &n, &h);
             if (!more)
                 break;
-            if (h.start)
+            if (h.start && !air)
                 br_on_key(&R, true);
             if (h.send && !mr_send(cmd, out, n))
                 break;
-            if (h.end)
+            if (h.end && !air)
                 br_on_key(&R, false);
+        }
+        /* an air job is done when its last frame has left: its air time after the playback's start, and the
+           modem's own key-up delay (SET_CONFIG's tx_delay, 100 ms) with some margin */
+        if (air && BR.relay.play_end > 0 && now >= BR.relay.play_end + RDOF_AIR_TAIL_S) {
+            pthread_mutex_lock(&BR.mu);
+            BR.air_done = true;
+            pthread_mutex_unlock(&BR.mu);
         }
         return true;
     }
@@ -4727,6 +4827,9 @@ static void bench_start(void)
         /* and runs the modem's own P25, NXDN, D-STAR and YSF modes (mrelay); a simplex modem runs only a parrot
            (bl_cannot) */
         p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
+        /* and the tx op's fsk4 as those airs' whole frames, which the modem shapes itself (bl_air_open) */
+        p.airs = "ysf,p25,nxdn", p.air_check = bl_air_check, p.air_open = bl_air_open;
+        p.sig_state = bl_air_state, p.sig_close = bl_rpt_close;
 #endif
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */

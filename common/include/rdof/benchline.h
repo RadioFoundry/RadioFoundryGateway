@@ -408,6 +408,15 @@ typedef struct {
     void (*sig_close)(void *ctx);
     /* The rate the transmitter pulls a source at, samples a second (NULL: 48000). */
     double (*sig_rate)(void *ctx);
+    /* A modem's own 4FSK airs (NULL: none; an MMDVM modem's YSF, P25 and NXDN): the tx op's fsk4 with "air", whole
+     * frames of it the modem shapes and sends itself. airs: their names ("ysf,p25,nxdn"). air_check: b (n bytes)
+     * is whole frames of air: *seconds their air time once through, NULL; else why (written to why). air_open as
+     * sig_open: keys and sends them plays times back to back in one key-up; sig_state and sig_close follow it. */
+    const char *airs;
+    const char *(*air_check)(void *ctx, const char *air, const uint8_t *b, size_t n, double *seconds, char *why,
+                             size_t cap);
+    int (*air_open)(void *ctx, const char *air, uint32_t freq_hz, rdof_bench_power_t power, const uint8_t *b,
+                    size_t n, int plays, char *why, size_t cap);
     /* Retuning the receiver (the tune op; NULL: it can't), with the engine's lock held, so none of them waits for the
      * receiver: tune asks for t for session `who` and returns NULL, or an error code ("busy", "refused",
      * "unavailable", "bad_request") with why. tune_state: 1 the receiver runs at what was last asked (a tune or an

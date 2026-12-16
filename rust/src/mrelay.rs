@@ -12,6 +12,7 @@
 //! a header's 41 bytes or a voice frame's 12 [, RSSI hi, lo], and an EOT with no payload.
 
 use core::ffi::{c_char, c_int};
+use core::fmt::Write;
 
 use crate::bits::{slice, slice_mut};
 
@@ -51,6 +52,17 @@ fn frame_s(mode: c_int) -> f64 {
     }
 }
 
+/// A frame's air time from its length (n bytes with the modem's tag byte): YSF and P25 at 9600 bit/s, NXDN at 4800;
+/// D-STAR a voice frame's (its header counts as one: the voice frames start at once).
+fn frame_air(mode: c_int, n: usize) -> f64 {
+    let bits = (n.saturating_sub(1) * 8) as f64;
+    match mode {
+        MODE_YSF | MODE_P25 => bits / 9600.0,
+        MODE_NXDN => bits / 4800.0,
+        _ => frame_s(mode),
+    }
+}
+
 pub const DUID_HDU: c_int = 0x0;
 pub const DUID_TDU: c_int = 0x3;
 pub const DUID_LDU1: c_int = 0x5;
@@ -77,6 +89,10 @@ pub struct RdofMrelay {
     pub playing: bool,
     pub played: i64,
     pub dropped: i64,
+    pub repeat: i32,
+    pub play_air: f64,
+    pub last_air: f64,
+    pub play_end: f64,
 }
 
 /// rdof_mrelay_heard_t
@@ -128,6 +144,10 @@ pub extern "C" fn rdof_mrelay_init(r: &mut RdofMrelay, mode: c_int) {
         playing: false,
         played: 0,
         dropped: 0,
+        repeat: 0,
+        play_air: 0.0,
+        last_air: 0.0,
+        play_end: 0.0,
     };
 }
 
@@ -372,12 +392,22 @@ impl RdofMrelay {
             self.pending = false;
             self.play = 0;
             self.play_k = 0;
+            self.play_air = 0.0;
+            self.last_air = 0.0;
         }
         if !self.playing {
             return None;
         }
         let mut h = none();
+        if self.play >= self.used && self.repeat > 0 && self.used > 0 {
+            // a loaded sequence's next time through, in the same key-up
+            self.repeat -= 1;
+            self.play = 0;
+        }
         if self.play >= self.used {
+            self.play_end = self.play_t0 + self.play_air + self.last_air;
+            self.play_air = 0.0;
+            self.last_air = 0.0;
             // the call played back: the transmission ends (D-STAR with its EOT; the others with their own last frame)
             self.playing = false;
             self.used = 0;
@@ -386,13 +416,9 @@ impl RdofMrelay {
             h.send = self.mode == MODE_DSTAR;
             return Some((if h.send { DSTAR_EOT } else { 0 }, 0, h));
         }
-        // the first frame at the start, each one after a frame's air time after the one before, handed over LEAD_S
-        // ahead (a D-STAR header is short: its voice frames start at once)
-        let due = if self.play_k == 0 {
-            self.play_t0
-        } else {
-            self.play_t0 + (self.play_k - 1) as f64 * frame_s(self.mode) - LEAD_S
-        };
+        // the first frame at the start, each one as the one before it starts on the air, LEAD_S ahead of that (the
+        // air time of the frames before it, from their lengths)
+        let due = if self.play_k == 0 { self.play_t0 } else { self.play_t0 + self.play_air - LEAD_S };
         if now < due {
             return None;
         }
@@ -405,12 +431,174 @@ impl RdofMrelay {
         }
         out[..n].copy_from_slice(&store[self.play + 2..self.play + 2 + n]);
         self.play += 2 + n;
+        self.play_air += self.last_air;
+        self.last_air = frame_air(self.mode, n);
         h.start = self.play_k == 0;
         h.send = true;
         self.play_k += 1;
         self.played += 1;
         Some((cmd, n, h))
     }
+}
+
+const YSF_SYNC: [u8; 5] = [0xD4, 0x71, 0xC9, 0x63, 0x4D];
+const P25_SYNC: [u8; 6] = [0x55, 0x75, 0xF5, 0xFF, 0x77, 0xFF];
+
+/// Whole frames of mode's air back to back, sync included (rdof_mrelay_check): each one's modem command and bytes to
+/// each, in order; the count, or Err with why written to w.
+fn air_frames(mode: c_int, b: &[u8], w: &mut impl Write, mut each: impl FnMut(u8, &[u8])) -> Result<usize, ()> {
+    let mut at = 0;
+    let mut k = 0;
+    if b.is_empty() {
+        let _ = write!(w, "no frames");
+        return Err(());
+    }
+    while at < b.len() {
+        let rest = &b[at..];
+        let (cmd, n) = match mode {
+            MODE_YSF => {
+                if rest.len() < YSF_BYTES || rest[..5] != YSF_SYNC {
+                    let _ = write!(w, "frame {k} at byte {at}: YSF frames are {YSF_BYTES} bytes from the sync ");
+                    let _ = write!(w, "d471c9634d");
+                    return Err(());
+                }
+                (YSF_DATA, YSF_BYTES)
+            }
+            MODE_NXDN => {
+                if rest.len() < NXDN_BYTES || rest[0] != 0xCD || rest[1] != 0xF5 || rest[2] >> 4 != 0x9 {
+                    let _ = write!(w, "frame {k} at byte {at}: NXDN frames are {NXDN_BYTES} bytes from the sync cdf59");
+                    return Err(());
+                }
+                (NXDN_DATA, NXDN_BYTES)
+            }
+            MODE_P25 => {
+                if rest.len() < P25_NID_END || rest[..6] != P25_SYNC {
+                    let _ = write!(w, "frame {k} at byte {at}: a P25 frame starts with the sync ");
+                    let _ = write!(w, "5575f5ff77ff and its NID");
+                    return Err(());
+                }
+                let duid = c_int::from(rest[7] & 0x0F);
+                let n = match p25_len(duid) {
+                    Some(n) if duid != DUID_PDU => n,
+                    _ => {
+                        let _ = write!(w, "frame {k} at byte {at}: DUID {duid:#x}: ");
+                        let _ = write!(w, "an HDU, LDU1, LDU2, TDU, TDULC or TSDU");
+                        return Err(());
+                    }
+                };
+                if rest.len() < n {
+                    let _ = write!(w, "frame {k} at byte {at}: DUID {duid:#x} is {n} bytes, {} left", rest.len());
+                    return Err(());
+                }
+                (if duid == DUID_HDU { P25_HDR } else { P25_LDU }, n)
+            }
+            _ => {
+                let _ = write!(w, "the modem sends YSF, P25 or NXDN frames");
+                return Err(());
+            }
+        };
+        each(cmd, &rest[..n]);
+        at += n;
+        k += 1;
+    }
+    Ok(k)
+}
+
+/// Text into a C buffer, NUL terminated, cut when full.
+struct Why<'a> {
+    b: &'a mut [u8],
+    n: usize,
+}
+
+impl Write for Why<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for &c in s.as_bytes() {
+            if self.n + 1 < self.b.len() {
+                self.b[self.n] = c;
+                self.n += 1;
+            }
+        }
+        if self.n < self.b.len() {
+            self.b[self.n] = 0;
+        }
+        Ok(())
+    }
+}
+
+/// The air time of b's frames once through (rdof_mrelay_check's seconds).
+fn air_seconds(mode: c_int, b: &[u8]) -> f64 {
+    let mut s = 0.0;
+    let _ = air_frames(mode, b, &mut Why { b: &mut [], n: 0 }, |_, f| s += frame_air(mode, f.len() + 1));
+    s
+}
+
+/// rdof_mrelay_check
+#[no_mangle]
+pub unsafe extern "C" fn rdof_mrelay_check(
+    mode: c_int,
+    b: *const u8,
+    n: usize,
+    seconds: &mut f64,
+    why: *mut c_char,
+    cap: usize,
+) -> c_int {
+    let b = slice(b, n);
+    let mut w = Why { b: slice_mut(why as *mut u8, cap), n: 0 };
+    let _ = w.write_str("");
+    *seconds = 0.0;
+    match air_frames(mode, b, &mut w, |_, _| {}) {
+        Ok(k) => {
+            *seconds = air_seconds(mode, b);
+            k as c_int
+        }
+        Err(()) => -1,
+    }
+}
+
+impl RdofMrelay {
+    /// rdof_mrelay_load on a slice: the frames into the parrot's store, played from now, repeat more times after.
+    pub fn load(&mut self, b: &[u8], repeat: i32, now: f64) -> c_int {
+        if !self.parrot() {
+            return -1;
+        }
+        self.used = 0;
+        let mut fits = true;
+        let mut tmp = [0u8; 1 + P25_LDU_BYTES];
+        let mode = self.mode;
+        let mut sink = Why { b: &mut [], n: 0 };
+        let mut frames = 0usize;
+        let r = air_frames(mode, b, &mut sink, |cmd, f| {
+            tmp[0] = 0; // the tag: the modem skips it
+            tmp[1..=f.len()].copy_from_slice(f);
+            let before = self.dropped;
+            self.hold(cmd, &tmp[..=f.len()]);
+            fits &= self.dropped == before;
+            frames += 1;
+        });
+        if r.is_err() || !fits {
+            self.used = 0;
+            return -1;
+        }
+        self.repeat = repeat.max(0);
+        self.in_call = false;
+        self.playing = false;
+        self.pending = true;
+        self.play_t0 = if now > 0.0 { now } else { f64::MIN_POSITIVE };
+        self.play_end = 0.0;
+        frames as c_int
+    }
+}
+
+/// rdof_mrelay_load
+#[no_mangle]
+pub unsafe extern "C" fn rdof_mrelay_load(
+    r: &mut RdofMrelay,
+    b: *const u8,
+    n: usize,
+    repeat: c_int,
+    now: f64,
+) -> c_int {
+    r.load(slice(b, n), repeat, now)
 }
 
 #[no_mangle]
@@ -493,6 +681,10 @@ mod tests {
             playing: false,
             played: 0,
             dropped: 0,
+            repeat: 0,
+            play_air: 0.0,
+            last_air: 0.0,
+            play_end: 0.0,
         }
     }
 
@@ -775,5 +967,93 @@ mod tests {
         assert!(!end.send, "no end command: the call's own last frame ended it");
         // its own playback heard meanwhile isn't held
         assert_eq!((r.played, r.calls, r.dropped), (10, 1, 0));
+    }
+
+    fn ysf_frame(k: u8) -> std::vec::Vec<u8> {
+        let mut f = std::vec![k; YSF_BYTES];
+        f[..5].copy_from_slice(&YSF_SYNC);
+        f
+    }
+
+    fn p25_frame(duid: u8, n: usize) -> std::vec::Vec<u8> {
+        let mut f = std::vec![0x11; n];
+        f[..6].copy_from_slice(&P25_SYNC);
+        f[6] = 0x29;
+        f[7] = 0x30 | duid;
+        f
+    }
+
+    #[test]
+    fn check_counts_frames_and_air() {
+        let mut b = ysf_frame(1);
+        b.extend(ysf_frame(2));
+        let mut s = 0.0;
+        let mut why = [0 as c_char; 120];
+        assert_eq!(unsafe { rdof_mrelay_check(MODE_YSF, b.as_ptr(), b.len(), &mut s, why.as_mut_ptr(), 120) }, 2);
+        assert!((s - 0.2).abs() < 1e-9);
+        // one byte short: refused, naming where
+        assert_eq!(unsafe { rdof_mrelay_check(MODE_YSF, b.as_ptr(), b.len() - 1, &mut s, why.as_mut_ptr(), 120) }, -1);
+        assert!(cstr(&why).contains("frame 1 at byte 120"), "{}", cstr(&why));
+        // P25: an HDU, an LDU1, a TDU by their DUIDs
+        let mut p = p25_frame(0x0, 99);
+        p.extend(p25_frame(0x5, 216));
+        p.extend(p25_frame(0x3, 18));
+        assert_eq!(unsafe { rdof_mrelay_check(MODE_P25, p.as_ptr(), p.len(), &mut s, why.as_mut_ptr(), 120) }, 3);
+        assert!((s - (99.0 + 216.0 + 18.0) * 8.0 / 9600.0).abs() < 1e-9);
+        let pdu = p25_frame(0xC, 45);
+        assert_eq!(unsafe { rdof_mrelay_check(MODE_P25, pdu.as_ptr(), 45, &mut s, why.as_mut_ptr(), 120) }, -1);
+        // NXDN: 48 bytes from cdf59, 80 ms
+        let mut n = std::vec![0u8; 48];
+        n[..3].copy_from_slice(&[0xCD, 0xF5, 0x9A]);
+        assert_eq!(unsafe { rdof_mrelay_check(MODE_NXDN, n.as_ptr(), 48, &mut s, why.as_mut_ptr(), 120) }, 1);
+        assert!((s - 0.08).abs() < 1e-9);
+        assert_eq!(unsafe { rdof_mrelay_check(MODE_DSTAR, n.as_ptr(), 48, &mut s, why.as_mut_ptr(), 120) }, -1);
+    }
+
+    #[test]
+    fn load_plays_repeats_in_one_key_up() {
+        let mut store = [0u8; 4096];
+        let mut r = blank();
+        rdof_mrelay_init_parrot(&mut r, MODE_P25, store.as_mut_ptr(), store.len());
+        let mut p = p25_frame(0x0, 99);
+        p.extend(p25_frame(0x5, 216));
+        p.extend(p25_frame(0x3, 18));
+        assert_eq!(r.load(&p, 1, 10.0), 3);
+        let mut out = [0u8; 256];
+        let mut sent = std::vec::Vec::new();
+        let mut ends = 0;
+        let mut t = 10.0;
+        while t < 13.0 {
+            while let Some((cmd, n, h)) = r.next(t, &mut out) {
+                if h.end {
+                    ends += 1;
+                    assert!(!h.send);
+                    continue;
+                }
+                assert!(h.send && h.start == sent.is_empty());
+                assert_eq!(out[0], 0);
+                sent.push((t, cmd, n));
+            }
+            t += 0.01;
+        }
+        // twice through, one end: HDU with P25_HDR, the rest P25_LDU, each frame with its tag
+        assert_eq!(ends, 1);
+        let cmds: std::vec::Vec<(u8, usize)> = sent.iter().map(|x| (x.1, x.2)).collect();
+        let once = [(P25_HDR, 100), (P25_LDU, 217), (P25_LDU, 19)];
+        assert_eq!(cmds, [once, once].concat());
+        // each handed over LEAD_S before the one before it starts (none before the start): the fourth after the HDU
+        // and LDU1's air
+        let air = |n: f64| n * 8.0 / 9600.0;
+        assert!((sent[2].0 - (10.0 + air(99.0) - LEAD_S).max(10.0)).abs() < 0.011, "{:?}", sent);
+        assert!((sent[3].0 - (10.0 + air(99.0 + 216.0) - LEAD_S)).abs() < 0.011, "{:?}", sent);
+        assert!((r.play_end - (10.0 + 2.0 * air(99.0 + 216.0 + 18.0))).abs() < 1e-9, "{}", r.play_end);
+        // more than the store holds: refused
+        let mut big = std::vec::Vec::new();
+        for k in 0..40 {
+            big.extend(ysf_frame(k));
+        }
+        rdof_mrelay_init_parrot(&mut r, MODE_YSF, store.as_mut_ptr(), store.len());
+        assert_eq!(r.load(&big, 0, 1.0), -1);
+        assert_eq!(r.load(&big[..120 * 30], 0, 1.0), 30);
     }
 }
