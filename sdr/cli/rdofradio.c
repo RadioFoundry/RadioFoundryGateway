@@ -4024,6 +4024,15 @@ static atomic_int late_rebase;
 static int64_t path48 = -1; /* the transmit path's delay last measured from a key-up's edge (48 kS/s), -1: none yet */
 static bool path48_clean;  /* measured on the transmit channel alone (a calibration's, or a job's with FX.edge_ch) */
 
+/* A repeater job's key-up edge on its TX frequency, where no channel is: a channel borrowed there until the edge (or
+ * the job's end), its bursts dropped. want: 1 borrow, 2 give back (set on the modem's thread, done on the receiver's). */
+static struct {
+    atomic_int want;
+    double hz, rx_hz;
+    int ch;
+    rdof_sdr_channel_t saved;
+} EB = {.ch = -1};
+
 /* The transmit path's delay moved by d48: the SDR modem's tx_late48, or the MMDVM path's lead. */
 static void ms_late(int64_t d48)
 {
@@ -4322,9 +4331,8 @@ static bool bench_rpt_poll(double now)
         /* the edge on the job's transmit channel alone: the strongest channel's power is a radio's bursts on the
            input when one keys meanwhile (2026-12-15: D890 wake-ups put the edge 1 to 3 slots late) */
         FX.edge_ch = FX.on ? channel_of(cfg.tx_hz) : -1;
-        if (FX.on && FX.edge_ch < 0)
-            say("bench: no receiver channel on the job's TX %.4f MHz: its key-up's edge from every channel's power "
-                "(a radio keying meanwhile can put it a slot late)\n", cfg.tx_hz / 1e6);
+        if (FX.on && FX.edge_ch < 0) /* none there: the receiver's thread borrows one for it (edge_poll) */
+            EB.hz = cfg.tx_hz, EB.rx_hz = cfg.rx_hz, atomic_store(&EB.want, 1);
         /* until this job's own edge (missed when something else in the band raised the power before it): the path as
            last measured, not the site's tracked value, which can be a slot out */
         if (path48 >= 0)
@@ -4361,6 +4369,7 @@ static bool bench_rpt_poll(double now)
                 (long long)BR.relay.dropped);
             pthread_mutex_lock(&BR.mu);
             BR.active = false, BR.nev = 0, BR.want = 0, FX.edge_ch = -1;
+            atomic_store(&EB.want, 2);
             bench_power_off();
             pthread_mutex_unlock(&BR.mu);
             owner_resume(true);
@@ -4375,6 +4384,7 @@ static bool bench_rpt_poll(double now)
             rdof_sdr_rx_set_cc(&R.rx, BR.rx_ch, CH[BR.rx_ch].cc);
         pthread_mutex_lock(&BR.mu);
         BR.active = false, BR.nev = 0, BR.want = 0, FX.edge_ch = -1;
+        atomic_store(&EB.want, 2);
         bench_power_off();
         pthread_mutex_unlock(&BR.mu);
         owner_resume(true);
@@ -5287,10 +5297,16 @@ static void p2_poll(void)
 static bool dm_switch(bool to2, char *why, size_t cap);
 
 /* the receiver's thread, between chunks */
+static void edge_poll(void);
+static void edge_giveback(void);
+
 static void bench_tune_poll(void)
 {
+    if (atomic_load(&EB.want))
+        edge_poll();
     if (!TU.want && !P2.want) /* a racy peek: want is set under mu */
         return;
+    edge_giveback(); /* a tune's taps come first: the edge from every channel's power then */
     if (R.cal) /* the duplex calibration has the LO: after it */
         return;
     if (P2.want)
@@ -5402,8 +5418,66 @@ static void bl_untune(void *ctx, int rx_port)
 }
 
 /* While the LO is moved, the channels that aren't taps hear somewhere else: dropped. */
+static void edge_giveback(void)
+{
+    if (EB.ch < 0)
+        return;
+    const int c = EB.ch;
+    pthread_mutex_lock(&TU.mu);
+    CH[c] = EB.saved;
+    EB.ch = -1;
+    pthread_mutex_unlock(&TU.mu);
+    if (FX.edge_ch == c)
+        FX.edge_ch = -1;
+    chan_point(c);
+    say("bench: channel %d back to %.4f MHz after the job's key-up edge\n", c, CH[c].freq_hz / 1e6);
+}
+
+/* the receiver's thread, between chunks */
+static void edge_poll(void)
+{
+    const int want = atomic_exchange(&EB.want, 0);
+    if (want == 2 || (want == 1 && EB.ch >= 0))
+        edge_giveback();
+    if (want != 1)
+        return;
+    if (!in_window(R.rx.center_hz, EB.hz)) {
+        say("bench: the job's TX %.4f MHz is outside the receiver's window: its key-up's edge from every channel's "
+            "power (a radio keying meanwhile can put it a slot late)\n", EB.hz / 1e6);
+        return;
+    }
+    /* a channel no one needs now: not the site's repeater or transceiver, not the job's RX, not a tap; the last first */
+    const int keep[7] = {channel_of(R.rx_hz), channel_of(R.tx_hz), R.tx_ch, R.tx_img, R.echo_ch, R.echo_img,
+                         channel_of(EB.rx_hz)};
+    int c = NCH - 1;
+    for (; c >= 0; c--) {
+        bool used = tap_of(c) >= 0 || p2_tap_of(c) >= 0 || c >= RDOF_CHZFX_MAX_CH;
+        for (int k = 0; k < 7; k++)
+            used |= keep[k] == c;
+        if (!used)
+            break;
+    }
+    if (c < 0) {
+        say("bench: no channel to borrow for the job's TX %.4f MHz: its key-up's edge from every channel's power (a "
+            "radio keying meanwhile can put it a slot late)\n", EB.hz / 1e6);
+        return;
+    }
+    pthread_mutex_lock(&TU.mu);
+    EB.saved = CH[c];
+    EB.ch = c;
+    CH[c].freq_hz = EB.hz;
+    CH[c].cc = -1;
+    pthread_mutex_unlock(&TU.mu);
+    chan_point(c);
+    FX.edge_ch = c;
+    say("bench: channel %d borrowed for the job's key-up edge on its TX %.4f MHz (was %.4f MHz)\n", c, EB.hz / 1e6,
+        EB.saved.freq_hz / 1e6);
+}
+
 static bool tune_drop(int c)
 {
+    if (c >= 0 && c == EB.ch) /* borrowed for an edge: the job's own outbound */
+        return true;
     return TU.on && TU.moved && c >= 0 && tap_of(c) < 0 && p2_tap_of(c) < 0;
 }
 
@@ -10212,6 +10286,7 @@ int main(int argc, char **argv)
                         const bool clean = FX.edge_ch >= 0;
                         BR.cal = false;
                         FX.edge_ch = -1;
+                        edge_giveback();
                         if (path48 >= 0 && path48_clean && fabs(off) > 15 && fabs(off - 30 * slots) < 3 &&
                             (!clean || off > 0)) {
                             say("bench: the job's transmit path reads %.2f ms past its place, %+.0f slot%s from the "
