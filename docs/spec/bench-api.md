@@ -539,7 +539,11 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   request is using it: `{"note": "tuning the receiver to F MHz for this request"}`, the center an eighth of the rate
   under the frequency (clear of the DC) with a tap on it (a board's tap decodes DMR), then the op as usual; the
   settings come back when the request ends. `"tune": false` refuses instead; while another request uses the window,
-  or another session holds the tune, it is `busy`.
+  or another session holds the tune, it is `busy`. One exception: a request with no session, at a frequency in the
+  window, while another such request's own tune holds it, adds its tap to that tune (`{"note": "tuning the receiver
+  to F MHz for this request (a tap more on another request's tune, the center as it is)"}`). The taps already there
+  stay on their channels, so the requests on them hear on; the tune lasts until the last request on it ends. With
+  no channel left for the tap it is `busy`.
 - So do transmit jobs (`run`'s bench_tx jobs, `outbound`, `tx`) on a frequency past the transmitter's reach around
   the center (`tx_lo_hz`-`tx_hi_hz` in the window, `tx_fs` its stream's rate, `tx_reach_hz` how far from its LO it
   sends a span of carriers: a W12 transmits within 1 MHz of where it receives), and a `run` job that hears (`listen`, `listen_after`) where no channel decodes DMR: the receiver tuned there for the job, back
@@ -932,7 +936,10 @@ idle downlink, and the records' slot times come from a burst of it the SDR hears
 one is heard). A simplex hotspot has one transceiver and no CACH: an `outbound` or a `bench_repeater` there is
 `unsupported`, naming that. The frequencies are `--bench-tx`'s. On an SDR the job transmits at `--tx-power`, or
 lower when it asks a `power_dbm` under that (and under `bench.tx.max_dbm`): the SDR's gain turns down by the
-difference for the job, down to the device's least gain, and the log says the dBm. A `power` 0-255 isn't applied on
+difference for the job, down to the device's least gain (a Pluto's 89.75 dB of attenuation), then the samples scale
+down for up to 30 dB more (squelch and sensitivity tests; a Pluto at +7 dBm reaches -112.75 dBm). The log says the
+dBm; the `started` record's note says when the samples take part of it, and the least it sends when a `power_dbm`
+is under that. A `power` 0-255 isn't applied on
 an SDR (a job naming no power asks 0), and the note says so. A job's `dev_scale` sets the modulator's deviation
 when the job takes the transmitter, and it goes back to 1.0 once what the job queued has gone out. The ESP32 boards run no repeater jobs (`unsupported`).
 
@@ -962,7 +969,8 @@ A signal mode is a modulation other than DMR, as one table (`rdof/sigmode.h`; th
 FM (`fm`), analog AM (`am`), raw 4-level FSK (`fsk4`), the client's complex baseband (`iq`, transmit only) and
 band-limited noise alone (`noise`, transmit only, where the transmitter adds noise: below) and a P25 site's
 channel (`p25`, transmit only: below). `info`'s `signal_modes`
-lists them: `{"tx": [names], "rx": [names]}`. The fields after the op's own are the mode's.
+lists them: `{"tx": [names], "rx": [names]}`, with `tx_air` (`["ysf", "p25", "nxdn"]`) on an MMDVM modem, which
+sends `fsk4` only as those airs' whole frames (below). The fields after the op's own are the mode's.
 
 | op | request | replies |
 |---|---|---|
@@ -1124,7 +1132,7 @@ bench's radios may run, as `fsk4` fields:
 | M17 | `shape` `rrc`, `rolloff` 0.5, `dev_hz` 2400 |
 | D-STAR (GMSK) | `shape` `gauss`, `bt` 0.5, `bits` 1, `dev_hz` 1200 (the `gauss` defaults) |
 | dPMR | `shape` `rrc`, `baud` 2400, `dev_hz` 1050 |
-| YSF | 4800 baud 4FSK: `shape` and `dev_hz` from its spec (not yet checked on the bench) |
+| YSF | `shape` `rrc`, `dev_hz` 2700; `rx` `sync` `D471C9634D` (checked both ways with a commercial portable on a Pluto, 2026-12-14) |
 
 NXDN sent as `rrc` (the unshaped pulse) still works, but behind NXDN's receive filter it carries intersymbol
 interference (about 11% EVM, against 1.5% for `nxdn`): a stress test, not what a radio sends.
@@ -1166,6 +1174,29 @@ A W12 sends a key-up longer than 1.35 s in runs, and each seam between them cost
 
 A W12 loses about the first 30 ms of each keying (measured 2026-11-16 on a Pluto: the carrier showed 28-30 ms into a
 40-50 ms `lead_s`), so a burst whose sync is at its start needs `lead_s` 0.04 or more there.
+
+On an MMDVM modem (rdofradio `--mmdvm`), `fsk4` takes `air`: `ysf`, `p25` or `nxdn` (`signal_modes.tx_air`), and
+`hex` is whole frames of that air back to back, sync included. The modem shapes, deviates and times them itself, as
+its own YSF, P25 or NXDN mode sends them:
+
+- YSF: 120 bytes a frame from the sync `d471c9634d`, 100 ms each.
+- NXDN: 48 bytes from `cdf59`, 80 ms each (4800 bit/s, 6.25 kHz: the modem sends no other NXDN).
+- P25: from `5575f5ff77ff`, each frame as long as its NID's DUID says: HDU 99 bytes (sent as the modem's header),
+  LDU1 and LDU2 216, TDU 18, TDULC 54, TSDU 45; no PDU.
+
+`repeat` (1-10000) plays them that many times back to back in one key-up; `max_s` as for any `tx`; `power` and
+`power_dbm` as for a DMR job. `lead_s` and `tail_s` are taken and ignored: the modem keys up on its own (its
+preamble, then `tx_delay`). Refused before anything keys: any of `shape`, `baud`, `dev_hz`, `rolloff`, `bt`,
+`bits`, `invert`, `dev_scale_pct`, `offset_hz`, `clip_hz`, `gap_s`, `symbols`, `stream`, `carriers`, `idle_hex`
+(`unsupported`: the modem does its own); `fsk4` with no `air` (`unsupported`); hex that isn't whole frames of the air
+(`bad_request`, naming the frame and its byte offset); more than the modem's player holds (about 120 KB of frames).
+The frames go to the modem as they're due, each one 200 ms before the one ahead of it starts on the air, so its
+queue never runs dry. `done` adds `air`, `bytes` and `repeat`, once the modem says it has unkeyed (3 s past the
+frames' air time at most): an MMDVM_HS puts its first YSF sync about 600 ms after its carrier comes up.
+
+```
+{"op":"tx","mode":"fsk4","air":"ysf","freq":461.0375,"repeat":4,"hex":"d471c9634d..."}
+```
 
 `fsk4` `rx` measures a radio's 4FSK and gives back its symbols. The discriminator goes through a receive filter
 (`filter`: `iad`, a one-symbol integrate-and-dump; `rrc`, the matched RRC of `rolloff` (0.2); `nxdn`, NXDN's, the RRC
@@ -1645,14 +1676,16 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `run` `bench_repeater` | no (`unsupported`) | yes | duplex modem only: the modem's own receiver hears the input; `mode` `p25` and `nxdn` too | duplex modem only, as beside an SDR |
 | `mssim` (confirmed-data responder) | yes | yes | yes: timing the serial port's and a key-up's, learned from what's heard back | no: it hears through an SDR's channel |
 | `ipgw` (IP gateway) | yes | yes | yes | no: it hears through an SDR's channel |
-| `tx`: FM, AM (signal modes) | yes | yes | no: the MMDVM serial protocol carries DMR bursts only, and an RTL-SDR doesn't transmit | no |
+| `tx`: FM, AM (signal modes) | yes | yes | no: the MMDVM serial protocol carries DMR bursts and its own airs' frames, and an RTL-SDR doesn't transmit | no |
+| `tx` `fsk4` | yes | yes | YSF, P25 and NXDN whole frames only (`air`, section 14.6) | no |
 | Noise on a transmit job, the `noise` mode (`features.noise`) | no: it sends frequency, not I/Q | yes | no: no I/Q to add it to | no |
 | A voice job's lead before its first header (`features.lead`) | no | yes | no: the modem keys up on its own (its preamble, then `tx_delay`) | no |
 
 What the last two columns can't do, and why:
 
-- `tx` in FM or AM: `info.signal_modes.tx` is empty and `jobs.signal_tx` says why. The modem takes DMR bursts over its
-  serial port: there's no way to give it audio or I/Q. The SDR beside it only receives.
+- `tx` in FM or AM: `info.signal_modes.tx` has only `fsk4`, and the error says why. The modem takes DMR bursts and
+  its own YSF, P25 and NXDN frames over its serial port: there's no way to give it audio or I/Q. The SDR beside it
+  only receives. `fsk4` goes as one of those airs' whole frames (`air`), which the modem shapes itself.
 - `outbound` and `bench_repeater` on a simplex hotspot (one transceiver): `jobs` names them. A repeater or an
   outbound needs the modem to send a CACH and hear another frequency while it transmits. A duplex board (two
   transceivers) runs them.

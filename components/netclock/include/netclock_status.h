@@ -95,6 +95,8 @@ typedef struct {
     uint32_t gnss_times;    // seconds the receiver gave
     uint32_t gnss_refs;     // taken as references on their own (no pulse)
     float gnss_lag_ms;      // the NMEA burst's start after the pulse, NAN: not measured
+    uint32_t gnss_off_lag;  // bursts far off that lag: they followed another pulse, and named no edge
+    int32_t gnss_fix_s;     // whole seconds added to the receiver's labels, as NTP said (nc_gnss_ntp)
     int32_t gnss_last_s;    // since the last, -1 = never
     int n_src;
     netclock_src_view_t src[NETCLOCK_MAX_SRC];

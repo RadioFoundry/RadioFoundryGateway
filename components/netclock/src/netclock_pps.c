@@ -65,3 +65,46 @@ bool nc_pps_edge(nc_pps_t *p, int64_t t_us, bool clock_ok, int64_t clock_utc_us,
     *ref_utc_us = sec * 1000000;
     return true;
 }
+
+void nc_gnss_init(nc_gnss_t *g)
+{
+    memset(g, 0, sizeof(*g));
+}
+
+bool nc_gnss_lag(nc_gnss_t *g, int64_t lag_us)
+{
+    if (g->n < NC_GNSS_LAG_LEARN) {
+        g->n++;
+        g->lag_us += ((double)lag_us - g->lag_us) / g->n;
+        return true;
+    }
+    if (fabs((double)lag_us - g->lag_us) <= NC_GNSS_LAG_TOL_US) {
+        g->off_run = 0;
+        g->lag_us += ((double)lag_us - g->lag_us) / 16;
+        return true;
+    }
+    g->rejected++;
+    if (++g->off_run >= NC_GNSS_LAG_RESET) {
+        g->n = 0;
+        g->lag_us = 0;
+        g->off_run = 0;
+    }
+    return false;
+}
+
+bool nc_gnss_ntp(nc_gnss_t *g, int64_t ntp_minus_clock_us)
+{
+    const int64_t k = (ntp_minus_clock_us + (ntp_minus_clock_us >= 0 ? 500000 : -500000)) / 1000000;
+    if (k == 0 || llabs(ntp_minus_clock_us - k * 1000000) > NC_GNSS_FIX_US) {
+        g->fix_pending = 0;
+        return false;
+    }
+    if (g->fix_pending != k) {
+        g->fix_pending = (int32_t)k;
+        return false;
+    }
+    g->fix_pending = 0;
+    g->fix_s += (int32_t)k;
+    g->fixes++;
+    return true;
+}

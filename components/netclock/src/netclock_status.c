@@ -146,6 +146,8 @@ size_t netclock_status_json(const netclock_status_t *c, char *buf, size_t cap)
     num_i(&w, "gnss_times", c->gnss_times);
     num_i(&w, "gnss_refs", c->gnss_refs);
     num_f(&w, "gnss_lag_ms", c->gnss_lag_ms, 1);
+    num_i(&w, "gnss_off_lag", c->gnss_off_lag);
+    num_i(&w, "gnss_fix_s", c->gnss_fix_s);
     num_i(&w, "gnss_last_s", c->gnss_last_s);
     key(&w, "sources");
     put(&w, "[");
