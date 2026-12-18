@@ -1683,7 +1683,7 @@ def site_status(where) -> dict:
     """The site op's status; {} while the gateway restarts (nothing answers)"""
     try:
         return request(where, {"op": "site", "action": "status"}).get("site", {})
-    except OSError:
+    except (OSError, Gone):
         return {}
 
 
