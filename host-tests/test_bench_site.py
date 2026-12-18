@@ -130,6 +130,31 @@ try:
     check(r.get("code") == "bad_request", "a bad line: %s" % r)
     r = site(port, action="air", line="1000009 group 1 2000") or {}
     check(r.get("code") == "bad_request" and "no air MS 1000009" in r.get("error", ""), "an unknown MS: %s" % r)
+    # a bench job beside the site: carrier 1's modem is the job's (the site's slots off it), then the site's again
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
+        s.sendall(b'{"op":"session","label":"t"}\n')
+        f = s.makefile("rb")
+        sid = json.loads(f.readline())["session"]
+        out = []
+        with socket.create_connection(("127.0.0.1", port), timeout=60) as j:
+            j.sendall((json.dumps({"op": "run", "session": sid, "job": {"tool": "bench_tx", "cmd": "csbk",
+                                   "freq": 438.5, "cc": 2, "src": 1, "dst": 2, "listen_after": 0},
+                                   "wait_max": 20}) + "\n").encode())
+            for line in j.makefile("rb"):
+                out.append(json.loads(line))
+                if "exit" in out[-1] or "error" in out[-1]:
+                    break
+    check(any(x.get("exit") == 0 for x in out), "a csbk job beside the site: %s" % out[-3:])
+    check("carrier 1: a bench job has the modem: paused" in log(), "the job pauses carrier 1")
+    t = time.time() + 15
+    while time.time() < t and "carrier 1: the modem is back: on again" not in log():
+        time.sleep(0.5)
+    check("carrier 1: the modem is back: on again" in log(), "carrier 1 the site's again after the job")
+    r = site(port, action="air", line="1000001 group 1 2000") or {}
+    t = time.time() + 15
+    while time.time() < t and not re.search(r"air MS 1000001: idle, registered on ch 0; calls 2 done", log()):
+        time.sleep(0.5)
+    check(re.search(r"air MS 1000001: idle, registered on ch 0; calls 2 done", log()), "a call after the job")
     r = site(port, action="stop") or {}
     check(r.get("site", {}).get("stopping") is True, "stop: %s" % r)
     st = wait(port, lambda s: s.get("running") is False, 20, "back to the settings")

@@ -3515,6 +3515,9 @@ static int owner_yield_(double now, double asked)
             rdof_repeater_stop(&R.r);
         if (rdof_sdrmodem_transmitting(&R.m))
             say("bench: a job cuts the %s's transmission\n", R.full ? "repeater" : "transceiver");
+#ifdef RDOF_TIER3
+        rdofradio_t3_sdr_pause(true);
+#endif
         rdof_sdrmodem_preempt(&R.m);
     }
     if (rdof_sdrmodem_transmitting(&R.m) && now - asked < 2.0)
@@ -3567,6 +3570,9 @@ static void owner_resume_now(bool txvr)
             say("bench: the repeater didn't start again: %s\n", R.client.error);
         else
             say("bench: the transmitter is the repeater's again\n");
+#ifdef RDOF_TIER3
+        rdofradio_t3_sdr_pause(false);
+#endif
         return;
     }
     if (txvr && (!rdof_modem_start(&R.client, 1) || !rdof_txvr_start(&R.t)))

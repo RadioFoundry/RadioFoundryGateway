@@ -110,6 +110,9 @@ bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t 
                             const rdofradio_t3_hat_t *hat, char *err, size_t cap);
 /* A bench job has the modem (true; nothing written, the grid dropped), or it's back (false: set up again first). */
 void rdofradio_t3_hat_pause(bool pause);
+/* The same for carrier 1 on the SDR's modem: a job's bursts go to that modem, so the site's slot source and held key
+ * come off it (true), and back on, keyed on the grid again (false). */
+void rdofradio_t3_sdr_pause(bool pause);
 /* What the modem sends while the site has it, from the port's reader: a GET_STATUS reply's payload (the modem's
  * protocol), a NAK of a command, a burst it heard on the inbound (its timeslot tag; at now). */
 void rdofradio_t3_hat_status(int protocol, const uint8_t *p, size_t len);

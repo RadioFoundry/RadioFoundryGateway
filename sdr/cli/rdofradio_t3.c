@@ -1478,6 +1478,7 @@ static struct {
     int chan;         /* the receiver's channel on carrier 1's inbound */
     bool keyed;       /* the key-up held */
     double key_by;    /* hold the key-up by then, on the grid or not */
+    bool paused;      /* a bench job has the modem: no source, no key held */
 } A = {.chan = -1};
 
 /* carriers 2 to 4 when the SDR sends them: each its own modem, summed into the transmit stream (rdofradio_t3_mix) */
@@ -2544,6 +2545,23 @@ static void hat_poll(double now)
     H.at_same = H.at_diff = 0;
 }
 
+void rdofradio_t3_sdr_pause(bool pause)
+{
+    if (!T.on || !M || pause == A.paused)
+        return;
+    A.paused = pause;
+    if (pause) { /* the job's bursts go to this modem: the site's slots would take their place */
+        rdof_sdrmodem_set_source(M, NULL);
+        rdof_sdrmodem_hold_key(M, false);
+    } else { /* keyed again at once, snapped to the grid as at the start (key_carrier1) */
+        const rdof_sdrmodem_source_t src = {source_slot, NULL};
+        rdof_sdrmodem_set_source(M, &src);
+        A.keyed = false;
+        A.key_by = DEV.now();
+    }
+    tsay("carrier 1: %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
+}
+
 void rdofradio_t3_hat_pause(bool pause)
 {
     if (!H.on)
@@ -2830,7 +2848,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
 /* the main loop's, before the modem's pull; carrier 2's modem with it, so both snap to the grid at one key-up */
 static bool key_carrier1(void)
 {
-    if (A.keyed || !M)
+    if (A.keyed || !M || A.paused)
         return true;
     int64_t i0, t0;
     double rate;
