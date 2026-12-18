@@ -473,7 +473,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 
 | op | request | replies |
 |---|---|---|
-| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `tx_ports` (the transmitter's ports a job's `tx_port` can pick, 1 or 2: section 14.11), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
+| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `tx_ports` (the transmitter's ports a job's `tx_port` can pick, 1 or 2: section 14.11), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`, `site`: null when this bench can run it, else the reason it can't, section 14.9) |
 | `status` | | `sdr`, `receiver` (`seconds`, `overflows`, `clip_pct`, `dsp_skipped`, `decode_dropped`, `captures`), `transmitter` (below), `held`, `waiting`, `sessions`, `tx` (section 7's) |
 | `session` | `label`, `expect_s`, `max_s` | `{"session": ID, "label"}`, then nothing until the connection closes (the session ends with it) or the session's `max_s` runs out (`{"ended": "max_s"}`) |
 | `claim` | `session`, `freqs`, `caps`, `wait_max` | queued / granted, `{"claimed": [MHz], "window"}` |
@@ -490,6 +490,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 | `activity`, `burstlog`, `bridge` | | `unsupported` |
 | `mssim` | `session`, `action` (`arm`, `disarm`, `status`), arm: `freq`, `cc`, `power`, `seconds` (300, at most 1800) and the profile's fields; `since` | `{"mssim": {"armed", "arming", "answered", "ended", "log": [entry], "next"}}` (arm: `{"mssim": {"armed": true, "freq", "cc", "note"}}`) |
 | `ipgw` | `session`, `action` (`arm`, `disarm`, `status`: the default), arm: `freq`, `cc` (1), `power_dbm` or `power`, `seconds` (300, at most 1800), `id` (0), `mode` (`listen`, `routed`); listen: `listen` (0: any free port), `to` (`"a.b.c.d"` or `"a.b.c.d:port"`; the client's address); routed: `hosts` (`["a.b.c.d/n"]`; the bench's subnet) | arm: `{"ipgw": {"armed": true, "listen", "id", "freq", "cc", "to", "seconds"}}` (routed: `"mode": "routed"`, `radio_net`, `hosts` in place of `listen`, `to`); status and disarm: `{"ipgw": {"armed", "session", "mode", "freq", "cc", "id", "listen", "to" (routed: "lan", "listen" 0, "hosts"), "left_s", "up_packets", "down_packets", "down_inbound", "routed_down", "flows", "heard", "tx", "counters"}}` (none armed: `{"ipgw": {"armed": false}}`); section 14.10 |
+| `site` | `action` (`start`, `status`: the default, `air`, `stop`); start: `kind` (`t3`), `carriers`, `cc`, `seconds`, `air_ms`, `air_id`, `air_tg`, `air_ambe_hex`, `tier3`, `network`; air: `line` | start: `{"site": {"starting": true, "seconds", "carriers", "air_ms", "restart_s"}}`; status: `{"site": {"running", "kind", "left_s", "carriers", "air": [MS]}}` (none: `{"site": {"running": false, "last"}}`); air: `{"site": {"sent": true}}`; stop: `{"site": {"stopping": true, "restart_s"}}`; section 14.13 |
 | `measure` | `plan` (section 14.12) | `{"ready": t, "measure": true}`, `{"capture": ...}` as each capture starts, `{"hop": ...}` a sweep's hops, `{"record": ...}` a step, with `keep_iq` `{"iq": ...}` + int16 samples, `{"done": summary}` |
 
 - `mssim` is a timed confirmed-data responder (rdofradio and a board with an SDR modem; `rdof/mssim.h`): it plays a radio that answers
@@ -1931,3 +1932,51 @@ analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pl
 (2026-11-30), a `basic` image fits the 605 KiB the Pluto's flash holds, with 2 KB to spare; a `full` one is 5 KB past
 it (a full image there left 68 KB free, and the next write failed), so it runs from RAM. The host test is
 `measure_e2e` (`host-tests/test_measure.py`).
+
+### 14.13 Site: a test site in place of the settings
+
+A test needs a site to talk to: a DMR Tier III site with one carrier (a composite TSCC) or several, with simulated
+MSs on the air beside the radio under test. The `site` op runs one in place of the gateway's settings, so a test never
+edits them. rdofradio only, started with `--config` (a board, or rdofradio without it, answers `unsupported`).
+
+```json
+{"op":"site","action":"start","carriers":[{"out":438.75,"in":438.25,"chan":1,"tscc":true},
+  {"out":438.625,"in":438.375,"chan":2}],"cc":2,"seconds":1800,"air_ms":2,"air_tg":1,
+ "tier3":{"system":{"model":"small","net":5,"site":1,"par":"ab"},"services":{"transmit_interrupt":true}}}
+```
+
+- `start` takes the site; the gateway checks it, answers, and starts again with it about 0.5 s later. The client
+  reconnects (`restart_s` says about how long it takes) and asks `status` until `running` is true. Meanwhile nothing
+  answers. A start while a site runs replaces it the same way.
+- The site's settings are the `--config` file's with its frequencies, apps, networks and defaults left out, its first
+  SDR device sending every carrier, and a `tier3` app (docs/spec/fw/tier3.md 4) named `BENCH-SITE`. The file itself
+  is never written: the request is kept in RAM (`$TMPDIR`, else `/tmp`: `rdof-bench-site-PORT.json`) and the
+  program starts again with the same command line and `--bench-site FILE`.
+- Fields: `kind` (`t3`, the default; a P25 site is the `tx` op's `p25` mode with `carriers`, section 14.6);
+  `carriers`, 1 to 4: `out`, `in` (MHz), `chan` (1 to 4095; the carrier's place by default), `tscc` (the first carrier
+  when none says); `cc` (the settings' `defaults.cc`, else 1); `seconds` (1800; 10 to 14400); `air_ms` (0 to 64: the
+  simulated MSs on carrier 1, rdofradio's `--air-ms`), `air_id` (1000001: the first one's ID, the rest follow) and
+  `air_tg` (1: their talkgroup; each registers with it a few seconds in), `air_ambe_hex` (their voice: AMBE+2
+  frames of 9 octets in hex, up to 4096, looped through each call; near-silence without it); `tier3`: the app's other settings as
+  tier3.md section 4 has them (`system`, `registration`, `services`, `timers`, `tg`, ...; `system` is small, net 5,
+  site 1, PAR AB and `registration` open unless given; `carriers`, `type` and `name` are the op's); `network`: true
+  keeps the settings' networks (the site on the MQTT network; off by default, the site alone).
+- Each carrier's `out` must be a transmit frequency of this bench (`refused`). The rest is checked as a start would
+  check the settings, before anything stops: a bad field or a site the settings can't run is `bad_request`.
+- `air`: `line` is one line for the air MSs, as the MQTT network's `air-ms` topic takes it (tier3.md 9.4): `1000001
+  group 1 3000`, `1000002 ginterrupt 1`, `1000001 ambe FILE`, ... A bad line, or an ID not among them, is
+  `bad_request`; no site, `unavailable`.
+- `status`: `left_s`, the carriers' outs, and `air`: each air MS's `id`, `state` (`idle`, `access`, `waiting`,
+  `payload`), `registered`, `ch`, `calls_done`, `calls_failed`, `last_reason`, `heard_src`, `heard_dst` (the last
+  call it followed), `on`. With no site, `last` says how the last one ended: `stopped`, `not started: REASON` (its
+  settings refused at the restart), or `ended on its own (exit N): REASON` (a crash or a site that didn't start; a
+  supervisor, the Pluto's `run.sh`, starts the settings again).
+- `stop`, or the site's `seconds` running out: the gateway starts again with its settings.
+- Other jobs run beside a site as beside a trunked site from the settings: a job that takes the modem pauses
+  carrier 1, and one that moves the TX LO leaves the other carriers unsent meanwhile.
+
+From the shell: `rfgbench.py site start --carrier 438.75:438.25 --carrier 438.625:438.375:2 --air-ms 2 --air-ambe
+FILE --wait 60`, `site status`, `site air 1000001 group 1 3000`, `site stop --wait 30`.
+
+The host test is `bench_site_e2e` (`host-tests/test_bench_site.py`); the request's settings are made by
+`rust/src/benchsite.rs` (C API `common/include/rdof/benchsite.h`).

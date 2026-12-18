@@ -330,7 +330,7 @@ struct rdof_bl {
     int tx_conn;              /* the run transmitting now, -1 none */
     rdof_jnode_t nodes[NODES];
     char *strbuf;
-    char ms_out[7900]; /* op_mssim's reply (off the server thread's stack) */
+    char ms_out[7900]; /* op_mssim's and op_site's reply (off the server thread's stack) */
     rdof_jdoc_t doc;
     int8_t iq[RDOF_BL_IQ_CHUNK * 2] __attribute__((aligned(4)));
     int raw_conn;              /* a raw capture's connection + 1, 0 none */
@@ -1305,10 +1305,11 @@ static void jobs_json(rdof_bl_t *bl, const char *notx, char *out, size_t cap)
 #else
     const char *const ig = "this build has no IP gateway";
 #endif
-    const char *const v[] = {notx, rpt, ob, ms, sig, ig};
-    static const char *const names[] = {"bench_tx", "bench_repeater", "outbound", "mssim", "signal_tx", "ipgw"};
+    const char *const st = !bl->p.site ? "this bench runs no test site" : cannot(bl, "site") ? cannot(bl, "site") : can_tx;
+    const char *const v[] = {notx, rpt, ob, ms, sig, ig, st};
+    static const char *const names[] = {"bench_tx", "bench_repeater", "outbound", "mssim", "signal_tx", "ipgw", "site"};
     size_t k = (size_t)snprintf(out, cap, "{");
-    for (int i = 0; i < 6 && k < cap; i++) {
+    for (int i = 0; i < 7 && k < cap; i++) {
         char q[280] = "null";
         if (v[i])
             jstr(v[i], q, sizeof q);
@@ -4913,6 +4914,59 @@ static void op_mssim(rdof_bl_t *bl, conn_t *c, int root, double now)
     emit(bl, c, "{\"mssim\":{%s}}", out);
 }
 
+/* {"op":"site","action":"start"|"status"|"air"|"stop", ...}: a test site the gateway runs in place of its settings'
+ * own (section 14.13). Each carrier's out must be a transmit frequency of this bench; the gateway checks the rest. */
+static void op_site(rdof_bl_t *bl, conn_t *c, int root)
+{
+    if (!bl->p.site) {
+        fail(bl, c, "unsupported", "this bench runs no test site");
+        return;
+    }
+    const char *action = jstrv(bl, root, "action");
+    if (!action)
+        action = "status";
+    if (strcmp(action, "start") && strcmp(action, "status") && strcmp(action, "air") && strcmp(action, "stop")) {
+        fail(bl, c, "bad_request", "action is start, status, air or stop");
+        return;
+    }
+    if (!strcmp(action, "start")) {
+        if (cannot(bl, "site")) {
+            fail(bl, c, "unsupported", "%s", cannot(bl, "site"));
+            return;
+        }
+        const int ca = jget(bl, root, "carriers");
+        const rdof_jnode_t *a = rdof_jnode(&bl->doc, ca);
+        if (!a || a->type != RDOF_JARR || !a->count) {
+            fail(bl, c, "bad_request", "carriers: a list of carriers ({\"out\": MHz, \"in\": MHz, \"chan\": N})");
+            return;
+        }
+        for (int i = 0; i < a->count; i++) {
+            const double out = jnum(bl, rdof_jat(&bl->doc, ca, i), "out", NAN);
+            if (!tx_ok(bl, out)) {
+                fail(bl, c, "refused", "carrier %d's out, %.4f MHz, isn't a transmit frequency of this bench", i + 1,
+                     out);
+                return;
+            }
+        }
+    }
+    const char *req = c->line;
+    size_t len = c->ln;
+    if (!strcmp(action, "air")) { /* the air MSs' line alone */
+        if (!(req = jstrv(bl, root, "line"))) {
+            fail(bl, c, "bad_request", "line: a line for the site's air MSs (\"1000001 group 1 3000\")");
+            return;
+        }
+        len = strlen(req);
+    }
+    char *out = bl->ms_out;
+    const char *code = "unavailable";
+    if (!bl->p.site(bl->p.ctx, action, req, len, out, sizeof bl->ms_out, &code)) {
+        fail(bl, c, code, "%s", out);
+        return;
+    }
+    emit(bl, c, "{\"site\":{%s}}", out);
+}
+
 /* End a run, listen or bursts request now, as its timer would: the same records, summary, files and exit 0
  * (section 14.3). A key-up on the air goes out whole; what would come after it (more key-ups, listen_after) doesn't.
  * A capture ends with the samples sent so far (a raw one being taken: those taken so far) and its done; a measure
@@ -5073,6 +5127,8 @@ static void request(rdof_bl_t *bl, int ci, double now)
         op_ipgw(bl, c, ci, root, now);
     else if (!strcmp(op, "stop"))
         op_stop(bl, c, root, now);
+    else if (!strcmp(op, "site"))
+        op_site(bl, c, root);
     else if (!strcmp(op, "measure"))
         op_measure(bl, c, now);
     else if (!strcmp(op, "activity") || !strcmp(op, "burstlog") || !strcmp(op, "bridge"))

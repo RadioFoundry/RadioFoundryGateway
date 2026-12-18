@@ -1506,7 +1506,7 @@ LO powered down throughout.
 `--bench [ADDR:]PORT` serves [bench-api.md](spec/bench-api.md) §14 for `tools/bench/rfgbench.py`: the channels'
 bursts, wideband cs8 captures from a 2.5 s history, level-triggered channel captures, `bench_tx` jobs (`voice`,
 `csbk`, `data`, `raw`, `listen`, `outbound`), `bench_repeater` jobs (DMR; P25, NXDN, D-STAR and YSF on an MMDVM modem),
-`mssim`, and `tx` and `rx` in the signal modes (`fm`, `am`, `fsk4`, `iq`, `noise`; spec §14.6), noise on any
+`mssim`, `site`, and `tx` and `rx` in the signal modes (`fm`, `am`, `fsk4`, `iq`, `noise`; spec §14.6), noise on any
 transmit job on an SDR that sends I/Q. What each front end can do: spec §14.9.
 
 - **Transmit jobs** need `--bench-tx MHZ[,MHZ...]` (up to 32 frequencies) or bands, and the half duplex transceiver.
@@ -1516,6 +1516,9 @@ transmit job on an SDR that sends I/Q. What each front end can do: spec §14.9.
   A job's `dev_scale` (bench_tx's `--dev-scale`, 0.5-1.5) scales the modulator's deviation for the job. On `--mmdvm`
   a job's power goes to an RF level on the modem's `tx` map under `--rf-level`, and a `dev_scale` off 1.0 is refused
   (the modem keeps its own deviation).
+- **Test sites:** with `--config`, the `site` op runs a DMR Tier III site of 1 to 4 carriers, with simulated MSs
+  beside the air, in place of the settings, and returns to them at its end; the settings file is never written
+  (bench-api.md §14.13). A P25 site is the `tx` op's `p25` mode with `carriers` (§14.6).
 - **Tuning:** `tune` and a `trigger` or `rx` outside the window move the receiver for the job (bench-api.md §14.2).
 - **With the FPGA channelizer** there's no wideband I/Q: capture, trigger, track and rx take the receiver's channels
   (2.5 s of each kept). A tune with `"ports": [1, 2]` stops the block for both ports' plain samples, with the wideband

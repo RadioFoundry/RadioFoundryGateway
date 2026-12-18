@@ -54,6 +54,7 @@ Modules with no C twin (new code is written in Rust only; its C callers build wi
 | `signoise.rs` | `rdof/signoise.h`: noise on a bench transmit job (its fields, levels and generator) and the `noise` mode |
 | `dualport.rs` | `rdof/sdr/dualport.h`: two ports with the FPGA channelizer (the NCO steps, frames from the float channelizer, port 2's FIFO) |
 | `keylead.rs` | `rdof/keylead.h`: a bench voice job's lead before its first header (its fields and the segments the SDR modem sends) |
+| `benchsite.rs` | `rdof/benchsite.h`: the bench's `site` op's request made into the settings rdofradio restarts with (tier3 feature) |
 
 The bench's `measure` op (`meas.rs`, C API `rdof/sdr/meas.h`; [bench-api.md](../docs/spec/bench-api.md) 14.12) is
 Rust only, behind `meas` (the plan, captures and records, with power, fm and cal) and `meas_full` (acp, spurs,

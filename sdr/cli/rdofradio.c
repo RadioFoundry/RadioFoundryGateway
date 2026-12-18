@@ -132,6 +132,7 @@
 #include <unistd.h>
 
 #include "rdof/benchline.h"
+#include "rdof/benchsite.h"
 #include "rdof/benchnet.h"
 #include "rdof/benchtx.h"
 #include "rdof/fec.h"
@@ -645,6 +646,8 @@ static void usage(void)
             "       rdofradio DEVICE --allow-tx --config FILE (a trunked site) [--state-dir DIR] [the device's flags]\n"
             "                 [--air-ms N [--sim-id ID] [--sim-tg TG] [--sim-talk S]] [--sim-script FILE] (simulated MSs\n"
             "                 beside the radios on the air)\n"
+            "                 --bench-site FILE: the bench's site op's site in place of --config's (bench-api.md 14.13;\n"
+            "                 the gateway adds it itself)\n"
             "       rdofradio [DEVICE] --allow-tx --mmdvm PORT|sim-hat --config FILE --tier3 FILE [--hat-lead IDLE_MS,BUSY_MS]\n"
             "                 [--air-ms N ...] (a trunked site's carrier on a stock duplex modem, the SDR hearing it;\n"
             "                 leads 132,161 ms by default; sim-hat: the modem simulated, no SDR; measuring: --hat-mark\n"
@@ -4753,6 +4756,290 @@ static bool dm_alloc(void)
     return DM.x1 && DM.x2 && DM.y && DM.fr && DM.fifo.p1 && DM.fifo.p2 && most <= FX.cap;
 }
 
+/* The bench's test site (the site op, bench-api.md 14.13): a site the bench asks for runs in place of the settings'
+ * own. The request goes to a file in RAM and the program starts again with the same command line and --bench-site
+ * FILE, which makes its settings from the file's request and the --config file's (rdof/benchsite.h); the --config file
+ * itself is never written. At the site's end (stop, its seconds) it starts again without the flag. A crash, or a site
+ * that doesn't start, ends the process: a supervisor (the Pluto's run.sh) starts it with the settings again, and the
+ * file says how the site ended for the next status. */
+static struct {
+    const char *file;          /* --bench-site: the running site's file, NULL none */
+    bool on;                   /* the settings are the site's */
+    double until;              /* when it ends, the realtime clock's s */
+    rdof_benchsite_t s;
+    volatile sig_atomic_t next; /* the bench asked: 1 a new site (path), 2 back to the settings */
+    double at;                 /* when the main loop stops for it (the reply goes out first) */
+    char path[300];            /* the new site's file */
+    uint8_t *ambe;             /* the air MSs' voice (air_ambe_hex), NULL none */
+    size_t ambe_n;
+    char why[240];             /* why the site didn't start */
+    bool ok;                   /* this run can take a site: the device's own loop, with --config */
+} SITE;
+
+/* the host's own clock (not the network clock, which isn't up when the settings load) */
+static double site_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+/* The site file's name: one per bench port, so the run the supervisor starts after a crash finds it. */
+static void site_path(char *out, size_t cap)
+{
+    const char *d = getenv("TMPDIR");
+    snprintf(out, cap, "%s/rdof-bench-site-%d.json", d && d[0] ? d : "/tmp",
+             bench_port > 0 ? bench_port : (int)getpid());
+}
+
+/* text with JSON's escapes, quoted */
+static void site_jstr(const char *t, char *out, size_t cap)
+{
+    size_t k = 0;
+    if (cap < 3)
+        return;
+    out[k++] = '"';
+    for (; *t && k + 8 < cap; t++) {
+        const unsigned char c = (unsigned char)*t;
+        if (c == '"' || c == '\\')
+            out[k++] = '\\', out[k++] = (char)c;
+        else if (c < 32)
+            k += (size_t)snprintf(out + k, cap - k, "\\u%04x", c);
+        else
+            out[k++] = (char)c;
+    }
+    out[k++] = '"';
+    out[k] = 0;
+}
+
+/* The site's settings from req and the --config file; NULL with why. The caller frees it. */
+static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, char *why, size_t cap)
+{
+    size_t blen = 0;
+    char *base = config_path ? read_file(config_path, &blen) : NULL;
+    if (!base) {
+        snprintf(why, cap, "%s: %s", config_path ? config_path : "--config", config_path ? strerror(errno) : "none");
+        return NULL;
+    }
+    const size_t wcap = blen + rlen + (256u << 10), ocap = 64u << 10;
+    void *work = malloc(wcap);
+    char *out = malloc(ocap);
+    if (!work || !out || !rdof_benchsite_config(base, blen, req, rlen, work, wcap, out, ocap, st, why, cap)) {
+        if (!work || !out)
+            snprintf(why, cap, "no memory");
+        free(out);
+        out = NULL;
+    }
+    free(work);
+    free(base);
+    return out;
+}
+
+static bool bl_site(void *ctx, const char *action, const char *req, size_t len, char *out, size_t cap,
+                    const char **code)
+{
+    if (!strcmp(action, "status")) {
+        size_t k = (size_t)snprintf(out, cap, "\"running\":%s", SITE.on ? "true" : "false");
+        if (SITE.next == 1)
+            k += (size_t)snprintf(out + k, cap - k, ",\"starting\":true");
+        else if (SITE.next == 2)
+            k += (size_t)snprintf(out + k, cap - k, ",\"stopping\":true");
+        if (SITE.on) {
+            k += (size_t)snprintf(out + k, cap - k, ",\"kind\":\"t3\",\"left_s\":%.0f,\"carriers\":[",
+                                  fmax(0, SITE.until - site_now()));
+            for (int i = 0; i < SITE.s.ncar && k < cap; i++)
+                k += (size_t)snprintf(out + k, cap - k, "%s%.6f", i ? "," : "", SITE.s.out_mhz[i]);
+            if (k < cap)
+                k += (size_t)snprintf(out + k, cap - k, "]");
+#ifdef RDOF_TIER3
+            if (k + 16 < cap) {
+                k += (size_t)snprintf(out + k, cap - k, ",\"air\":");
+                const size_t n = rdofradio_t3_air_json(out + k, cap - k);
+                k += n ? n : (size_t)snprintf(out + k, cap - k, "null");
+            }
+#endif
+        } else {
+            /* how the last one ended, when it did on its own (a crash, a start that failed) */
+            char p[300], *t;
+            size_t n = 0;
+            site_path(p, sizeof p);
+            strncat(p, ".end", sizeof p - strlen(p) - 1);
+            if ((t = read_file(p, &n)) != NULL) {
+                char q[400];
+                while (n > 0 && (t[n - 1] == '\n' || t[n - 1] == ' '))
+                    t[--n] = 0;
+                site_jstr(t, q, sizeof q);
+                k += (size_t)snprintf(out + k, cap - k, ",\"last\":%s", q);
+                free(t);
+            }
+        }
+        return k < cap;
+    }
+    if (!strcmp(action, "air")) {
+#ifdef RDOF_TIER3
+        if (SITE.on) {
+            char line[256];
+            snprintf(line, sizeof line, "%.*s", (int)(len < sizeof line ? len : sizeof line - 1), req);
+            if (!rdofradio_t3_air_line(line, out, cap)) {
+                *code = "bad_request";
+                return false;
+            }
+            snprintf(out, cap, "\"sent\":true");
+            return true;
+        }
+#endif
+        *code = "unavailable";
+        snprintf(out, cap, "no site runs");
+        return false;
+    }
+    if (SITE.next) {
+        *code = "busy";
+        snprintf(out, cap, "the gateway is already %s", SITE.next == 1 ? "starting a site" : "stopping its site");
+        return false;
+    }
+    if (!strcmp(action, "stop")) {
+        if (!SITE.on) {
+            snprintf(out, cap, "\"running\":false");
+            return true;
+        }
+        SITE.at = now_s() + 0.5;
+        SITE.next = 2;
+        snprintf(out, cap, "\"stopping\":true,\"restart_s\":%d", 8);
+        return true;
+    }
+    /* start: the settings made and checked as the start will, before anything stops */
+    rdof_benchsite_t st;
+    char why[240];
+    char *text = site_settings(req, len, &st, why, sizeof why);
+    rdofradio_cfg_t *c = text ? malloc(sizeof *c) : NULL;
+    bool ok = text && c && rdofradio_cfg_parse(text, strlen(text), c, why, sizeof why);
+    if (ok && !c->tier3)
+        ok = false, snprintf(why, sizeof why, "the settings made aren't a trunked site");
+    free(c);
+    free(text);
+    if (!ok) {
+        *code = "bad_request";
+        snprintf(out, cap, "%s", why);
+        return false;
+    }
+    site_path(SITE.path, sizeof SITE.path);
+    char tmp[310];
+    snprintf(tmp, sizeof tmp, "%s.new", SITE.path);
+    FILE *f = fopen(tmp, "w");
+    ok = f && fprintf(f, "%.3f\n%.*s\n", site_now() + st.seconds, (int)len, req) > 0;
+    ok = (f && fclose(f) == 0) && ok && rename(tmp, SITE.path) == 0;
+    if (!ok) {
+        unlink(tmp);
+        *code = "unavailable";
+        snprintf(out, cap, "%s: %s", SITE.path, strerror(errno));
+        return false;
+    }
+    SITE.at = now_s() + 0.5;
+    SITE.next = 1;
+    snprintf(out, cap, "\"starting\":true,\"seconds\":%.0f,\"carriers\":%d,\"air_ms\":%d,\"restart_s\":%d", st.seconds,
+             st.ncar, st.air_ms, 8);
+    return true;
+}
+
+/* The main loop's, each turn: stop for the site the bench asked for, or at the site's end. */
+static void site_turn(void)
+{
+    if (SITE.on && !SITE.next && site_now() >= SITE.until) {
+        say("the bench's site: its time is up\n");
+        SITE.at = now_s(), SITE.next = 2;
+    }
+    if (SITE.next && now_s() >= SITE.at)
+        stop = 1;
+}
+
+/* Read --bench-site's file into the settings text: the site's settings in place of text, *len updated; text as it is
+ * when the file is gone, its time up or its request bad (said, and in the .end file). */
+static char *site_load(char *text, size_t *len)
+{
+    char end[310];
+    snprintf(end, sizeof end, "%s.end", SITE.file);
+    size_t n = 0;
+    char *f = read_file(SITE.file, &n), *nl = f ? strchr(f, '\n') : NULL;
+    double until = nl ? atof(f) : 0;
+    char why[240] = "";
+    char *site = NULL;
+    if (!nl)
+        snprintf(why, sizeof why, "%s: not a site", SITE.file);
+    else if (site_now() >= until)
+        snprintf(why, sizeof why, "its time was up");
+    else
+        site = site_settings(nl + 1, strlen(nl + 1), &SITE.s, why, sizeof why);
+    if (!site) {
+        free(f);
+        fprintf(stderr, "the bench's site: %s; the settings instead\n", why);
+        FILE *e = fopen(end, "w");
+        if (e)
+            fprintf(e, "not started: %s\n", why), fclose(e);
+        unlink(SITE.file);
+        SITE.file = NULL;
+        return text;
+    }
+    unlink(end);
+    free(text);
+    n = strlen(nl + 1);
+    void *w = malloc(n + (256u << 10));
+    SITE.ambe = w ? malloc(n / 2 + 1) : NULL;
+    SITE.ambe_n = SITE.ambe ? rdof_benchsite_ambe(nl + 1, n, w, n + (256u << 10), SITE.ambe, n / 2 + 1) : 0;
+    free(w);
+    free(f);
+    SITE.on = true;
+    SITE.until = until;
+    *len = strlen(site);
+    fprintf(stderr, "the bench's site: %d carrier%s, %d air MSs, %.0f s left; settings from %s and %s\n",
+            SITE.s.ncar, SITE.s.ncar > 1 ? "s" : "", SITE.s.air_ms, until - site_now(), SITE.file, config_path);
+    return site;
+}
+
+/* After the run ends: start again for the site asked for, or without the site; or, when the site's run ended on its
+ * own, leave word of it for the settings' next run (a supervisor starts that). Returns only when there's nothing to
+ * start (rc then the exit code). */
+static int site_after(int argc, char **argv, int rc)
+{
+    char end[310];
+    if (SITE.on && !SITE.next) {
+        snprintf(end, sizeof end, "%s.end", SITE.file);
+        FILE *e = fopen(end, "w");
+        if (e)
+            fprintf(e, "ended on its own (exit %d)%s%s\n", rc, SITE.why[0] ? ": " : "", SITE.why), fclose(e);
+        unlink(SITE.file);
+        return rc;
+    }
+    if (!SITE.next || rc != 0)
+        return rc;
+    char **av = calloc((size_t)argc + 3, sizeof *av);
+    if (!av)
+        return 1;
+    int n = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--bench-site") && i + 1 < argc) {
+            i++;
+            continue;
+        }
+        av[n++] = argv[i];
+    }
+    if (SITE.next == 1)
+        av[n++] = "--bench-site", av[n++] = SITE.path;
+    else if (SITE.file) {
+        unlink(SITE.file);
+        snprintf(end, sizeof end, "%s.end", SITE.file);
+        FILE *e = fopen(end, "w");
+        if (e)
+            fprintf(e, "stopped\n"), fclose(e);
+    }
+    av[n] = NULL;
+    fprintf(stderr, "the bench's site: starting again %s\n", SITE.next == 1 ? "with it" : "with the settings");
+    fflush(NULL);
+    execvp(av[0], av);
+    fprintf(stderr, "the bench's site: %s: %s\n", av[0], strerror(errno));
+    free(av);
+    return 1;
+}
+
 static void bench_start(void)
 {
     if (bench_port < 0)
@@ -4852,6 +5139,10 @@ static void bench_start(void)
     if (FX.on && dev->raw_fill && dev->raw_tune) /* the measure op: raw captures, measured here */
         p.meas_start = bl_meas_start, p.meas_go = bl_meas_go, p.meas_poll = bl_meas_poll, p.meas_read = bl_meas_read,
         p.meas_stop = bl_meas_stop, p.meas_end = bl_meas_end, p.meas_analyses = bl_meas_analyses;
+#endif
+#ifdef RDOF_TIER3
+    if (SITE.ok) /* a test site in place of the settings' own: the device's loop, with --config */
+        p.site = bl_site;
 #endif
     BL.bl = rdof_bl_new(&p);
     if (BL.bl) { /* the ipgw op's mode routed: the TUN device, when this host can make one */
@@ -8867,7 +9158,7 @@ static void trellis_note(bool ok0, int e0, int start, bool ok_any, int e_any)
            ok_any ? "ok" : "bad", e_any, ok0 ? "" : ok_any ? ": taken from any start" : ": neither");
 }
 
-int main(int argc, char **argv)
+static int run(int argc, char **argv)
 {
     static const char *settings[16];
     int n_settings = 0;
@@ -9001,6 +9292,9 @@ int main(int argc, char **argv)
         } else if (!strcmp(a, "--config")) {
             NEXT();
             config_path = v;
+        } else if (!strcmp(a, "--bench-site")) {
+            NEXT();
+            SITE.file = v;
         } else if (!strcmp(a, "--check-config")) {
             check_config = true;
         } else if (!strcmp(a, "--sim-air")) {
@@ -9277,6 +9571,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s: %s\n", config_path, strerror(errno));
             return 2;
         }
+        if (SITE.file && !check_config)
+            text = site_load(text, &len);
         const bool ok = rdofradio_cfg_parse(text, len, &rcfg, err, sizeof err);
         free(text);
         if (check_config) {
@@ -9298,6 +9594,8 @@ int main(int argc, char **argv)
 #ifdef RDOF_HOST_WEB
         rdof_hostweb_hosts(rcfg.web_hosts);
 #endif
+        if (SITE.on) /* the site's air MSs in place of the command line's */
+            t3_opts.air_ms = SITE.s.air_ms, t3_opts.sim_id = SITE.s.air_id, t3_opts.sim_tg = SITE.s.air_tg;
         if (rcfg.tier3) {
 #ifdef RDOF_TIER3
             const rdofradio_t3_opts_t to = {.sim_n = t3_opts.sim_n,
@@ -9921,8 +10219,11 @@ int main(int argc, char **argv)
 #endif
             if (!rdofradio_t3_start(&rcfg, &to, &R.m, &td, terr, sizeof terr)) {
                 fprintf(stderr, "tier3: %s\n", terr);
+                snprintf(SITE.why, sizeof SITE.why, "tier3: %s", terr);
                 return 1;
             }
+            if (SITE.ambe_n)
+                rdofradio_t3_air_voice(SITE.ambe, SITE.ambe_n);
         }
 #endif
     } else {
@@ -10011,6 +10312,7 @@ int main(int argc, char **argv)
     }
     double last_web = 0;
 #endif
+    SITE.ok = config_path != NULL;
     bench_start();
     /* The receive loop ahead of the rest: it paces the transmitter, and a busy moment elsewhere (three ssh logins at
      * once on a PlutoSDR) left it behind, half a second of the transmit guard's zeros on the air at a time. Real-time
@@ -10501,6 +10803,7 @@ int main(int argc, char **argv)
         t_proc += t4 - t2;
         WS.spec += t3 - t2, WS.rx += t4 - t3;
         ws_turn(t4);
+        site_turn();
         if (verbose && t4 - t0 > 0.04) /* a turn this long eats into the transmit stream's 50 ms lead */
             say("slow turn %.0f ms: read %.0f, receiver %.0f, poll %.0f, modem %.0f, write %.0f\n", 1e3 * (t4 - t0),
                 1e3 * dt_read, 1e3 * FX.t_rx, 1e3 * d_poll, 1e3 * d_mod, 1e3 * d_write);
@@ -10559,4 +10862,9 @@ int main(int argc, char **argv)
         return 75; /* off the air for the standby (tier3.md 6.2): the supervisor starts it again, as a standby */
 #endif
     return lost_device ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    return site_after(argc, argv, run(argc, argv));
 }

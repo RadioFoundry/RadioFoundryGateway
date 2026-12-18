@@ -349,6 +349,12 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME tap_share_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tap_share.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(tap_share_e2e PROPERTIES TIMEOUT 120)
+    # the site op: a Tier III site the bench asks for runs in place of the settings, then the settings again
+    if(RDOF_SIM AND RDOF_TIER3)
+        add_test(NAME bench_site_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_site.py
+                 $<TARGET_FILE:rdofradio>)
+        set_tests_properties(bench_site_e2e PROPERTIES TIMEOUT 150)
+    endif()
     # a tap ending mid-call: none of the call reaches the site's tracker on the borrowed channel
     add_test(NAME tap_end_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tap_end.py
              $<TARGET_FILE:rdofradio>)
