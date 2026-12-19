@@ -285,6 +285,10 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
     o->full = true;
     o->rx_slot = 1;
     o->tx_power_dbm = NAN;
+    if (t->car[0].tx_sdr) { /* the SDR's tx.power_dbm, 10 dBm unless set (config-v3 §4.7), as for every other role */
+        const rdof_plan_dev_t *d = rdof_plan_dev(p, t->car[0].tx_dev);
+        o->tx_power_dbm = d->has_tx_power ? d->tx_power_dbm : 10;
+    }
     o->site = *s;
     return clock_settings(p, o, err, cap);
 }

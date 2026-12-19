@@ -345,10 +345,28 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME rx2_fx_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_fx_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(rx2_fx_bench_e2e PROPERTIES TIMEOUT 120)
+    # a second request's tap added to the first's tune: the first hears on through it
+    add_test(NAME tap_share_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tap_share.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tap_share_e2e PROPERTIES TIMEOUT 120)
+    # the site op: a Tier III site the bench asks for runs in place of the settings, then the settings again
+    if(RDOF_SIM AND RDOF_TIER3)
+        add_test(NAME bench_site_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_site.py
+                 $<TARGET_FILE:rdofradio>)
+        set_tests_properties(bench_site_e2e PROPERTIES TIMEOUT 150)
+    endif()
+    # a tap ending mid-call: none of the call reaches the site's tracker on the borrowed channel
+    add_test(NAME tap_end_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tap_end.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tap_end_e2e PROPERTIES TIMEOUT 120)
     # transmit port 2 on the DUC's TX2 lane (--sim-tx2): a job's tx_port, zeros on the other port, one-port refusal
     add_test(NAME tx2_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx2_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(tx2_bench_e2e PROPERTIES TIMEOUT 120)
+    # a bench job under the SDR's least gain: the samples take the rest, up to 30 dB, and the note says so
+    add_test(NAME tx_low_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx_low.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tx_low_e2e PROPERTIES TIMEOUT 120)
     # the measure op on the simulated Pluto's raw captures: a plan's records, keep_iq, the refusals
     add_test(NAME measure_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure.py
              $<TARGET_FILE:rdofradio>)

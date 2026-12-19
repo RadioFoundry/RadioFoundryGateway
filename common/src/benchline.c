@@ -300,6 +300,11 @@ typedef struct {
     double center0;
     int ports0;               /* and the ports it heard on (a switch of them moved both ports' windows too) */
     bool revert_wait;         /* port 1: its tune ended, and its going back to one port waits for port 2's users */
+    /* the taps it asked for (-1: as they were); adding: a request's tap being added to another request's tune (its
+     * taps before it in ntaps0), the window as it is */
+    double taps_hz[RDOF_BL_TAPS];
+    int ntaps, ntaps0;
+    bool adding;
 } tune_t;
 
 struct rdof_bl {
@@ -325,7 +330,7 @@ struct rdof_bl {
     int tx_conn;              /* the run transmitting now, -1 none */
     rdof_jnode_t nodes[NODES];
     char *strbuf;
-    char ms_out[7900]; /* op_mssim's reply (off the server thread's stack) */
+    char ms_out[7900]; /* op_mssim's and op_site's reply (off the server thread's stack) */
     rdof_jdoc_t doc;
     int8_t iq[RDOF_BL_IQ_CHUNK * 2] __attribute__((aligned(4)));
     int raw_conn;              /* a raw capture's connection + 1, 0 none */
@@ -1291,7 +1296,7 @@ static void jobs_json(rdof_bl_t *bl, const char *notx, char *out, size_t cap)
                           : cannot(bl, "repeater") ? cannot(bl, "repeater") : can_tx;
     const char *const ms = !bl->p.mssim ? "this bench has no responder"
                          : cannot(bl, "mssim") ? cannot(bl, "mssim") : can_tx;
-    const char *const sig = !bl->p.sig_open ? (cannot(bl, "signal_tx") ? cannot(bl, "signal_tx") : "this bench transmits no signal modes")
+    const char *const sig = !bl->p.sig_open && !bl->p.air_open ? (cannot(bl, "signal_tx") ? cannot(bl, "signal_tx") : "this bench transmits no signal modes")
                           : can_tx;
 #if RDOF_FEATURE_DATA_BLOCKS
     const char *const ig = !bl->p.tx_open ? "this bench doesn't transmit"
@@ -1300,10 +1305,11 @@ static void jobs_json(rdof_bl_t *bl, const char *notx, char *out, size_t cap)
 #else
     const char *const ig = "this build has no IP gateway";
 #endif
-    const char *const v[] = {notx, rpt, ob, ms, sig, ig};
-    static const char *const names[] = {"bench_tx", "bench_repeater", "outbound", "mssim", "signal_tx", "ipgw"};
+    const char *const st = !bl->p.site ? "this bench runs no test site" : cannot(bl, "site") ? cannot(bl, "site") : can_tx;
+    const char *const v[] = {notx, rpt, ob, ms, sig, ig, st};
+    static const char *const names[] = {"bench_tx", "bench_repeater", "outbound", "mssim", "signal_tx", "ipgw", "site"};
     size_t k = (size_t)snprintf(out, cap, "{");
-    for (int i = 0; i < 6 && k < cap; i++) {
+    for (int i = 0; i < 7 && k < cap; i++) {
         char q[280] = "null";
         if (v[i])
             jstr(v[i], q, sizeof q);
@@ -1408,6 +1414,21 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
     char stx[160] = "[]", srx[160] = "[]";
     if (bl->p.sig_open && !rdof_sig_names_json(bl->p.modes, true, stx, sizeof stx))
         strcpy(stx, "[]");
+    char sair[96] = ""; /* a modem's own airs, fsk4's air (op_tx_air) */
+    if (bl->p.air_open && bl->p.airs) {
+        if (!bl->p.sig_open)
+            strcpy(stx, "[\"fsk4\"]");
+        int k = snprintf(sair, sizeof sair, ",\"tx_air\":[");
+        for (const char *p = bl->p.airs; *p && k > 0 && (size_t)k < sizeof sair;) {
+            const size_t n = strcspn(p, ",");
+            k += snprintf(sair + k, sizeof sair - (size_t)k, "%s\"%.*s\"", p == bl->p.airs ? "" : ",", (int)n, p);
+            p += n + (p[n] == ',');
+        }
+        if (k > 0 && (size_t)k + 2 < sizeof sair)
+            strcat(sair, "]");
+        else
+            sair[0] = 0;
+    }
     if ((bl->p.iq_read || bl->p.ch_open) && !rdof_sig_names_json(bl->p.modes, false, srx, sizeof srx))
         strcpy(srx, "[]");
     char bands[RDOF_BL_TX_BANDS * 48] = "[";
@@ -1450,10 +1471,10 @@ static void op_info(rdof_bl_t *bl, conn_t *c, double now)
                               "\"port\":\"\",\"present\":%s,\"tx\":%s,\"why_not\":%s,\"modes\":%s,"
                               "\"bands\":[],\"held_by\":%s,\"waiting\":%s}],"
                               "\"modem\":{\"held_by\":%s,\"waiting\":%s,\"next_job_eta\":{\"eta_s\":%.1f,"
-                              "\"worst_s\":%.1f}},\"signal_modes\":{\"tx\":%s,\"rx\":%s},\"jobs\":%s,"
+                              "\"worst_s\":%.1f}},\"signal_modes\":{\"tx\":%s,\"rx\":%s%s},\"jobs\":%s,"
                               "\"repeater_modes\":%s,\"features\":{\"hold\":true,\"bursts_cach\":true,\"bursts_lost\":true,\"bursts_envelope\":true,\"bursts_ramp\":true,\"bursts_trace\":true,\"capture_raw\":%s,\"bursts_raw\":%s,\"dev_scale\":%s,\"noise\":%s,\"lead\":%s,\"rx_port\":%s,\"rx_port_stream\":%s,\"measure\":%s,\"tx_port\":%s},\"rx_ports\":%d,\"tx_ports\":%d,\"default_caps\":[]}",
                               txl, bands, st_kind ? st_kind : "sdrmodem", qmodel, notx ? "false" : "true",
-                              notx ? "false" : "true", why, modes, held, wq, held, wq, eta, eta, stx, srx, jobs,
+                              notx ? "false" : "true", why, modes, held, wq, held, wq, eta, eta, stx, srx, sair, jobs,
                               bl->p.rpt_open ? modes : "[]", bl->p.raw_start ? "true" : "false",
                               bl->p.raw_start && bl->p.raw_demod ? "true" : "false",
                               cannot(bl, "dev_scale") ? "false" : "true",
@@ -2297,6 +2318,10 @@ static bool tune_ask(rdof_bl_t *bl, conn_t *c, const rdof_bl_tune_t *t, double n
     T->center0 = w.center_hz;
     T->ports0 = live_ports(&w);
     T->revert_wait = false;
+    T->adding = false;
+    T->ntaps = tt.ntaps > RDOF_BL_TAPS ? RDOF_BL_TAPS : tt.ntaps;
+    for (int i = 0; i < T->ntaps; i++)
+        T->taps_hz[i] = tt.taps_hz[i];
     return true;
 }
 
@@ -2349,10 +2374,16 @@ static void tune_end(rdof_bl_t *bl, int port, double now)
  * (but `except`, the request the tune was for). */
 static void window_changed(rdof_bl_t *bl, int port, bool moved, int except, double now, const char *what)
 {
+    const bool added = !moved && bl->tn[port_of(port) - 1].adding;
     for (int i = 0; i < RDOF_BL_CONNS; i++) {
         conn_t *c = &bl->c[i];
         if (i == except || c->state != C_ACTIVE || (!moved && cport(c) != port_of(port)))
             continue;
+        if (added) { /* a tap added, the window as it was: a request whose channel stays hears on */
+            const int k = c->ch >= 0 ? freq_on(bl, c->freq_hz / 1e6, port) : -1;
+            if (c->ch < 0 || (k >= 0 && bl->f[k].ch == c->ch))
+                continue;
+        }
         if (c->op == OP_BURSTS || c->op == OP_LISTEN)
             bursts_done(bl, c, "retuned", now);
         else if (c->op == OP_CAPTURE || c->op == OP_TRIGGER || c->op == OP_RX)
@@ -2407,6 +2438,13 @@ static void tick_tune_1(rdof_bl_t *bl, int port, double now)
     const int wi = T->wait;
     T->wait = -1;
     conn_t *wc = wi >= 0 && bl->c[wi].state == C_ACTIVE && bl->c[wi].op == OP_TUNE ? &bl->c[wi] : NULL;
+    if (st != 1 && T->adding && st != 0) { /* a tap that couldn't be added: the tune it was for stays */
+        T->adding = false;
+        T->ntaps = T->ntaps0;
+        if (wc)
+            fail(bl, wc, "busy", "%s", why[0] ? why : "the receiver has no channel for another tap");
+        return;
+    }
     if (st != 1) { /* refused (the tune before it stays), or it never came back (then the settings again) */
         if (st == 0)
             snprintf(why, sizeof why, "the receiver didn't come back in %.0f s", RETUNE_MAX_S);
@@ -2423,6 +2461,7 @@ static void tick_tune_1(rdof_bl_t *bl, int port, double now)
     }
     T->tuned = true;
     window_changed(bl, port, moved, wi, now, "was retuned");
+    T->adding = false;
     if (T->untune_after) { /* the owner went meanwhile */
         if (wc)
             fail(bl, wc, "refused", "the session ended");
@@ -2594,6 +2633,33 @@ static bool tune_ports(rdof_bl_t *bl, conn_t *c, int root, rdof_bl_tune_t *t)
     return true;
 }
 
+/* A request with no session, at a frequency in the window, while another such request's own tune holds the port:
+ * its tap added to that tune, the center and the taps there as they are (the requests on them hear on). The tune
+ * then lasts as long as any request on it. False when it can't be shared so (a session's tune, a retune under way,
+ * its taps all used). */
+static bool share_tap(rdof_bl_t *bl, conn_t *c, double mhz, double now)
+{
+    const int ci = (int)(c - bl->c), port = cport(c);
+    tune_t *T = &bl->tn[port - 1];
+    if (c->sess >= 0 || T->sess >= 0 || T->conn < 0 || T->conn == ci || !T->tuned || T->ms_until > 0 ||
+        port_retuning(bl, port) || T->ntaps < 1 || T->ntaps >= RDOF_BL_TAPS)
+        return false;
+    rdof_bl_tune_t t = {.center_hz = NAN, .gain_db = NAN, .ntaps = T->ntaps + 1, .rx_port = port};
+    for (int i = 0; i < T->ntaps; i++)
+        t.taps_hz[i] = T->taps_hz[i];
+    t.taps_hz[T->ntaps] = mhz * 1e6;
+    const int owner = T->conn, n0 = T->ntaps;
+    if (!tune_ask(bl, c, &t, now))
+        return true; /* failed c */
+    T->conn = owner, T->adding = true, T->ntaps0 = n0;
+    c->op = OP_TUNE;
+    c->autotune = true;
+    c->state = C_ACTIVE;
+    emit(bl, c, "{\"note\":\"tuning the receiver%s to %.4f MHz for this request (a tap more on another request's "
+         "tune, the center as it is)\"}", port_name(port), mhz);
+    return true;
+}
+
 /* A request's frequency is outside the window, or has no channel (a trigger, rx, capture, bursts): busy while its
  * port's tune is someone else's; with nothing else using that port's window, a tune of its own there (with or without
  * a session: the request's connection holds it) for as long as the request lasts; else refused. Outside the window
@@ -2606,11 +2672,13 @@ static void outside(rdof_bl_t *bl, conn_t *c, int root, double mhz, const rdof_b
     const tune_t *T = &bl->tn[port - 1];
     if (isfinite(mhz) && rerun_after_tune(bl, c)) /* a retune under way: this asks again when it's done */
         return;
+    const bool in = isfinite(mhz) && mhz * 1e6 >= w->lo_hz && mhz * 1e6 <= w->hi_hz;
+    if (in && bl->p.tune && !(jhas(bl, root, "tune") && !jbool(bl, root, "tune")) && share_tap(bl, c, mhz, now))
+        return;
     if (isfinite(mhz) && tuned_for_other(bl, c)) {
         fail_tuned(bl, c, mhz);
         return;
     }
-    const bool in = isfinite(mhz) && mhz * 1e6 >= w->lo_hz && mhz * 1e6 <= w->hi_hz;
     const char *why = NULL;
     if (!isfinite(mhz) || !bl->p.tune || (jhas(bl, root, "tune") && !jbool(bl, root, "tune")))
         why = "";
@@ -3761,7 +3829,33 @@ typedef struct sigtx {
     char why[200];
     bool txh_on;              /* the transmitter's health as it opened: the done record has the change */
     rdof_bl_txhealth_t txh0;
+    bool air;                 /* a modem's own air (tx is an airtx_t): air_open, not sig_open */
 } sigtx_t;
+
+/* fsk4 with "air" on a modem (air_open): the frames and how many times they play. */
+typedef struct {
+    uint8_t *b;
+    size_t n;
+    int plays;
+    char air[8];
+} airtx_t;
+
+static void air_free(void *tx)
+{
+    airtx_t *a = tx;
+    if (a)
+        free(a->b);
+    free(a);
+}
+
+static size_t air_report(void *tx, char *out, size_t cap)
+{
+    const airtx_t *a = tx;
+    const int k = snprintf(out, cap, ",\"air\":\"%s\",\"bytes\":%zu,\"repeat\":%d", a->air, a->n, a->plays);
+    return k > 0 && (size_t)k < cap ? (size_t)k : 0;
+}
+
+static const rdof_sig_mode_t air_mode = {.name = "fsk4", .tx_free = air_free, .tx_report = air_report};
 
 /* A channel cut from the wideband history: mixed down, a Hamming-windowed sinc low-pass, decimated to about
  * 48 kS/s (the trigger's, on its own). Inputs are mixed a block at a time into z, then filtered at the outputs
@@ -4015,12 +4109,137 @@ static void stx_input(rdof_bl_t *bl, conn_t *c, const uint8_t *b, size_t n)
     }
 }
 
+static int hexval(char h)
+{
+    return h >= '0' && h <= '9'   ? h - '0'
+           : h >= 'a' && h <= 'f' ? h - 'a' + 10
+           : h >= 'A' && h <= 'F' ? h - 'A' + 10
+                                  : -1;
+}
+
+/* {"op":"tx","mode":"fsk4","air":"ysf"|"p25"|"nxdn","freq":MHz,"hex":frames,"repeat":N,"max_s":S}: a modem's own air
+ * (bench-api.md 14.5): whole frames, sync included, the modem shapes and deviates them itself. */
+static void op_tx_air(rdof_bl_t *bl, conn_t *c, int root, double now)
+{
+    const char *air = jstrv(bl, root, "air"), *mode = jstrv(bl, root, "mode");
+    char list[64];
+    snprintf(list, sizeof list, "%s", bl->p.airs ? bl->p.airs : "");
+    if (!mode || strcmp(mode, "fsk4")) {
+        const char *no = cannot(bl, "signal_tx");
+        fail(bl, c, "unsupported", "%s", no ? no : "this bench's modem sends only its own airs (fsk4 with air)");
+        return;
+    }
+    if (!air) {
+        fail(bl, c, "unsupported", "this bench's modem sends only its own airs: fsk4 with air (%s) and hex, whole "
+             "frames", list);
+        return;
+    }
+    bool known = false;
+    for (const char *p = list; *p && !known;) {
+        const size_t k = strcspn(p, ",");
+        known = k == strlen(air) && !strncmp(p, air, k);
+        p += k + (p[k] == ',');
+    }
+    if (!known || strlen(air) >= sizeof ((airtx_t *)0)->air) {
+        fail(bl, c, "unsupported", "air %s: this bench's modem sends %s", air, list);
+        return;
+    }
+    /* the modem's own shaping, deviation and timing: none of the client's */
+    static const char *const own[] = {"shape", "baud", "dev_hz", "rolloff", "bt", "bits", "invert", "dev_scale_pct",
+                                      "offset_hz", "clip_hz", "gap_s", "symbols", "stream", "carriers", "idle_hex",
+                                      "noise_bw_hz"};
+    for (size_t i = 0; i < sizeof own / sizeof own[0]; i++)
+        if (rdof_jget(&bl->doc, root, own[i]) >= 0) {
+            fail(bl, c, "unsupported", "%s: the modem shapes, deviates and times %s itself (send air, hex, repeat, "
+                 "max_s)", own[i], air);
+            return;
+        }
+    const char *hex = jstrv(bl, root, "hex");
+    const size_t hl = hex ? strlen(hex) : 0;
+    if (!hl || hl % 2) {
+        fail(bl, c, "bad_request", "hex: the frames' bytes, two digits each");
+        return;
+    }
+    const double plays_d = jnum(bl, root, "repeat", 1);
+    if (!(plays_d >= 1 && plays_d <= 10000) || plays_d != floor(plays_d)) {
+        fail(bl, c, "bad_request", "repeat: 1 to 10000 plays");
+        return;
+    }
+    const char *no = bl->p.can_tx ? bl->p.can_tx(bl->p.ctx) : NULL;
+    if (no) {
+        fail(bl, c, "unsupported", "%s", no);
+        return;
+    }
+    const double mhz = jnum(bl, root, "freq", NAN);
+    if (!tx_ok(bl, mhz)) {
+        fail(bl, c, "refused", "%.4f MHz isn't a transmit frequency of this bench", mhz);
+        return;
+    }
+    if (!req_tx_port(bl, c, root))
+        return;
+    if (reach_tune(bl, c, root, mhz, false, true, now))
+        return;
+    airtx_t *a = RDOF_BL_CALLOC(1, sizeof *a);
+    sigtx_t *t = a ? RDOF_BL_CALLOC(1, sizeof *t) : NULL;
+    if (a)
+        a->b = RDOF_BL_MALLOC(hl / 2);
+    if (!a || !t || !a->b) {
+        air_free(a);
+        free(t);
+        fail(bl, c, "busy", "no memory for the job");
+        return;
+    }
+    for (size_t i = 0; i < hl / 2; i++) {
+        const int h = hexval(hex[2 * i]), l = hexval(hex[2 * i + 1]);
+        if (h < 0 || l < 0) {
+            air_free(a);
+            free(t);
+            fail(bl, c, "bad_request", "hex: not a hex digit at %zu", 2 * i + (h < 0 ? 0 : 1));
+            return;
+        }
+        a->b[i] = (uint8_t)(h << 4 | l);
+    }
+    a->n = hl / 2;
+    a->plays = (int)plays_d;
+    snprintf(a->air, sizeof a->air, "%s", air);
+    char why[200] = "";
+    double once = 0;
+    if (bl->p.air_check(bl->p.ctx, air, a->b, a->n, &once, why, sizeof why)) {
+        air_free(a);
+        free(t);
+        fail(bl, c, "bad_request", "hex: %s", why);
+        return;
+    }
+    t->m = &air_mode;
+    t->name = "fsk4";
+    t->tx = a;
+    t->air = true;
+    t->seconds = once * a->plays;
+    t->freq_hz = (uint32_t)lround(mhz * 1e6);
+    t->power = (rdof_bench_power_t){jnum(bl, root, "power_dbm", NAN), (int)jnum(bl, root, "power", 0), 1.0, {0}};
+    t->max_s = jnum(bl, root, "max_s", t->seconds + STX_TAIL_S);
+    t->id = ++bl->next_seq;
+    c->stx = t;
+    c->op = OP_TX;
+    c->nfreqs = 1;
+    c->freqs[0] = mhz;
+    emit(bl, c, "{\"tx\":{\"mode\":\"fsk4\",\"air\":\"%s\",\"freq\":%.6f,\"carriers\":[%.6f],\"seconds\":%.3f,"
+         "\"input_bytes\":0}}", air, mhz, mhz, t->seconds);
+    wait_start(bl, c, W_MODEM, root, now);
+    if (c->expect_s <= 0)
+        c->expect_s = t->seconds + 3.0;
+}
+
 /* {"op":"tx","mode":M,"freq":MHz,"power":0-255, the mode's parameters}: the stream follows the line. */
 static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
 {
     c->tx_wait = true; /* read nothing of the stream while a retune holds the request (stx_room) */
     if (!req_session(bl, c, root, false))
         return;
+    if (bl->p.air_open && (jstrv(bl, root, "air") || !bl->p.sig_open)) {
+        op_tx_air(bl, c, root, now);
+        return;
+    }
     if (!bl->p.sig_open) {
         fail(bl, c, "unsupported", "%s", cannot(bl, "signal_tx") ? cannot(bl, "signal_tx") : "this bench transmits no signal modes");
         return;
@@ -4214,7 +4433,10 @@ static void stx_open(rdof_bl_t *bl, conn_t *c, double now)
     sigtx_t *t = c->stx;
     t->why[0] = 0;
     set_tx_port(bl, c);
-    const int r = bl->p.sig_open(bl->p.ctx, t->freq_hz, t->power, t->seconds, &t->src, t->why, sizeof t->why);
+    const airtx_t *a = t->air ? t->tx : NULL;
+    const int r = a ? bl->p.air_open(bl->p.ctx, a->air, t->freq_hz, t->power, a->b, a->n, a->plays, t->why,
+                                     sizeof t->why)
+                    : bl->p.sig_open(bl->p.ctx, t->freq_hz, t->power, t->seconds, &t->src, t->why, sizeof t->why);
     if (r == 0 && (!t->retry_until || now < t->retry_until)) {
         if (!t->retry_until) {
             t->retry_until = now + STX_RETRY_S;
@@ -4692,6 +4914,59 @@ static void op_mssim(rdof_bl_t *bl, conn_t *c, int root, double now)
     emit(bl, c, "{\"mssim\":{%s}}", out);
 }
 
+/* {"op":"site","action":"start"|"status"|"air"|"stop", ...}: a test site the gateway runs in place of its settings'
+ * own (section 14.13). Each carrier's out must be a transmit frequency of this bench; the gateway checks the rest. */
+static void op_site(rdof_bl_t *bl, conn_t *c, int root)
+{
+    if (!bl->p.site) {
+        fail(bl, c, "unsupported", "this bench runs no test site");
+        return;
+    }
+    const char *action = jstrv(bl, root, "action");
+    if (!action)
+        action = "status";
+    if (strcmp(action, "start") && strcmp(action, "status") && strcmp(action, "air") && strcmp(action, "stop")) {
+        fail(bl, c, "bad_request", "action is start, status, air or stop");
+        return;
+    }
+    if (!strcmp(action, "start")) {
+        if (cannot(bl, "site")) {
+            fail(bl, c, "unsupported", "%s", cannot(bl, "site"));
+            return;
+        }
+        const int ca = jget(bl, root, "carriers");
+        const rdof_jnode_t *a = rdof_jnode(&bl->doc, ca);
+        if (!a || a->type != RDOF_JARR || !a->count) {
+            fail(bl, c, "bad_request", "carriers: a list of carriers ({\"out\": MHz, \"in\": MHz, \"chan\": N})");
+            return;
+        }
+        for (int i = 0; i < a->count; i++) {
+            const double out = jnum(bl, rdof_jat(&bl->doc, ca, i), "out", NAN);
+            if (!tx_ok(bl, out)) {
+                fail(bl, c, "refused", "carrier %d's out, %.4f MHz, isn't a transmit frequency of this bench", i + 1,
+                     out);
+                return;
+            }
+        }
+    }
+    const char *req = c->line;
+    size_t len = c->ln;
+    if (!strcmp(action, "air")) { /* the air MSs' line alone */
+        if (!(req = jstrv(bl, root, "line"))) {
+            fail(bl, c, "bad_request", "line: a line for the site's air MSs (\"1000001 group 1 3000\")");
+            return;
+        }
+        len = strlen(req);
+    }
+    char *out = bl->ms_out;
+    const char *code = "unavailable";
+    if (!bl->p.site(bl->p.ctx, action, req, len, out, sizeof bl->ms_out, &code)) {
+        fail(bl, c, code, "%s", out);
+        return;
+    }
+    emit(bl, c, "{\"site\":{%s}}", out);
+}
+
 /* End a run, listen or bursts request now, as its timer would: the same records, summary, files and exit 0
  * (section 14.3). A key-up on the air goes out whole; what would come after it (more key-ups, listen_after) doesn't.
  * A capture ends with the samples sent so far (a raw one being taken: those taken so far) and its done; a measure
@@ -4852,6 +5127,8 @@ static void request(rdof_bl_t *bl, int ci, double now)
         op_ipgw(bl, c, ci, root, now);
     else if (!strcmp(op, "stop"))
         op_stop(bl, c, root, now);
+    else if (!strcmp(op, "site"))
+        op_site(bl, c, root);
     else if (!strcmp(op, "measure"))
         op_measure(bl, c, now);
     else if (!strcmp(op, "activity") || !strcmp(op, "burstlog") || !strcmp(op, "bridge"))

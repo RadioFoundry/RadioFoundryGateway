@@ -473,7 +473,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 
 | op | request | replies |
 |---|---|---|
-| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `tx_ports` (the transmitter's ports a job's `tx_port` can pick, 1 or 2: section 14.11), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`: null when this bench can run it, else the reason it can't, section 14.9) |
+| `info` | | `window` (`enabled`, `lo`, `hi`, `center` MHz, `fs`, `gain`, `dc_guard_khz`, `ppm`, `ppm_source`, `ppm_tol`, `ppm_ref`, `lo_ppm`, `fs_ppm` (section 14.7), `tx_lo`, `tx_hi` MHz: where the transmitter tunes now, each platform's own limit (a W12: 1 MHz either side of `center`, the LR2021's one synthesizer; rdofradio in full duplex: the modulator's reach around its TX LO); both 0: anywhere it can), `tune` (null, or `session`, `label`, `for` `"session"` or `"request"`, `state` `"tuning"` or `"tuned"`), `sdr` (`"shared"` when the receiver runs), `channels` (one per receiver channel and TX frequency: `freq`, `ch`, `in_window`, `listed`, `caps`, `claimed_by`, `keyed`, `rx_port`: the receive port it hears on, `null` for a TX frequency no channel hears), `port_mode`, `ports_max` and `ports` (section 14.11), `tx` (null, or the transmit limits as the WebSocket info's: `max_key_s`, the longest key-up; `max_dbm`, dBm at the antenna, null with none; `power`, the highest RF level 0-255, null when `max_dbm` caps it instead; an `outbound` whose `seconds` are longer is refused before `started`), `tx_bands` (`[low, high]` MHz each: where else it may transmit, `bench.tx.bands_hz` or rdofradio's `--bench-tx LOW-HIGH`; a frequency in one is a transmit frequency as a listed one with `tx` is), `stations` (`modem`: the gateway's own modem, `kind` `sdrmodem`, or `mmdvm` with the modem's description in `model` and `mmdvm_tx` in place of `sdr_tx` in the channels' caps; `tx`, `held_by`, `waiting`), `modem` (`held_by`, `waiting`, `next_job_eta`), `default_caps`, `device` (kind, name, version), `rx_ports` (the front end's receive ports a raw capture can take, 1 or 2: `rx_port`, below), `tx_ports` (the transmitter's ports a job's `tx_port` can pick, 1 or 2: section 14.11), `signal_modes` (section 14.6), `repeater_modes` (`bench_repeater`'s `mode`s: `["dmr"]`, with `"p25"` and `"nxdn"` on a duplex MMDVM modem; `[]` with no repeater; `stations[0].modes` the same), `jobs` (`bench_tx`, `bench_repeater`, `outbound`, `mssim`, `signal_tx`, `ipgw`, `site`: null when this bench can run it, else the reason it can't, section 14.9) |
 | `status` | | `sdr`, `receiver` (`seconds`, `overflows`, `clip_pct`, `dsp_skipped`, `decode_dropped`, `captures`), `transmitter` (below), `held`, `waiting`, `sessions`, `tx` (section 7's) |
 | `session` | `label`, `expect_s`, `max_s` | `{"session": ID, "label"}`, then nothing until the connection closes (the session ends with it) or the session's `max_s` runs out (`{"ended": "max_s"}`) |
 | `claim` | `session`, `freqs`, `caps`, `wait_max` | queued / granted, `{"claimed": [MHz], "window"}` |
@@ -490,6 +490,7 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
 | `activity`, `burstlog`, `bridge` | | `unsupported` |
 | `mssim` | `session`, `action` (`arm`, `disarm`, `status`), arm: `freq`, `cc`, `power`, `seconds` (300, at most 1800) and the profile's fields; `since` | `{"mssim": {"armed", "arming", "answered", "ended", "log": [entry], "next"}}` (arm: `{"mssim": {"armed": true, "freq", "cc", "note"}}`) |
 | `ipgw` | `session`, `action` (`arm`, `disarm`, `status`: the default), arm: `freq`, `cc` (1), `power_dbm` or `power`, `seconds` (300, at most 1800), `id` (0), `mode` (`listen`, `routed`); listen: `listen` (0: any free port), `to` (`"a.b.c.d"` or `"a.b.c.d:port"`; the client's address); routed: `hosts` (`["a.b.c.d/n"]`; the bench's subnet) | arm: `{"ipgw": {"armed": true, "listen", "id", "freq", "cc", "to", "seconds"}}` (routed: `"mode": "routed"`, `radio_net`, `hosts` in place of `listen`, `to`); status and disarm: `{"ipgw": {"armed", "session", "mode", "freq", "cc", "id", "listen", "to" (routed: "lan", "listen" 0, "hosts"), "left_s", "up_packets", "down_packets", "down_inbound", "routed_down", "flows", "heard", "tx", "counters"}}` (none armed: `{"ipgw": {"armed": false}}`); section 14.10 |
+| `site` | `action` (`start`, `status`: the default, `air`, `stop`); start: `kind` (`t3`), `carriers`, `cc`, `seconds`, `air_ms`, `air_id`, `air_tg`, `air_ambe_hex`, `tier3`, `network`; air: `line` | start: `{"site": {"starting": true, "seconds", "carriers", "air_ms", "restart_s"}}`; status: `{"site": {"running", "kind", "left_s", "carriers", "air": [MS]}}` (none: `{"site": {"running": false, "last"}}`); air: `{"site": {"sent": true}}`; stop: `{"site": {"stopping": true, "restart_s"}}`; section 14.13 |
 | `measure` | `plan` (section 14.12) | `{"ready": t, "measure": true}`, `{"capture": ...}` as each capture starts, `{"hop": ...}` a sweep's hops, `{"record": ...}` a step, with `keep_iq` `{"iq": ...}` + int16 samples, `{"done": summary}` |
 
 - `mssim` is a timed confirmed-data responder (rdofradio and a board with an SDR modem; `rdof/mssim.h`): it plays a radio that answers
@@ -539,7 +540,11 @@ Field names are the daemon's (frequencies in MHz, unlike v1).
   request is using it: `{"note": "tuning the receiver to F MHz for this request"}`, the center an eighth of the rate
   under the frequency (clear of the DC) with a tap on it (a board's tap decodes DMR), then the op as usual; the
   settings come back when the request ends. `"tune": false` refuses instead; while another request uses the window,
-  or another session holds the tune, it is `busy`.
+  or another session holds the tune, it is `busy`. One exception: a request with no session, at a frequency in the
+  window, while another such request's own tune holds it, adds its tap to that tune (`{"note": "tuning the receiver
+  to F MHz for this request (a tap more on another request's tune, the center as it is)"}`). The taps already there
+  stay on their channels, so the requests on them hear on; the tune lasts until the last request on it ends. With
+  no channel left for the tap it is `busy`.
 - So do transmit jobs (`run`'s bench_tx jobs, `outbound`, `tx`) on a frequency past the transmitter's reach around
   the center (`tx_lo_hz`-`tx_hi_hz` in the window, `tx_fs` its stream's rate, `tx_reach_hz` how far from its LO it
   sends a span of carriers: a W12 transmits within 1 MHz of where it receives), and a `run` job that hears (`listen`, `listen_after`) where no channel decodes DMR: the receiver tuned there for the job, back
@@ -782,7 +787,15 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   The bursts go to the duplex modem as its host's `DMR_DATA1` / `DMR_DATA2`, in the slot queue of their number
   (prebuffer one). Slot k's burst goes when the slot clock's next slot to queue is k - 1, or earlier behind the
   call's burst for k - 2, so it lands in k; one whose slot is already queued (the engine was late) is dropped
-  and its slot is idle (`"late": true` in its record). A jump of the slot clock (`skip`) can put a burst queued
+  and its slot is idle (`"late": true` in its record). On an MMDVM modem (`--mmdvm`) the first slot to queue is
+  0.75 s after the key-up at the earliest: `DMR_START` holds its queues unread for 600 ms, and it takes each burst
+  about 106 ms before air (tier3-hat.md E2, E3), so a call asked for earlier starts there. Each timeslot's queue is
+  flushed (`DMR_ABORT`) before the job's first burst on it, so nothing an earlier owner left plays first. Its
+  slot clock is placed by a receiver channel on `freq` (the site's, or a session's tap): the third of three bursts
+  heard a slot apart on alternating timeslots (the modem's first slots after a key-up are off its grid,
+  tier3-hat.md H12), else from when the modem keyed (the records' times are then only as good as that, about
+  0.1 s). The calls are placed and their bursts queued only once the hold is over (H14); the slots before then
+  are idle in the records. A jump of the slot clock (`skip`) can put a burst queued
   across it one slot of its number late; the log says so. Records: a voice slot's record names its burst (`sync`
   `BS_DATA`, `BS_VOICE` or `EMB`; `kind` `VLC_HDR`, `VOICE_A`-`VOICE_F` or `TERM_LC`; `call` (1-based), `src`,
   `dst`, `burst` (from 0)) in place of `IDLE`; a `call` record follows each call's last slot (`index`, `slot`,
@@ -924,7 +937,10 @@ idle downlink, and the records' slot times come from a burst of it the SDR hears
 one is heard). A simplex hotspot has one transceiver and no CACH: an `outbound` or a `bench_repeater` there is
 `unsupported`, naming that. The frequencies are `--bench-tx`'s. On an SDR the job transmits at `--tx-power`, or
 lower when it asks a `power_dbm` under that (and under `bench.tx.max_dbm`): the SDR's gain turns down by the
-difference for the job, down to the device's least gain, and the log says the dBm. A `power` 0-255 isn't applied on
+difference for the job, down to the device's least gain (a Pluto's 89.75 dB of attenuation), then the samples scale
+down for up to 30 dB more (squelch and sensitivity tests; a Pluto at +7 dBm reaches -112.75 dBm). The log says the
+dBm; the `started` record's note says when the samples take part of it, and the least it sends when a `power_dbm`
+is under that. A `power` 0-255 isn't applied on
 an SDR (a job naming no power asks 0), and the note says so. A job's `dev_scale` sets the modulator's deviation
 when the job takes the transmitter, and it goes back to 1.0 once what the job queued has gone out. The ESP32 boards run no repeater jobs (`unsupported`).
 
@@ -952,8 +968,10 @@ connection, which cancels it. `rfgbench.py stop JOB [--session ID]` ends a job f
 
 A signal mode is a modulation other than DMR, as one table (`rdof/sigmode.h`; the list in `rdof/sdr/modes.h`): analog
 FM (`fm`), analog AM (`am`), raw 4-level FSK (`fsk4`), the client's complex baseband (`iq`, transmit only) and
-band-limited noise alone (`noise`, transmit only, where the transmitter adds noise: below). `info`'s `signal_modes`
-lists them: `{"tx": [names], "rx": [names]}`. The fields after the op's own are the mode's.
+band-limited noise alone (`noise`, transmit only, where the transmitter adds noise: below) and a P25 site's
+channel (`p25`, transmit only: below). `info`'s `signal_modes`
+lists them: `{"tx": [names], "rx": [names]}`, with `tx_air` (`["ysf", "p25", "nxdn"]`) on an MMDVM modem, which
+sends `fsk4` only as those airs' whole frames (below). The fields after the op's own are the mode's.
 
 | op | request | replies |
 |---|---|---|
@@ -1115,7 +1133,7 @@ bench's radios may run, as `fsk4` fields:
 | M17 | `shape` `rrc`, `rolloff` 0.5, `dev_hz` 2400 |
 | D-STAR (GMSK) | `shape` `gauss`, `bt` 0.5, `bits` 1, `dev_hz` 1200 (the `gauss` defaults) |
 | dPMR | `shape` `rrc`, `baud` 2400, `dev_hz` 1050 |
-| YSF | 4800 baud 4FSK: `shape` and `dev_hz` from its spec (not yet checked on the bench) |
+| YSF | `shape` `rrc`, `dev_hz` 2700; `rx` `sync` `D471C9634D` (checked both ways with a commercial portable on a Pluto, 2026-12-14) |
 
 NXDN sent as `rrc` (the unshaped pulse) still works, but behind NXDN's receive filter it carries intersymbol
 interference (about 11% EVM, against 1.5% for `nxdn`): a stress test, not what a radio sends.
@@ -1157,6 +1175,29 @@ A W12 sends a key-up longer than 1.35 s in runs, and each seam between them cost
 
 A W12 loses about the first 30 ms of each keying (measured 2026-11-16 on a Pluto: the carrier showed 28-30 ms into a
 40-50 ms `lead_s`), so a burst whose sync is at its start needs `lead_s` 0.04 or more there.
+
+On an MMDVM modem (rdofradio `--mmdvm`), `fsk4` takes `air`: `ysf`, `p25` or `nxdn` (`signal_modes.tx_air`), and
+`hex` is whole frames of that air back to back, sync included. The modem shapes, deviates and times them itself, as
+its own YSF, P25 or NXDN mode sends them:
+
+- YSF: 120 bytes a frame from the sync `d471c9634d`, 100 ms each.
+- NXDN: 48 bytes from `cdf59`, 80 ms each (4800 bit/s, 6.25 kHz: the modem sends no other NXDN).
+- P25: from `5575f5ff77ff`, each frame as long as its NID's DUID says: HDU 99 bytes (sent as the modem's header),
+  LDU1 and LDU2 216, TDU 18, TDULC 54, TSDU 45; no PDU.
+
+`repeat` (1-10000) plays them that many times back to back in one key-up; `max_s` as for any `tx`; `power` and
+`power_dbm` as for a DMR job. `lead_s` and `tail_s` are taken and ignored: the modem keys up on its own (its
+preamble, then `tx_delay`). Refused before anything keys: any of `shape`, `baud`, `dev_hz`, `rolloff`, `bt`,
+`bits`, `invert`, `dev_scale_pct`, `offset_hz`, `clip_hz`, `gap_s`, `symbols`, `stream`, `carriers`, `idle_hex`
+(`unsupported`: the modem does its own); `fsk4` with no `air` (`unsupported`); hex that isn't whole frames of the air
+(`bad_request`, naming the frame and its byte offset); more than the modem's player holds (about 120 KB of frames).
+The frames go to the modem as they're due, each one 200 ms before the one ahead of it starts on the air, so its
+queue never runs dry. `done` adds `air`, `bytes` and `repeat`, once the modem says it has unkeyed (3 s past the
+frames' air time at most): an MMDVM_HS puts its first YSF sync about 600 ms after its carrier comes up.
+
+```
+{"op":"tx","mode":"fsk4","air":"ysf","freq":461.0375,"repeat":4,"hex":"d471c9634d..."}
+```
 
 `fsk4` `rx` measures a radio's 4FSK and gives back its symbols. The discriminator goes through a receive filter
 (`filter`: `iad`, a one-symbol integrate-and-dump; `rrc`, the matched RRC of `rolloff` (0.2); `nxdn`, NXDN's, the RRC
@@ -1233,13 +1274,93 @@ a voice channel (P25, DMR Tier III) from one SDR, the voice keying when the gran
 - `freq` is the baseband's 0 Hz and is claimed with the carriers (make it one of them). Each carrier is checked,
   claimed and reached as `iq`'s are: the same span rule (on a Pluto, carriers up to about 50 kHz apart).
 - The gateway renders each carrier as the mode does alone (at the platform's rate, 48 kS/s on rdofradio), spreads
-  it over the transmit stream's samples (`tx_fs`) linearly and mixes it to its offset: the sum is one keying, as
-  long as the longest carrier (`seconds`). A carrier that has ended, or hasn't started, is silent.
-- The `tx` header's `carriers` lists the frequencies; `done` adds `"carriers":[{"freq","start_s","level", the
-  mode's report}, ...]`.
-- When the LO moves for the span it goes to the span's center: two carriers then sit either side of it, each on the
-  other's I/Q image, and a third in the middle on the LO's leakage. Both are well under the carriers on a calibrated
-  transmitter, but neither is measured on the Pluto yet.
+  it linearly over the mix's samples and mixes it to its offset; the sum is spread linearly over the transmit
+  stream's samples (`tx_fs`): one keying, as long as the longest carrier (`seconds`). The mix runs at a whole
+  fraction of `tx_fs` at least six times the farthest carrier's edge (its offset plus 6.25 kHz), so each spread's
+  images stay under about -28 dB. The offsets are taken from the carriers' center when that allows a lower rate (the
+  sum is then turned back by the center's offset at the full rate), so the rate follows the site's width, not where
+  `freq` is: on a Pluto without its upconverter (768 kS/s), 192 kS/s for a site up to 51.5 kHz wide (four carriers
+  12.5 kHz apart, or a CC 37.5 kHz off two voice channels), 384 kS/s up to 115 kHz. Mixing at the full rate fits two
+  carriers and not three; four at 384 kS/s aren't measured yet. A carrier that has ended, or hasn't started, is
+  silent.
+- The `tx` header's `carriers` lists the frequencies; `done` adds `mix_rate`, `mix_center_hz` (0: mixed about
+  `freq`) and `"carriers":[{"freq","start_s","level", the mode's report}, ...]`.
+- A Pluto's TX LO is kept clear of the span: its leakage 12.5 kHz or more outside it and off every channel the
+  Pluto receives, and the span's I/Q image (mirrored about the LO, so beyond it, never on a carrier) off them too.
+  It stays where it is when that holds, else moves 25 kHz under the span's lowest edge, else 25 kHz over its
+  highest, then 12.5 kHz further out each way in turn, to the first clear place in reach; on a 12.5 kHz grid it
+  then sits between two channels. Nothing in
+  reach clear: the span's center, as before. A lone `p25` channel counts as a span too (its channel's width).
+
+P25 (`p25`, transmit only; Rust builds on a transmitter that sends I/Q, as a Pluto) is one channel of a P25
+trunked site, built by the gateway from the public TIA-102 documents: `chan` `"cc"`, a Phase 1 control channel
+(C4FM, triple-TSBK OSPs); `"fdma"`, a Phase 1 voice channel (C4FM: HDU, LDU1/LDU2, TDULC, keyed only for a call);
+`"tdma"`, a Phase 2 voice channel (H-DQPSK, 2 slots, always keyed: MAC_PTT, MAC_ACTIVE on the SACCH, 4V/2V voice,
+MAC_END_PTT, MAC_IDLE between). A whole site is one job with `carriers`, each carrier its `chan`, the job's `calls`
+seen by all of them:
+
+```json
+{"op":"tx","mode":"p25","freq":461.0625,"power_dbm":0,"calls":[
+  {"freq":461.05,"tg":101,"phase":1,"start_s":1,"s":4},
+  {"freq":461.075,"tg":201,"slot":0,"start_s":2,"s":4},
+  {"freq":461.075,"tg":202,"slot":1,"start_s":3,"s":4}],
+ "carriers":[{"freq":461.0375,"chan":"cc"},{"freq":461.05,"chan":"fdma"},{"freq":461.0625,"chan":"fdma"},
+  {"freq":461.075,"chan":"tdma"},{"freq":461.0875,"chan":"tdma"}]}
+```
+
+- Site fields: `freq` (the channel's own, MHz), `nac` (0x293), `wacn` (0xBEE00), `sysid` (0x2A1), `seconds` (the
+  last call's end plus 1 s; 10 with no calls).
+- `calls` (16 at most): `freq` (MHz, its voice channel), `tg`, `src` (1), `slot` (0 or 1, Phase 2), `start_s` (the
+  grant, from key-up), `s` (the voice's length, 3), `phase` (2; 1 for an FDMA channel). The control channel grants
+  each at `start_s` (GRP_V_CH_GRANT three times, then GRP_V_CH_GRANT_UPDT while it lasts); the voice channel whose
+  `freq` and `chan` match carries it 0.25 s later. A call on no carrier's frequency is granted and not carried.
+- `cc`: `base_mhz` (the lowest of its and the calls' frequencies), `spacing_khz` (12.5), `tx_offset_mhz` (0): two
+  channel identifiers on that grid, 1 (TDMA, 2 slots) and 2 (FDMA), broadcast in IDEN_UP_TDMA and IDEN_UP_VU
+  beside NET_STS_BCST and RFSS_STS_BCST; `rfss` (1), `site` (1), `lra` (0), `ssc` (0x70); `tsbks`: the client's,
+  `[{"at_s", "count" (1), "hex": the TSBK's first 10 octets}]` (the CRC is added), sent first when due. A frequency
+  off the grid is a `bad_request`.
+- Voice: `voice` `"silence"` (Phase 2: the half-rate silence frame; Phase 1: zero vectors, as the standard has no
+  silence frame) or `"pattern"` (frame k: b0 = k mod 120 half rate, which plays as near-silence (gain 0), u0 = k mod 4096 full rate, every other vector 0;
+  k counts the carrier's voice frames from 0, across its calls, and a TDMA carrier's slots each from 0), or `voice_u`, up to
+  16 frames cycled, each its vectors (4 half rate u0-u3, 8 full rate u0-u7); in a site, on the carrier's object
+  (a job's reaches every carrier, and the widths differ). No vocoder. A Phase 2 call may carry its own speech:
+  `ambe_hex`, DMR AMBE+2 channel frames (9 bytes each, hex), played in order on its slot and looped to its end.
+  DMR and Phase 2 share the half-rate parameters: each frame's Golay codes are decoded to its 49 bits, then u0-u3
+  (12, 12, 11, 14 bits). A Phase 1 call takes `imbe_hex` the same way: IMBE frames of 11 bytes, the 88 bits u0-u7 (12, 12,
+  12, 12, 11, 11, 11, 7) first bit first, no FEC. Each on a call of the other phase is a `bad_request`. Both ride in
+  the request line (at most 196608 bytes: about 10000 AMBE or 8000 IMBE frames in all).
+- `tdma`: `scramble` (true; MAC_END_PTT is always clear), `seed` (the 44-bit scrambler seed; WACN, SysID and NAC by
+  default), `mac`: the client's MAC PDUs, `[{"at_s", "slot", "sacch" (false), "scrambled", "hex": 21 octets}]`
+  (the CRC-12 is added; a FACCH burst, `sacch` false, is an S-OEMI with its sync and carries the first 18, a SACCH
+  burst an I-OEMI with all 21), each on its slot's next burst with no voice from `at_s`; `records` `"sf"`: a record a
+  superframe, `{"sf":{"n","t","slots":[{"s","isch" ("i" or "s"),"duid","mac","vf","scr","inj"}]}}` (one carrier jobs
+  only: a carrier's records aren't passed on).
+- `done` adds `chan`, `nac`, `baud`, `symbols`, `calls` (carried, or granted on `cc`), `peak`, and `cc`: `osps`,
+  `tsbks` (`broadcast`, `grants`, `updates`, `client`); `fdma`: `hdu`, `ldu1`, `ldu2`, `tdulc`, `voice_frames`,
+  `imbe_frames` (the calls' own frames it holds), `call_frames`: each call that went on air, `[tg, src, k0, frames]`
+  (k0: the carrier's frame count at its first frame, so its frames are k0 to k0 + frames - 1 for `"pattern"`), as
+  many as fit the report; `tdma`: `slots`, `voice_frames` (each slot's), `scramble`, `seed`, `records_dropped`,
+  `ambe_frames` (the calls' own frames it holds).
+- Each channel renders at the platform's rate: C4FM through the raised cosine and shaping filters (the deviation
+  over a symbol is its level times 600 Hz), H-DQPSK's held phasor through H(f) = (1 + cos(pi f / 7200)) / 2, peak
+  about 0.93. Measured 2026-12-10 on a Pluto: a five-carrier site (CC, two FDMA, two TDMA at 12.5 kHz steps), the
+  CC heard by an RTL-SDR with every frame sync (110 of 110), levels within 2% of 600 and 1800 Hz, EVM 9%; a cc + tdma
+  site into a handheld's Phase 2 receiver, 1002 voice frames, none bad, with the CC 62.5 kHz away. With the CC 12.5
+  kHz away the receiver lost lock 26 times in 91 bursts. The TX LO was then at the span's center, its leakage 6.25 kHz
+  from each carrier, on both channels' edges (with the CC 62.5 kHz away, the two carriers were each other's I/Q image
+  and decoded cleanly). The LO is now placed beside the span (below). With it there (2026-12-10), the same handheld
+  still lost bursts on a TDMA carrier with neighbors 12.5-25 kHz away, while the transmitter measured clean:
+  - What's sent (`test_site_acp`, 16384-point Blackman spectra of the 768 kS/s output): a C4FM channel alone puts
+    -45 to -47 dBc into a 12 kHz window 12.5 kHz away (its own skirt: 99 % of it within 7.4 kHz, -75 dB by 10 kHz) and
+    -108 dBc 25 kHz away; H-DQPSK -69 and -127 dBc. A mixed site's empty channels read -55 to -58 dBc (the 48 to
+    192 kS/s interpolation's images, 48 kHz from each carrier).
+  - On air, a Pluto at 7 dBm with cc, fdma, tdma at 12.5 kHz steps (425.05-425.075) and the next channel empty, an
+    RTL-SDR beside it at gain 10: nothing over its floor in the empty channel or any other, -31 dBc of one carrier
+    (the RTL's 8 bits are the limit), with the levels at 1/N and at 0.1-0.15 each. A third-order product strong
+    enough to break H-DQPSK (about -20 dBc) would show.
+  The handheld then showed it (425.1, 20 s calls): a C4FM carrier 12.5 kHz below the TDMA one cost 15-30 RS
+  failures; the same carrier 12.5 kHz above, a TDMA neighbor, or only an intermod product on the channel cost 0-3.
+  The receiver's passband or image is lopsided, not the site. A layout keeps C4FM off 12.5 kHz below a TDMA carrier.
 
 Measured 2026-11-16, a W12 (power 128) to a Pluto 2 m away at -30 dBFS: C4FM and RRC at 4800 baud, 3072 random symbols
 each, 0 errors (C4FM behind `iad` +-1792 / +-599 Hz, EVM 5%); 2400 baud RRC at 1050 Hz with a 10-symbol sync in 80 ms
@@ -1556,14 +1677,16 @@ each job's reason when it can't run. A client skips on those; a refused job's er
 | `run` `bench_repeater` | no (`unsupported`) | yes | duplex modem only: the modem's own receiver hears the input; `mode` `p25` and `nxdn` too | duplex modem only, as beside an SDR |
 | `mssim` (confirmed-data responder) | yes | yes | yes: timing the serial port's and a key-up's, learned from what's heard back | no: it hears through an SDR's channel |
 | `ipgw` (IP gateway) | yes | yes | yes | no: it hears through an SDR's channel |
-| `tx`: FM, AM (signal modes) | yes | yes | no: the MMDVM serial protocol carries DMR bursts only, and an RTL-SDR doesn't transmit | no |
+| `tx`: FM, AM (signal modes) | yes | yes | no: the MMDVM serial protocol carries DMR bursts and its own airs' frames, and an RTL-SDR doesn't transmit | no |
+| `tx` `fsk4` | yes | yes | YSF, P25 and NXDN whole frames only (`air`, section 14.6) | no |
 | Noise on a transmit job, the `noise` mode (`features.noise`) | no: it sends frequency, not I/Q | yes | no: no I/Q to add it to | no |
 | A voice job's lead before its first header (`features.lead`) | no | yes | no: the modem keys up on its own (its preamble, then `tx_delay`) | no |
 
 What the last two columns can't do, and why:
 
-- `tx` in FM or AM: `info.signal_modes.tx` is empty and `jobs.signal_tx` says why. The modem takes DMR bursts over its
-  serial port: there's no way to give it audio or I/Q. The SDR beside it only receives.
+- `tx` in FM or AM: `info.signal_modes.tx` has only `fsk4`, and the error says why. The modem takes DMR bursts and
+  its own YSF, P25 and NXDN frames over its serial port: there's no way to give it audio or I/Q. The SDR beside it
+  only receives. `fsk4` goes as one of those airs' whole frames (`air`), which the modem shapes itself.
 - `outbound` and `bench_repeater` on a simplex hotspot (one transceiver): `jobs` names them. A repeater or an
   outbound needs the modem to send a CACH and hear another frequency while it transmits. A duplex board (two
   transceivers) runs them.
@@ -1809,3 +1932,51 @@ analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pl
 (2026-11-30), a `basic` image fits the 605 KiB the Pluto's flash holds, with 2 KB to spare; a `full` one is 5 KB past
 it (a full image there left 68 KB free, and the next write failed), so it runs from RAM. The host test is
 `measure_e2e` (`host-tests/test_measure.py`).
+
+### 14.13 Site: a test site in place of the settings
+
+A test needs a site to talk to: a DMR Tier III site with one carrier (a composite TSCC) or several, with simulated
+MSs on the air beside the radio under test. The `site` op runs one in place of the gateway's settings, so a test never
+edits them. rdofradio only, started with `--config` (a board, or rdofradio without it, answers `unsupported`).
+
+```json
+{"op":"site","action":"start","carriers":[{"out":438.75,"in":438.25,"chan":1,"tscc":true},
+  {"out":438.625,"in":438.375,"chan":2}],"cc":2,"seconds":1800,"air_ms":2,"air_tg":1,
+ "tier3":{"system":{"model":"small","net":5,"site":1,"par":"ab"},"services":{"transmit_interrupt":true}}}
+```
+
+- `start` takes the site; the gateway checks it, answers, and starts again with it about 0.5 s later. The client
+  reconnects (`restart_s` says about how long it takes) and asks `status` until `running` is true. Meanwhile nothing
+  answers. A start while a site runs replaces it the same way.
+- The site's settings are the `--config` file's with its frequencies, apps, networks and defaults left out, its first
+  SDR device sending every carrier, and a `tier3` app (docs/spec/fw/tier3.md 4) named `BENCH-SITE`. The file itself
+  is never written: the request is kept in RAM (`$TMPDIR`, else `/tmp`: `rdof-bench-site-PORT.json`) and the
+  program starts again with the same command line and `--bench-site FILE`.
+- Fields: `kind` (`t3`, the default; a P25 site is the `tx` op's `p25` mode with `carriers`, section 14.6);
+  `carriers`, 1 to 4: `out`, `in` (MHz), `chan` (1 to 4095; the carrier's place by default), `tscc` (the first carrier
+  when none says); `cc` (the settings' `defaults.cc`, else 1); `seconds` (1800; 10 to 14400); `air_ms` (0 to 64: the
+  simulated MSs on carrier 1, rdofradio's `--air-ms`), `air_id` (1000001: the first one's ID, the rest follow) and
+  `air_tg` (1: their talkgroup; each registers with it a few seconds in), `air_ambe_hex` (their voice: AMBE+2
+  frames of 9 octets in hex, up to 4096, looped through each call; near-silence without it); `tier3`: the app's other settings as
+  tier3.md section 4 has them (`system`, `registration`, `services`, `timers`, `tg`, ...; `system` is small, net 5,
+  site 1, PAR AB and `registration` open unless given; `carriers`, `type` and `name` are the op's); `network`: true
+  keeps the settings' networks (the site on the MQTT network; off by default, the site alone).
+- Each carrier's `out` must be a transmit frequency of this bench (`refused`). The rest is checked as a start would
+  check the settings, before anything stops: a bad field or a site the settings can't run is `bad_request`.
+- `air`: `line` is one line for the air MSs, as the MQTT network's `air-ms` topic takes it (tier3.md 9.4): `1000001
+  group 1 3000`, `1000002 ginterrupt 1`, `1000001 ambe FILE`, ... A bad line, or an ID not among them, is
+  `bad_request`; no site, `unavailable`.
+- `status`: `left_s`, the carriers' outs, and `air`: each air MS's `id`, `state` (`idle`, `access`, `waiting`,
+  `payload`), `registered`, `ch`, `calls_done`, `calls_failed`, `last_reason`, `heard_src`, `heard_dst` (the last
+  call it followed), `on`. With no site, `last` says how the last one ended: `stopped`, `not started: REASON` (its
+  settings refused at the restart), or `ended on its own (exit N): REASON` (a crash or a site that didn't start; a
+  supervisor, the Pluto's `run.sh`, starts the settings again).
+- `stop`, or the site's `seconds` running out: the gateway starts again with its settings.
+- Other jobs run beside a site as beside a trunked site from the settings: a job that takes the modem pauses
+  carrier 1, and one that moves the TX LO leaves the other carriers unsent meanwhile.
+
+From the shell: `rfgbench.py site start --carrier 438.75:438.25 --carrier 438.625:438.375:2 --air-ms 2 --air-ambe
+FILE --wait 60`, `site status`, `site air 1000001 group 1 3000`, `site stop --wait 30`.
+
+The host test is `bench_site_e2e` (`host-tests/test_bench_site.py`); the request's settings are made by
+`rust/src/benchsite.rs` (C API `common/include/rdof/benchsite.h`).

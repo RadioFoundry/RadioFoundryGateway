@@ -132,6 +132,7 @@
 #include <unistd.h>
 
 #include "rdof/benchline.h"
+#include "rdof/benchsite.h"
 #include "rdof/benchnet.h"
 #include "rdof/benchtx.h"
 #include "rdof/fec.h"
@@ -429,6 +430,7 @@ static void say_log(void *ctx, const char *msg) { say("%s\n", msg); }
 /* ── the transmit writer ───────────────────────────────────────────────────── */
 
 #define GUARD_MARGIN_S 0.006 /* the guard's zeros go in this long before the device's queue would run out */
+#define KEY_HOLD_S 0.06      /* the TX gain's hold past the device's queue after the last keyed sample (key_hold) */
 
 static struct {
     rdof_cf_t buf[RING];
@@ -644,6 +646,8 @@ static void usage(void)
             "       rdofradio DEVICE --allow-tx --config FILE (a trunked site) [--state-dir DIR] [the device's flags]\n"
             "                 [--air-ms N [--sim-id ID] [--sim-tg TG] [--sim-talk S]] [--sim-script FILE] (simulated MSs\n"
             "                 beside the radios on the air)\n"
+            "                 --bench-site FILE: the bench's site op's site in place of --config's (bench-api.md 14.13;\n"
+            "                 the gateway adds it itself)\n"
             "       rdofradio [DEVICE] --allow-tx --mmdvm PORT|sim-hat --config FILE --tier3 FILE [--hat-lead IDLE_MS,BUSY_MS]\n"
             "                 [--air-ms N ...] (a trunked site's carrier on a stock duplex modem, the SDR hearing it;\n"
             "                 leads 132,161 ms by default; sim-hat: the modem simulated, no SDR; measuring: --hat-mark\n"
@@ -742,10 +746,12 @@ static struct {
     uint32_t port2;          /* the channels on receive port 2 (a block with two inputs): port 2's taps */
     bool dirty;              /* inc or port2 changed: to the block after the receiver's turn */
     bool cal;                /* channel 0 on the duplex calibration's pulse */
+    int edge_ch;             /* a repeater job's key-up edge looked for on its transmit channel alone (-1: none) */
     bool have0;
     uint32_t seq0, expect;   /* the first frame's number, the next one's */
     rdof_iq16_t *y;          /* the last read's output instants (zeros for lost ones), C samples each */
-    float *pw;               /* each one's power: the strongest channel's (channel 0's while calibrating) */
+    float *pw;               /* each one's power: the strongest channel's (channel 0's while calibrating, edge_ch's
+                                while a repeater job looks for its key-up) */
     bool *fl;                /* each one's a lost one's zeros */
     long long nall, base;    /* instants so far, as the receiver counts them; the last read's first one's */
     struct fx_nco {          /* a channel's NCO offset (wideband Hz from the center) as the bench reads it: the one */
@@ -758,7 +764,7 @@ static struct {
     uint32_t status;         /* STATUS at the last read */
     long ovf;                /* overflow bits seen set (STATUS IN_OVF, DMA_OVF) */
     double t_rx;             /* seconds the last read spent in the receiver */
-} FX = {.addr = FX_ADDR};
+} FX = {.addr = FX_ADDR, .edge_ch = -1};
 
 /* Two receive ports with --fpga-chz (rdof/sdr/dualport.h, Rust): a port-1 tune's "ports": [1, 2] stops the block and
  * streams both ports' plain samples (rdofradio_iio.c rx_dual). The float channelizer does the block's work on port 1
@@ -997,20 +1003,49 @@ static double tx_place_reach(void)
         reach = R.tx_rate / 6;
     return reach;
 }
-/* A signal spanning lo to hi Hz from hz (a bench iq job's carriers): the TX LO stays where all of it is in reach,
- * else moves to the span's center. The reach is io_tune's (0.4 of the stream's rate, less 12.5 kHz), with the
- * interpolator a sixth of its rate at most, as a trunked site's carriers (trunk_tx_offset): the CIC's first image of a
- * carrier f off the LO is f less the rate away, and the further out f, the less it is cut. */
+/* Whether a TX LO at L stays out of the way of a span of carriers a to b Hz (their channel edges) and of every
+ * channel this receiver hears: its leakage 12.5 kHz or more outside the span and off each channel, and the span's
+ * I/Q image (mirrored about L) off each channel. Beside the span the image falls beyond the LO, never on a carrier. */
+static bool lo_clear(double L, double a, double b)
+{
+    if (L > a - 12.5e3 && L < b + 12.5e3)
+        return false;
+    for (int c = 0; c < NCH; c++) {
+        const double f = CH[c].freq_hz;
+        if (fabs(L - f) < 12.5e3 || (f + 6.25e3 > 2 * L - b && f - 6.25e3 < 2 * L - a))
+            return false;
+    }
+    return true;
+}
+/* A signal spanning lo to hi Hz from hz (a bench iq job's carriers, each one's channel edges): the TX LO stays where
+ * all of it is in reach and the LO is clear of it (lo_clear), else moves to the nearest clear place beside it: 25 kHz
+ * past an edge, then further in 12.5 kHz steps, under the span first (on a 12.5 kHz grid the LO then sits between two
+ * channels), or to the span's center when nothing in reach is clear. The reach is io_tune's (0.4 of the stream's
+ * rate, less 12.5 kHz), with the interpolator a sixth of its rate at most, as a trunked site's carriers
+ * (trunk_tx_offset): the CIC's first image of a carrier f off the LO is f less the rate away, and the further out f,
+ * the less it is cut. */
 static bool io_place(void *ctx, uint32_t hz, double lo, double hi, double *off)
 {
     const double reach = tx_place_reach();
     if ((hi - lo) / 2 > reach)
         return false;
     const double a = (double)hz + lo, b = (double)hz + hi;
-    if (a < R.tx_lo - reach || b > R.tx_lo + reach) {
-        if (R.full && !RP.on)
-            return false; /* the TX LO is the duplex modem's, fixed */
-        const double to = (double)hz + (lo + hi) / 2;
+    const bool fixed = R.full && !RP.on; /* the TX LO is the duplex modem's */
+    const bool in_reach = a >= R.tx_lo - reach && b <= R.tx_lo + reach;
+    if (fixed && !in_reach)
+        return false;
+    if (!(in_reach && (fixed || lo_clear(R.tx_lo, a, b)))) {
+        double to = (double)hz + (lo + hi) / 2;
+        for (double g = 25e3; b - a + g <= reach; g += 12.5e3) {
+            if (lo_clear(a - g, a, b)) {
+                to = a - g;
+                break;
+            }
+            if (lo_clear(b + g, a, b)) {
+                to = b + g;
+                break;
+            }
+        }
         tx_lead_for_move(to);
         const double t0 = now_s();
         if (!dev->set_tx_freq || dev->set_tx_freq(dev, to)) {
@@ -1113,10 +1148,17 @@ static struct {
     } fq[16];
     int nfq;
     rdof_mrelay_t relay; /* the main loop's */
+    /* a tx op's fsk4 with "air" (bl_air_open): the frames in air_in played as a parrot's call (mrelay's load), plays
+       times in one key-up; nothing heard is relayed or held */
+    bool air, air_done;
+    double air_polled; /* the last GET_STATUS after its frames were all handed over */
+    size_t air_n;
+    int air_plays;
 #endif
 } BR = {.mu = PTHREAD_MUTEX_INITIALIZER};
 #if RDOF_RUST
 static uint8_t parrot_store[128 * 1024]; /* about 100 s of YSF (123 bytes a 100 ms frame), 3 min of D-STAR */
+static uint8_t air_in[sizeof parrot_store - 4096]; /* the air job's frames as the client sent them */
 #endif
 
 static double wall_s(void);
@@ -2739,7 +2781,9 @@ static bool bench_noise_atten(rdof_bench_power_t p, double room_hz, double *a, c
     return false;
 }
 /* A job's power_dbm on the SDR: dB under --tx-power (rdof_bench_sdr_atten_db; with noise, bench_noise_atten). An
- * MMDVM modem takes its RF level. */
+ * MMDVM modem takes its RF level. Under the device's least gain the samples scale down for up to BENCH_DIGITAL_DB
+ * more (squelch and sensitivity tests): a 12-bit DAC still draws a clean carrier 30 dB under full scale. */
+#define BENCH_DIGITAL_DB 30
 static double bench_atten_db(rdof_bench_power_t p)
 {
     if (R.mmdvm || !dev)
@@ -2747,7 +2791,14 @@ static double bench_atten_db(rdof_bench_power_t p)
     double a = 0;
     if (p.noise.bw_hz > 0 && bench_noise_atten(p, 0, &a, NULL, 0))
         return a;
-    return rdof_bench_sdr_atten_db(&bench_cfg_lim, p, gain_dbm(txg_full), txg_full - dev->tx_gain_min);
+    return rdof_bench_sdr_atten_db(&bench_cfg_lim, p, gain_dbm(txg_full),
+                                   txg_full - dev->tx_gain_min + BENCH_DIGITAL_DB);
+}
+/* The part of an attenuation (dB) past the device's least gain: the samples take it (bench_atten_db) */
+static double bench_digital_db(double a)
+{
+    const double d = a - (txg_full - dev->tx_gain_min);
+    return d > 0 ? d : 0;
 }
 /* A job's deviation on the SDR's modulator, from its next sample on. Only the main loop sets it, and the main loop
  * pulls the modulator. An MMDVM modem keeps its own (a job that asks another is refused: bl_cannot). */
@@ -2880,9 +2931,14 @@ static void bench_note(rdof_bench_power_t p, char *why, size_t cap)
                      : "");
     else if (!isnan(p.dbm)) {
         const double a = bench_atten_db(p), d = gain_dbm(txg_full) - a - bench_noise_db(p);
-        if (fabs(d - p.dbm) > 0.05)
-            snprintf(why, cap, "%s: the SDR transmits at %.1f dBm (%s)", asked, d,
-                     d > p.dbm ? "its least gain" : "--tx-power, its most");
+        const double dg = bench_digital_db(a);
+        if (fabs(d - p.dbm) > 0.05 && d > p.dbm)
+            snprintf(why, cap, "%s: the SDR transmits at %.1f dBm (the least: its least gain, the samples %d dB down)",
+                     asked, d, BENCH_DIGITAL_DB);
+        else if (fabs(d - p.dbm) > 0.05)
+            snprintf(why, cap, "%s: the SDR transmits at %.1f dBm (--tx-power, its most)", asked, d);
+        else if (dg > 0)
+            snprintf(why, cap, "%s: the samples %.1f dB down, past the SDR's least gain", asked, dg);
     } else if (p.level != 255)
         snprintf(why, cap, "%s isn't applied: the SDR transmits at %.1f dBm (--tx-power; power_dbm sets it)", asked,
                  gain_dbm(txg_full));
@@ -2969,8 +3025,8 @@ static const char *bl_cannot(void *ctx, const char *what)
     if (!strcmp(what, "dev_scale"))
         return "an MMDVM modem sets its own deviation: --dev-scale scales the SDR's modulator";
     if (!strcmp(what, "signal_tx"))
-        return "an MMDVM modem's serial protocol sends DMR bursts: no FM, AM or arbitrary I/Q, and the SDR beside it "
-               "only receives";
+        return "an MMDVM modem's serial protocol sends DMR bursts and its own airs' frames (fsk4 with air): no FM, AM "
+               "or arbitrary I/Q, and the SDR beside it only receives";
     if (!strcmp(what, "noise"))
         return "an MMDVM modem's serial protocol sends DMR bursts: no complex baseband to add noise to";
     if (!strcmp(what, "lead"))
@@ -3001,9 +3057,11 @@ static struct {
     bool mapped;            /* the key-up's edge was heard back: modem sample map_pos was on the air at map_t */
     int64_t map_pos;
     double map_t, keyed_at; /* first seen keyed (0: not yet) */
-    int ch;                 /* --mmdvm: the receiver channel the outbound is heard on, -1 none */
     int64_t key48;          /* --mmdvm: the receiver's 48 kS/s sample when the modem keyed */
     int64_t slot0_48;       /* --mmdvm: where its slot 0 started (a heard burst's slot, else key48) */
+    bool flushed[3];        /* --mmdvm: DMR_ABORT sent for the timeslot (1, 2) before its first write */
+    int64_t hpos[2];        /* --mmdvm: the last two bursts heard on the job's frequency (ob_heard), newest first */
+    int hslot[2], hn;
     struct {                /* voice bursts the bench's thread pushed, for the main loop to write (bench_ob_fast) */
         uint8_t slot, control, burst[33];
     } q[32];
@@ -3160,7 +3218,12 @@ static bool bench_modem_reply(const uint8_t *f, size_t n)
             pthread_mutex_lock(&BO.mu);
             if (!BO.failed) {
                 BO.failed = true;
-                snprintf(BO.why, sizeof BO.why, "the modem refused command 0x%02X (reason %u)", f[3], f[4]);
+                const bool data = f[3] == RDOF_MMDVM_DMR_DATA1 || f[3] == RDOF_MMDVM_DMR_DATA2;
+                if (data && f[4] == 5) /* tier3-hat.md E6: 30 bursts fit, the 31st is refused */
+                    snprintf(BO.why, sizeof BO.why, "the modem refused a TS%d burst: its queue was full (reason 5)",
+                             f[3] == RDOF_MMDVM_DMR_DATA1 ? 1 : 2);
+                else
+                    snprintf(BO.why, sizeof BO.why, "the modem refused command 0x%02X (reason %u)", f[3], f[4]);
             }
             pthread_mutex_unlock(&BO.mu);
         }
@@ -3296,6 +3359,8 @@ static bool bl_ob_open(void *ctx, const rdof_bl_ob_cfg_t *cfg, char *why, size_t
         BO.s = (rdof_bl_ob_state_t){.first = -1, .next = -1};
         BO.state = 0, BO.mapped = false, BO.keyed_at = 0;
         BO.qhead = BO.qtail = 0;
+        BO.flushed[1] = BO.flushed[2] = false;
+        BO.hn = 0;
     }
     pthread_mutex_unlock(&BO.mu);
     pthread_mutex_unlock(&BT.mu);
@@ -3353,6 +3418,12 @@ static void bl_ob_close(void *ctx)
     pthread_mutex_unlock(&BO.mu);
 }
 
+#define OB_HOLD48 (48000 * 3 / 4) /* --mmdvm: DMR_START 1's hold and the fetch lead, with room (48 kS/s samples) */
+/* --mmdvm: the slot clock runs this far ahead of the air. The modem takes slot k's burst from its queue about 106 ms
+ * before k airs (tier3-hat.md E3), and the engine pushes it while the clock is in slot k - 2: so the burst reaches
+ * the queue after slot k - 2's fetch and before k's when the lead is 76-106 ms. */
+#define OB_LEAD48 (48 * 80)
+
 static void ob_clock_mm(double now)
 {
     if (!BO.mapped && BO.keyed_at && now - BO.keyed_at > 1.0) { /* never heard (no channel on it): when it keyed */
@@ -3364,11 +3435,16 @@ static void ob_clock_mm(double now)
     const double slot = rate * 0.03;
     long next = BO.s.next; /* the key-up over: the last slot queued stays the last */
     if (!BO.unkeyed) {
-        next = (long)floor((double)(mm_now48() - BO.slot0_48) / 1440.0) + 1;
+        next = (long)floor((double)(mm_now48() + OB_LEAD48 - BO.slot0_48) / 1440.0) + 1;
         if (next < 0)
             next = 0;
     }
-    BO.s = (rdof_bl_ob_state_t){.keyed = !BO.unkeyed && BO.mapped, .first = 0, .next = next, .base = z,
+    /* DMR_START 1 holds the queues unread for 20 slots (600 ms) from when the modem took it (tier3-hat.md E2): a
+       burst queued before then airs when the hold ends, not in its slot (H14). So the key-up is told to the engine (which
+       then places the calls and queues their bursts) only once the clock is past it. key48 is later than the
+       command (its status showed it keyed) */
+    const bool past = (double)(next - 1) * 1440.0 >= (double)(BO.key48 + OB_HOLD48 - BO.slot0_48) - 2880.0;
+    BO.s = (rdof_bl_ob_state_t){.keyed = !BO.unkeyed && BO.mapped && past, .first = 0, .next = next, .base = z,
                                 .slot = slot, .rate = rate, .sync_off = (int)llround(rate * 775.0 / 48000.0),
                                 .on_air = BO.mapped, .map_pos = z,
                                 .map_t = BO.mapped ? bl_sc_utc(NULL, (uint64_t)z) : 0.0, .ppm = xtal()};
@@ -3439,6 +3515,9 @@ static int owner_yield_(double now, double asked)
             rdof_repeater_stop(&R.r);
         if (rdof_sdrmodem_transmitting(&R.m))
             say("bench: a job cuts the %s's transmission\n", R.full ? "repeater" : "transceiver");
+#ifdef RDOF_TIER3
+        rdofradio_t3_sdr_pause(true);
+#endif
         rdof_sdrmodem_preempt(&R.m);
     }
     if (rdof_sdrmodem_transmitting(&R.m) && now - asked < 2.0)
@@ -3491,6 +3570,9 @@ static void owner_resume_now(bool txvr)
             say("bench: the repeater didn't start again: %s\n", R.client.error);
         else
             say("bench: the transmitter is the repeater's again\n");
+#ifdef RDOF_TIER3
+        rdofradio_t3_sdr_pause(false);
+#endif
         return;
     }
     if (txvr && (!rdof_modem_start(&R.client, 1) || !rdof_txvr_start(&R.t)))
@@ -3541,6 +3623,13 @@ static void bench_ob_fast(void)
         if (BO.unkeyed)
             continue;
         uint8_t p[34], f[40];
+        if (R.mmdvm && (e.slot == 1 || e.slot == 2) && !BO.flushed[e.slot]) {
+            /* what an earlier owner left in the timeslot's queue goes before this job's first burst (tier3-hat.md
+               E7: the write after DMR_ABORT empties the queue first) */
+            BO.flushed[e.slot] = true;
+            const uint8_t ts = e.slot;
+            bt_to_modem(NULL, f, rdof_mmdvm_frame(RDOF_MMDVM_DMR_ABORT, &ts, 1, f, sizeof f));
+        }
         p[0] = e.control;
         memcpy(p + 1, e.burst, 33);
         const size_t fn = rdof_mmdvm_frame(e.slot == 1 ? RDOF_MMDVM_DMR_DATA1 : RDOF_MMDVM_DMR_DATA2, p, sizeof p, f,
@@ -3626,7 +3715,6 @@ static bool bench_ob_poll_mm(double now)
         BO.active = true, BO.keyed_at = now, BO.mapped = false;
         bench_power_on(BO.cfg.power);
         BO.key48 = BO.slot0_48 = mm_now48();
-        BO.ch = channel_of(c.freq_hz);
         say("bench: an outbound has the modem: %.4f MHz cc %d, %.1f s\n", c.freq_hz / 1e6, c.cc, c.seconds);
     }
     if (!BO.active) {
@@ -3661,7 +3749,23 @@ static bool bench_ob_poll_mm(double now)
 static void ob_heard(int c, const rdof_sdr_burst_t *b)
 {
     pthread_mutex_lock(&BO.mu);
-    if (BO.active && !BO.mapped && c == BO.ch && b->has_cach && (b->b.slot == 1 || b->b.slot == 2)) {
+    /* any receiver channel on the job's frequency (the site's, or a bench session's tap), from a burst no earlier
+       than the key-up: key48 is up to 0.5 s after it (mm_dmr_start_keyed's checks) */
+    if (BO.active && !BO.mapped && c >= 0 && c < NCH && fabs(CH[c].freq_hz - BO.cfg.freq_hz) < 1000 && b->has_cach &&
+        (b->b.slot == 1 || b->b.slot == 2) && b->position - 120 >= BO.key48 - 24000) {
+        /* the modem's first bursts after a key-up are off the grid it then keeps (tier3-hat.md H12; heard on the
+           hat: the first a slot early or 2.5 ms off, its TC the other slot's): the third of three alternating
+           bursts a slot apart places it */
+        const bool on = BO.hn >= 2 && b->b.slot != BO.hslot[0] && BO.hslot[0] != BO.hslot[1] &&
+                        llabs(b->position - BO.hpos[0] - 1440) <= 48 && llabs(BO.hpos[0] - BO.hpos[1] - 1440) <= 48;
+        BO.hpos[1] = BO.hpos[0], BO.hslot[1] = BO.hslot[0];
+        BO.hpos[0] = b->position, BO.hslot[0] = b->b.slot;
+        if (BO.hn < 2)
+            BO.hn++;
+        if (!on) {
+            pthread_mutex_unlock(&BO.mu);
+            return;
+        }
         const int64_t s = b->position - 120; /* the burst starts after its slot's 12-symbol CACH */
         long k = (long)floor((double)(s - BO.key48) / 1440.0 + 0.5);
         if (k < 0)
@@ -3935,6 +4039,16 @@ static bool ms_send(void *ctx, int64_t at48, const uint8_t burst[33], int64_t *p
  * one off, 2026-11-08) */
 static atomic_int late_rebase;
 static int64_t path48 = -1; /* the transmit path's delay last measured from a key-up's edge (48 kS/s), -1: none yet */
+static bool path48_clean;  /* measured on the transmit channel alone (a calibration's, or a job's with FX.edge_ch) */
+
+/* A repeater job's key-up edge on its TX frequency, where no channel is: a channel borrowed there until the edge (or
+ * the job's end), its bursts dropped. want: 1 borrow, 2 give back (set on the modem's thread, done on the receiver's). */
+static struct {
+    atomic_int want;
+    double hz, rx_hz;
+    int ch;
+    rdof_sdr_channel_t saved;
+} EB = {.ch = -1};
 
 /* The transmit path's delay moved by d48: the SDR modem's tx_late48, or the MMDVM path's lead. */
 static void ms_late(int64_t d48)
@@ -4152,6 +4266,74 @@ static void bl_rpt_close(void *ctx)
     pthread_mutex_unlock(&BR.mu);
 }
 
+#if RDOF_RUST
+static int air_mode_of(const char *air)
+{
+    return !strcmp(air, "ysf") ? RDOF_MODE_YSF : !strcmp(air, "p25") ? RDOF_MODE_P25
+           : !strcmp(air, "nxdn") ? RDOF_MODE_NXDN : -1;
+}
+
+/* fsk4 with "air": b is whole frames of it (mrelay's check), and the player holds them. */
+static const char *bl_air_check(void *ctx, const char *air, const uint8_t *b, size_t n, double *seconds, char *why,
+                                size_t cap)
+{
+    const int m = air_mode_of(air);
+    if (m < 0) {
+        snprintf(why, cap, "air %s: ysf, p25 or nxdn", air);
+        return why;
+    }
+    const int k = rdof_mrelay_check(m, b, n, seconds, why, cap);
+    if (k < 0)
+        return why;
+    if (n > sizeof air_in || n + 2 * (size_t)k > sizeof parrot_store) {
+        snprintf(why, cap, "%zu bytes of frames: the modem's player holds %zu", n, sizeof air_in);
+        return why;
+    }
+    return NULL;
+}
+
+/* The tx op's air job: as a repeater job, which the main loop runs (bench_rpt_poll), with the frames to play. */
+static int bl_air_open(void *ctx, const char *air, uint32_t freq_hz, rdof_bench_power_t power, const uint8_t *b,
+                       size_t n, int plays, char *why, size_t cap)
+{
+    double once = 0;
+    if (bl_air_check(ctx, air, b, n, &once, why, cap))
+        return -1;
+    if (!bench_gates(once * plays, why, cap))
+        return -1;
+    last_job_closes();
+    pthread_mutex_lock(&BR.mu);
+    const bool busy = BR.want || BR.active || BT.want || BT.active || BO.want || BO.active;
+    if (!busy) {
+        BR.want = 1, BR.asked = now_s();
+        BR.cfg = (rdof_bl_rpt_cfg_t){.rx_hz = freq_hz, .tx_hz = freq_hz, .power = power, .mode = air_mode_of(air)};
+        BR.ready = BR.failed = false;
+        BR.nev = BR.nwake = 0;
+        BR.air = true, BR.air_done = false, BR.air_polled = 0;
+        memcpy(air_in, b, n);
+        BR.air_n = n, BR.air_plays = plays;
+    }
+    pthread_mutex_unlock(&BR.mu);
+    if (busy) {
+        snprintf(why, cap, "the transmitter is still busy with the last job");
+        return 0;
+    }
+    bench_note(power, why, cap);
+    return 1;
+}
+
+/* sig_state for an air job: 2 once the last frame has left the antenna. */
+static int bl_air_state(void *ctx, char *why, size_t cap)
+{
+    pthread_mutex_lock(&BR.mu);
+    const int st = BR.failed ? -1 : BR.air_done ? 2 : 1;
+    if (BR.failed)
+        snprintf(why, cap, "%s", BR.why);
+    pthread_mutex_unlock(&BR.mu);
+    return st;
+}
+#endif
+
 static void br_on_key(void *ctx, bool keyed)
 {
     say("bench: the job's repeater %s\n", keyed ? "keyed" : "unkeyed");
@@ -4179,6 +4361,8 @@ static bool mr_send(uint8_t cmd, const uint8_t *p, size_t n)
 #endif
 
 /* The main loop's turn (POLL_S): true while a repeater job has the modem (the transceiver isn't polled). */
+#define RDOF_AIR_TAIL_S 3.0
+
 static bool bench_rpt_poll(double now)
 {
     if (!BL.bl)
@@ -4196,21 +4380,33 @@ static bool bench_rpt_poll(double now)
 #if RDOF_RUST
         if (cfg.mode != RDOF_MODE_DMR) { /* the modem's own P25, NXDN, D-STAR or YSF mode: no slots, no color code */
             BR.nfq = 0;
-            if (cfg.rx_hz == cfg.tx_hz) /* D-STAR, YSF (benchjob refuses the others on one frequency) */
+            const bool air = BR.air;
+            if (cfg.rx_hz == cfg.tx_hz) /* D-STAR, YSF (benchjob refuses the others on one frequency), an air job */
                 rdof_mrelay_init_parrot(&BR.relay, cfg.mode, parrot_store, sizeof parrot_store);
             else
                 rdof_mrelay_init(&BR.relay, cfg.mode);
             pthread_mutex_unlock(&BR.mu);
-            const bool ok = rdof_modem_start(&R.client, 1) &&
-                            rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
+            bool ok = rdof_modem_start(&R.client, 1) &&
+                      rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
+            int frames = 0;
+            if (ok && air) { /* the client's frames from now (checked by bl_air_open) */
+                frames = rdof_mrelay_load(&BR.relay, air_in, BR.air_n, BR.air_plays - 1, now);
+                if (frames < 0)
+                    ok = false, snprintf(R.client.error, sizeof R.client.error, "the frames didn't load");
+            }
             pthread_mutex_lock(&BR.mu);
             BR.ready = ok, BR.failed = !ok;
             if (!ok)
                 snprintf(BR.why, sizeof BR.why, "%s", R.client.error);
             pthread_mutex_unlock(&BR.mu);
-            say("bench: a job's %s %s has the transmitter: RX %.4f TX %.4f MHz%s%s\n", mode_name(cfg.mode),
-                BR.relay.store ? "parrot" : "repeater", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
-                ok ? "" : R.client.error);
+            if (air)
+                say("bench: a job's %s frames have the transmitter: %.4f MHz, %d frames %d times%s%s\n",
+                    mode_name(cfg.mode), cfg.tx_hz / 1e6, frames, BR.air_plays, ok ? "" : ": ",
+                    ok ? "" : R.client.error);
+            else
+                say("bench: a job's %s %s has the transmitter: RX %.4f TX %.4f MHz%s%s\n", mode_name(cfg.mode),
+                    BR.relay.store ? "parrot" : "repeater", cfg.rx_hz / 1e6, cfg.tx_hz / 1e6, ok ? "" : ": ",
+                    ok ? "" : R.client.error);
             return true;
         }
 #endif
@@ -4231,6 +4427,11 @@ static bool bench_rpt_poll(double now)
         /* the inbound slots follow the transmit path's delay: the first key-up's edge in what's received sets it */
         BR.late48 = R.m.tx_late48;
         BR.cal = true;
+        /* the edge on the job's transmit channel alone: the strongest channel's power is a radio's bursts on the
+           input when one keys meanwhile (2026-12-15: D890 wake-ups put the edge 1 to 3 slots late) */
+        FX.edge_ch = FX.on ? channel_of(cfg.tx_hz) : -1;
+        if (FX.on && FX.edge_ch < 0) /* none there: the receiver's thread borrows one for it (edge_poll) */
+            EB.hz = cfg.tx_hz, EB.rx_hz = cfg.rx_hz, atomic_store(&EB.want, 1);
         /* until this job's own edge (missed when something else in the band raised the power before it): the path as
            last measured, not the site's tracked value, which can be a slot out */
         if (path48 >= 0)
@@ -4261,12 +4462,17 @@ static bool bench_rpt_poll(double now)
             BR.nfq = 0;
             pthread_mutex_unlock(&BR.mu);
             rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE);
-            say("bench: the %s %s heard %lld frames in %lld calls, %lld losses; played back %lld, %lld didn't fit\n",
-                mode_name(BR.cfg.mode), BR.relay.store ? "parrot" : "repeater", (long long)BR.relay.frames,
-                (long long)BR.relay.calls, (long long)BR.relay.lost, (long long)BR.relay.played,
-                (long long)BR.relay.dropped);
+            if (BR.air)
+                say("bench: the %s job sent %lld frames\n", mode_name(BR.cfg.mode), (long long)BR.relay.played);
+            else
+                say("bench: the %s %s heard %lld frames in %lld calls, %lld losses; played back %lld, %lld didn't "
+                    "fit\n", mode_name(BR.cfg.mode), BR.relay.store ? "parrot" : "repeater",
+                    (long long)BR.relay.frames, (long long)BR.relay.calls, (long long)BR.relay.lost,
+                    (long long)BR.relay.played, (long long)BR.relay.dropped);
             pthread_mutex_lock(&BR.mu);
-            BR.active = false, BR.nev = 0, BR.want = 0;
+            BR.air = false;
+            BR.active = false, BR.nev = 0, BR.want = 0, FX.edge_ch = -1;
+            atomic_store(&EB.want, 2);
             bench_power_off();
             pthread_mutex_unlock(&BR.mu);
             owner_resume(true);
@@ -4280,7 +4486,8 @@ static bool bench_rpt_poll(double now)
         if (BR.rx_ch >= 0)
             rdof_sdr_rx_set_cc(&R.rx, BR.rx_ch, CH[BR.rx_ch].cc);
         pthread_mutex_lock(&BR.mu);
-        BR.active = false, BR.nev = 0, BR.want = 0;
+        BR.active = false, BR.nev = 0, BR.want = 0, FX.edge_ch = -1;
+        atomic_store(&EB.want, 2);
         bench_power_off();
         pthread_mutex_unlock(&BR.mu);
         owner_resume(true);
@@ -4293,7 +4500,8 @@ static bool bench_rpt_poll(double now)
     const bool failed = BR.failed;
 #if RDOF_RUST
     if (BR.cfg.mode != RDOF_MODE_DMR) {
-        const int nfq = BR.nfq;
+        const bool air = BR.air;
+        const int nfq = air ? 0 : BR.nfq; /* an air job relays and holds nothing it hears */
         __typeof__(BR.fq[0]) fq[sizeof BR.fq / sizeof BR.fq[0]];
         memcpy(fq, BR.fq, sizeof fq[0] * (size_t)nfq);
         BR.nfq = 0;
@@ -4332,12 +4540,25 @@ static bool bench_rpt_poll(double now)
             more = rdof_mrelay_next(&BR.relay, now, &cmd, out, sizeof out, &n, &h);
             if (!more)
                 break;
-            if (h.start)
+            if (h.start && !air)
                 br_on_key(&R, true);
             if (h.send && !mr_send(cmd, out, n))
                 break;
-            if (h.end)
+            if (h.end && !air)
                 br_on_key(&R, false);
+        }
+        /* an air job is done when its last frame has left: the modem unkeyed after all of them were handed over. It
+           sends them later than their air time from the playback's start says (an MMDVM_HS's key-up put the first
+           YSF sync 600 ms after the carrier, 2026-12-16), so ask it, 5 times a second, RDOF_AIR_TAIL_S at most */
+        if (air && BR.relay.play_end > 0 && now >= BR.relay.play_end && now - BR.air_polled >= 0.2) {
+            BR.air_polled = now;
+            rdof_mmdvm_status_t st;
+            const bool idle = rdof_modem_status(&R.client, &st) && !st.transmitting;
+            if (idle || now >= BR.relay.play_end + RDOF_AIR_TAIL_S) {
+                pthread_mutex_lock(&BR.mu);
+                BR.air_done = true;
+                pthread_mutex_unlock(&BR.mu);
+            }
         }
         return true;
     }
@@ -4541,6 +4762,290 @@ static bool dm_alloc(void)
     return DM.x1 && DM.x2 && DM.y && DM.fr && DM.fifo.p1 && DM.fifo.p2 && most <= FX.cap;
 }
 
+/* The bench's test site (the site op, bench-api.md 14.13): a site the bench asks for runs in place of the settings'
+ * own. The request goes to a file in RAM and the program starts again with the same command line and --bench-site
+ * FILE, which makes its settings from the file's request and the --config file's (rdof/benchsite.h); the --config file
+ * itself is never written. At the site's end (stop, its seconds) it starts again without the flag. A crash, or a site
+ * that doesn't start, ends the process: a supervisor (the Pluto's run.sh) starts it with the settings again, and the
+ * file says how the site ended for the next status. */
+static struct {
+    const char *file;          /* --bench-site: the running site's file, NULL none */
+    bool on;                   /* the settings are the site's */
+    double until;              /* when it ends, the realtime clock's s */
+    rdof_benchsite_t s;
+    volatile sig_atomic_t next; /* the bench asked: 1 a new site (path), 2 back to the settings */
+    double at;                 /* when the main loop stops for it (the reply goes out first) */
+    char path[300];            /* the new site's file */
+    uint8_t *ambe;             /* the air MSs' voice (air_ambe_hex), NULL none */
+    size_t ambe_n;
+    char why[240];             /* why the site didn't start */
+    bool ok;                   /* this run can take a site: the device's own loop, with --config */
+} SITE;
+
+/* the host's own clock (not the network clock, which isn't up when the settings load) */
+static double site_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+/* The site file's name: one per bench port, so the run the supervisor starts after a crash finds it. */
+static void site_path(char *out, size_t cap)
+{
+    const char *d = getenv("TMPDIR");
+    snprintf(out, cap, "%s/rdof-bench-site-%d.json", d && d[0] ? d : "/tmp",
+             bench_port > 0 ? bench_port : (int)getpid());
+}
+
+/* text with JSON's escapes, quoted */
+static void site_jstr(const char *t, char *out, size_t cap)
+{
+    size_t k = 0;
+    if (cap < 3)
+        return;
+    out[k++] = '"';
+    for (; *t && k + 8 < cap; t++) {
+        const unsigned char c = (unsigned char)*t;
+        if (c == '"' || c == '\\')
+            out[k++] = '\\', out[k++] = (char)c;
+        else if (c < 32)
+            k += (size_t)snprintf(out + k, cap - k, "\\u%04x", c);
+        else
+            out[k++] = (char)c;
+    }
+    out[k++] = '"';
+    out[k] = 0;
+}
+
+/* The site's settings from req and the --config file; NULL with why. The caller frees it. */
+static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, char *why, size_t cap)
+{
+    size_t blen = 0;
+    char *base = config_path ? read_file(config_path, &blen) : NULL;
+    if (!base) {
+        snprintf(why, cap, "%s: %s", config_path ? config_path : "--config", config_path ? strerror(errno) : "none");
+        return NULL;
+    }
+    const size_t wcap = blen + rlen + (256u << 10), ocap = 64u << 10;
+    void *work = malloc(wcap);
+    char *out = malloc(ocap);
+    if (!work || !out || !rdof_benchsite_config(base, blen, req, rlen, work, wcap, out, ocap, st, why, cap)) {
+        if (!work || !out)
+            snprintf(why, cap, "no memory");
+        free(out);
+        out = NULL;
+    }
+    free(work);
+    free(base);
+    return out;
+}
+
+static bool bl_site(void *ctx, const char *action, const char *req, size_t len, char *out, size_t cap,
+                    const char **code)
+{
+    if (!strcmp(action, "status")) {
+        size_t k = (size_t)snprintf(out, cap, "\"running\":%s", SITE.on ? "true" : "false");
+        if (SITE.next == 1)
+            k += (size_t)snprintf(out + k, cap - k, ",\"starting\":true");
+        else if (SITE.next == 2)
+            k += (size_t)snprintf(out + k, cap - k, ",\"stopping\":true");
+        if (SITE.on) {
+            k += (size_t)snprintf(out + k, cap - k, ",\"kind\":\"t3\",\"left_s\":%.0f,\"carriers\":[",
+                                  fmax(0, SITE.until - site_now()));
+            for (int i = 0; i < SITE.s.ncar && k < cap; i++)
+                k += (size_t)snprintf(out + k, cap - k, "%s%.6f", i ? "," : "", SITE.s.out_mhz[i]);
+            if (k < cap)
+                k += (size_t)snprintf(out + k, cap - k, "]");
+#ifdef RDOF_TIER3
+            if (k + 16 < cap) {
+                k += (size_t)snprintf(out + k, cap - k, ",\"air\":");
+                const size_t n = rdofradio_t3_air_json(out + k, cap - k);
+                k += n ? n : (size_t)snprintf(out + k, cap - k, "null");
+            }
+#endif
+        } else {
+            /* how the last one ended, when it did on its own (a crash, a start that failed) */
+            char p[300], *t;
+            size_t n = 0;
+            site_path(p, sizeof p);
+            strncat(p, ".end", sizeof p - strlen(p) - 1);
+            if ((t = read_file(p, &n)) != NULL) {
+                char q[400];
+                while (n > 0 && (t[n - 1] == '\n' || t[n - 1] == ' '))
+                    t[--n] = 0;
+                site_jstr(t, q, sizeof q);
+                k += (size_t)snprintf(out + k, cap - k, ",\"last\":%s", q);
+                free(t);
+            }
+        }
+        return k < cap;
+    }
+    if (!strcmp(action, "air")) {
+#ifdef RDOF_TIER3
+        if (SITE.on) {
+            char line[256];
+            snprintf(line, sizeof line, "%.*s", (int)(len < sizeof line ? len : sizeof line - 1), req);
+            if (!rdofradio_t3_air_line(line, out, cap)) {
+                *code = "bad_request";
+                return false;
+            }
+            snprintf(out, cap, "\"sent\":true");
+            return true;
+        }
+#endif
+        *code = "unavailable";
+        snprintf(out, cap, "no site runs");
+        return false;
+    }
+    if (SITE.next) {
+        *code = "busy";
+        snprintf(out, cap, "the gateway is already %s", SITE.next == 1 ? "starting a site" : "stopping its site");
+        return false;
+    }
+    if (!strcmp(action, "stop")) {
+        if (!SITE.on) {
+            snprintf(out, cap, "\"running\":false");
+            return true;
+        }
+        SITE.at = now_s() + 0.5;
+        SITE.next = 2;
+        snprintf(out, cap, "\"stopping\":true,\"restart_s\":%d", 8);
+        return true;
+    }
+    /* start: the settings made and checked as the start will, before anything stops */
+    rdof_benchsite_t st;
+    char why[240];
+    char *text = site_settings(req, len, &st, why, sizeof why);
+    rdofradio_cfg_t *c = text ? malloc(sizeof *c) : NULL;
+    bool ok = text && c && rdofradio_cfg_parse(text, strlen(text), c, why, sizeof why);
+    if (ok && !c->tier3)
+        ok = false, snprintf(why, sizeof why, "the settings made aren't a trunked site");
+    free(c);
+    free(text);
+    if (!ok) {
+        *code = "bad_request";
+        snprintf(out, cap, "%s", why);
+        return false;
+    }
+    site_path(SITE.path, sizeof SITE.path);
+    char tmp[310];
+    snprintf(tmp, sizeof tmp, "%s.new", SITE.path);
+    FILE *f = fopen(tmp, "w");
+    ok = f && fprintf(f, "%.3f\n%.*s\n", site_now() + st.seconds, (int)len, req) > 0;
+    ok = (f && fclose(f) == 0) && ok && rename(tmp, SITE.path) == 0;
+    if (!ok) {
+        unlink(tmp);
+        *code = "unavailable";
+        snprintf(out, cap, "%s: %s", SITE.path, strerror(errno));
+        return false;
+    }
+    SITE.at = now_s() + 0.5;
+    SITE.next = 1;
+    snprintf(out, cap, "\"starting\":true,\"seconds\":%.0f,\"carriers\":%d,\"air_ms\":%d,\"restart_s\":%d", st.seconds,
+             st.ncar, st.air_ms, 8);
+    return true;
+}
+
+/* The main loop's, each turn: stop for the site the bench asked for, or at the site's end. */
+static void site_turn(void)
+{
+    if (SITE.on && !SITE.next && site_now() >= SITE.until) {
+        say("the bench's site: its time is up\n");
+        SITE.at = now_s(), SITE.next = 2;
+    }
+    if (SITE.next && now_s() >= SITE.at)
+        stop = 1;
+}
+
+/* Read --bench-site's file into the settings text: the site's settings in place of text, *len updated; text as it is
+ * when the file is gone, its time up or its request bad (said, and in the .end file). */
+static char *site_load(char *text, size_t *len)
+{
+    char end[310];
+    snprintf(end, sizeof end, "%s.end", SITE.file);
+    size_t n = 0;
+    char *f = read_file(SITE.file, &n), *nl = f ? strchr(f, '\n') : NULL;
+    double until = nl ? atof(f) : 0;
+    char why[240] = "";
+    char *site = NULL;
+    if (!nl)
+        snprintf(why, sizeof why, "%s: not a site", SITE.file);
+    else if (site_now() >= until)
+        snprintf(why, sizeof why, "its time was up");
+    else
+        site = site_settings(nl + 1, strlen(nl + 1), &SITE.s, why, sizeof why);
+    if (!site) {
+        free(f);
+        fprintf(stderr, "the bench's site: %s; the settings instead\n", why);
+        FILE *e = fopen(end, "w");
+        if (e)
+            fprintf(e, "not started: %s\n", why), fclose(e);
+        unlink(SITE.file);
+        SITE.file = NULL;
+        return text;
+    }
+    unlink(end);
+    free(text);
+    n = strlen(nl + 1);
+    void *w = malloc(n + (256u << 10));
+    SITE.ambe = w ? malloc(n / 2 + 1) : NULL;
+    SITE.ambe_n = SITE.ambe ? rdof_benchsite_ambe(nl + 1, n, w, n + (256u << 10), SITE.ambe, n / 2 + 1) : 0;
+    free(w);
+    free(f);
+    SITE.on = true;
+    SITE.until = until;
+    *len = strlen(site);
+    fprintf(stderr, "the bench's site: %d carrier%s, %d air MSs, %.0f s left; settings from %s and %s\n",
+            SITE.s.ncar, SITE.s.ncar > 1 ? "s" : "", SITE.s.air_ms, until - site_now(), SITE.file, config_path);
+    return site;
+}
+
+/* After the run ends: start again for the site asked for, or without the site; or, when the site's run ended on its
+ * own, leave word of it for the settings' next run (a supervisor starts that). Returns only when there's nothing to
+ * start (rc then the exit code). */
+static int site_after(int argc, char **argv, int rc)
+{
+    char end[310];
+    if (SITE.on && !SITE.next) {
+        snprintf(end, sizeof end, "%s.end", SITE.file);
+        FILE *e = fopen(end, "w");
+        if (e)
+            fprintf(e, "ended on its own (exit %d)%s%s\n", rc, SITE.why[0] ? ": " : "", SITE.why), fclose(e);
+        unlink(SITE.file);
+        return rc;
+    }
+    if (!SITE.next || rc != 0)
+        return rc;
+    char **av = calloc((size_t)argc + 3, sizeof *av);
+    if (!av)
+        return 1;
+    int n = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--bench-site") && i + 1 < argc) {
+            i++;
+            continue;
+        }
+        av[n++] = argv[i];
+    }
+    if (SITE.next == 1)
+        av[n++] = "--bench-site", av[n++] = SITE.path;
+    else if (SITE.file) {
+        unlink(SITE.file);
+        snprintf(end, sizeof end, "%s.end", SITE.file);
+        FILE *e = fopen(end, "w");
+        if (e)
+            fprintf(e, "stopped\n"), fclose(e);
+    }
+    av[n] = NULL;
+    fprintf(stderr, "the bench's site: starting again %s\n", SITE.next == 1 ? "with it" : "with the settings");
+    fflush(NULL);
+    execvp(av[0], av);
+    fprintf(stderr, "the bench's site: %s: %s\n", av[0], strerror(errno));
+    free(av);
+    return 1;
+}
+
 static void bench_start(void)
 {
     if (bench_port < 0)
@@ -4614,12 +5119,17 @@ static void bench_start(void)
 #endif
     if (R.mmdvm) { /* the modem transmits DMR only: no signal modes */
         p.sig_open = NULL, p.sig_state = NULL, p.sig_close = NULL;
+        /* nor a carrier off its frequency: an offset job is refused (unsupported) before it starts, not after */
+        p.tx_offset = NULL;
         p.station = bl_station, p.cannot = bl_cannot;
         p.rpt_own_rx = true; /* the repeater job hears on the modem's own receiver */
 #if RDOF_RUST
         /* and runs the modem's own P25, NXDN, D-STAR and YSF modes (mrelay); a simplex modem runs only a parrot
            (bl_cannot) */
         p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
+        /* and the tx op's fsk4 as those airs' whole frames, which the modem shapes itself (bl_air_open) */
+        p.airs = "ysf,p25,nxdn", p.air_check = bl_air_check, p.air_open = bl_air_open;
+        p.sig_state = bl_air_state, p.sig_close = bl_rpt_close;
 #endif
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */
@@ -4635,6 +5145,10 @@ static void bench_start(void)
     if (FX.on && dev->raw_fill && dev->raw_tune) /* the measure op: raw captures, measured here */
         p.meas_start = bl_meas_start, p.meas_go = bl_meas_go, p.meas_poll = bl_meas_poll, p.meas_read = bl_meas_read,
         p.meas_stop = bl_meas_stop, p.meas_end = bl_meas_end, p.meas_analyses = bl_meas_analyses;
+#endif
+#ifdef RDOF_TIER3
+    if (SITE.ok) /* a test site in place of the settings' own: the device's loop, with --config */
+        p.site = bl_site;
 #endif
     BL.bl = rdof_bl_new(&p);
     if (BL.bl) { /* the ipgw op's mode routed: the TUN device, when this host can make one */
@@ -4855,6 +5369,78 @@ static bool in_window(double center, double f)
     return fabs(f - center) <= 0.4 * R.rate && fabs(f - center) >= 25e3; /* clear of the DC */
 }
 
+/* Another set of taps on the tune in force, the LO and the gain as they are: a tap in both stays on its channel,
+ * untouched (a request on it hears on through the change), the others go back or come. False (and nothing changed)
+ * when the receiver has no channel for one. */
+static bool tap_merge(const double *f, int nf, char *why, size_t cap)
+{
+    bool kept[RDOF_BL_TAPS] = {false};
+    for (int i = 0; i < TU.ntap; i++)
+        for (int j = 0; j < nf; j++)
+            kept[i] |= fabs(CH[TU.tap[i]].freq_hz - f[j]) < 1.0;
+    const int keep[6] = {channel_of(R.rx_hz), channel_of(R.tx_hz), R.tx_ch, R.tx_img, R.echo_ch, R.echo_img};
+    int add[RDOF_BL_TAPS], na = 0;
+    double addf[RDOF_BL_TAPS];
+    for (int j = 0; j < nf; j++) {
+        if (channel_of(f[j]) >= 0)
+            continue; /* heard as it is: a channel, or a tap kept */
+        int c = -1;
+        for (int pass = 0; pass < 2 && c < 0; pass++) /* the site's own only when none is left (the job first) */
+            for (int k = NCH - 1; k >= 0 && c < 0; k--) {
+                bool used = p2_tap_of(k) >= 0 || tap_of(k) >= 0;
+                for (int m = 0; m < 6 && !pass; m++)
+                    used |= keep[m] == k;
+                for (int m = 0; m < na; m++)
+                    used |= add[m] == k;
+                if (!used)
+                    c = k;
+            }
+        if (c < 0) {
+            snprintf(why, cap, "%d taps: the receiver has %d channels%s", nf, NCH, P2.fx && P2.ntap ? " (port 2's "
+                     "taps hold some)" : "");
+            return false;
+        }
+        addf[na] = f[j], add[na++] = c;
+    }
+    int back[RDOF_BL_TAPS], nb = 0, n = 0;
+    pthread_mutex_lock(&TU.mu);
+    bool id_used[RDOF_BL_TAPS] = {false};
+    for (int i = 0; i < TU.ntap; i++) {
+        if (!kept[i]) {
+            CH[back[nb++] = TU.tap[i]] = TU.saved[i];
+            continue;
+        }
+        for (int k = 0; k < RDOF_BL_TAPS; k++)
+            id_used[k] |= CH[TU.tap[i]].id == TAP_ID[k];
+        TU.tap[n] = TU.tap[i], TU.saved[n] = TU.saved[i], n++;
+    }
+    for (int a = 0; a < na; a++) {
+        const int c = add[a];
+        int k = 0;
+        while (k < RDOF_BL_TAPS - 1 && id_used[k])
+            k++;
+        id_used[k] = true;
+        TU.saved[n] = CH[c];
+        TU.tap[n++] = c;
+        CH[c].freq_hz = addf[a];
+        CH[c].cc = -1;
+        CH[c].id = TAP_ID[k];
+    }
+    TU.ntap = n;
+    pthread_mutex_unlock(&TU.mu);
+    for (int i = 0; i < nb; i++)
+        chan_point(back[i]);
+    for (int a = 0; a < na; a++)
+        chan_point(add[a]);
+    char line[300];
+    int ln = snprintf(line, sizeof line, "%d tap%s", TU.ntap, TU.ntap == 1 ? "" : "s");
+    for (int i = 0; i < TU.ntap && ln > 0 && (size_t)ln < sizeof line; i++)
+        ln += snprintf(line + ln, sizeof line - (size_t)ln, "%s %.4f MHz on channel %d", i ? "," : ":",
+                       CH[TU.tap[i]].freq_hz / 1e6, TU.tap[i]);
+    say("bench: the receiver's taps changed, the others as they are: %s\n", line);
+    return true;
+}
+
 static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
 {
     double f[RDOF_BL_TAPS];
@@ -4865,6 +5451,13 @@ static bool tune_apply(const rdof_bl_tune_t *t, char *why, size_t cap)
     else
         for (int i = 0; i < t->ntaps && i < RDOF_BL_TAPS; i++)
             f[nf++] = t->taps_hz[i];
+    if (TU.on && t->ntaps > 0 && isnan(t->center_hz) && isnan(t->gain_db) && !t->ports) {
+        bool fit = true; /* the taps alone change: the ones kept stay untouched */
+        for (int i = 0; i < nf; i++)
+            fit &= in_window(R.rx.center_hz, f[i]);
+        if (fit)
+            return tap_merge(f, nf, why, cap);
+    }
     /* the gain this tune leaves: the one asked, the last tune's for "as it is", NAN for the settings' */
     const double gain_now = TU.gained ? TU.gain_db : NAN;
     const double want_gain = isfinite(t->gain_db) && t->gain_db != RDOF_BL_TUNE_AUTO ? t->gain_db
@@ -5114,10 +5707,16 @@ static void p2_poll(void)
 static bool dm_switch(bool to2, char *why, size_t cap);
 
 /* the receiver's thread, between chunks */
+static void edge_poll(void);
+static void edge_giveback(void);
+
 static void bench_tune_poll(void)
 {
+    if (atomic_load(&EB.want))
+        edge_poll();
     if (!TU.want && !P2.want) /* a racy peek: want is set under mu */
         return;
+    edge_giveback(); /* a tune's taps come first: the edge from every channel's power then */
     if (R.cal) /* the duplex calibration has the LO: after it */
         return;
     if (P2.want)
@@ -5229,8 +5828,69 @@ static void bl_untune(void *ctx, int rx_port)
 }
 
 /* While the LO is moved, the channels that aren't taps hear somewhere else: dropped. */
+static void edge_giveback(void)
+{
+    if (EB.ch < 0)
+        return;
+    const int c = EB.ch;
+    pthread_mutex_lock(&TU.mu);
+    CH[c] = EB.saved;
+    EB.ch = -1;
+    pthread_mutex_unlock(&TU.mu);
+    if (FX.edge_ch == c)
+        FX.edge_ch = -1;
+    chan_point(c);
+    say("bench: channel %d back to %.4f MHz after the job's key-up edge\n", c, CH[c].freq_hz / 1e6);
+}
+
+/* the receiver's thread, between chunks */
+static void edge_poll(void)
+{
+    const int want = atomic_exchange(&EB.want, 0);
+    if (want == 2 || (want == 1 && EB.ch >= 0))
+        edge_giveback();
+    if (want != 1)
+        return;
+    if (!in_window(R.rx.center_hz, EB.hz)) {
+        say("bench: the job's TX %.4f MHz is outside the receiver's window: its key-up's edge from every channel's "
+            "power (a radio keying meanwhile can put it a slot late)\n", EB.hz / 1e6);
+        return;
+    }
+    /* a channel no one needs now: not the site's repeater or transceiver, not a tap; the last first. None (a Pluto
+       running two channels, the job's RX and the TX's image): one of the site's own, never the job's RX, until the
+       edge (a second or so; the job's slots come first) */
+    const int keep[6] = {channel_of(R.rx_hz), channel_of(R.tx_hz), R.tx_ch, R.tx_img, R.echo_ch, R.echo_img};
+    const int job_rx = channel_of(EB.rx_hz);
+    int c = -1;
+    for (int pass = 0; pass < 2 && c < 0; pass++)
+        for (int k = NCH - 1; k >= 0 && c < 0; k--) {
+            bool used = k == job_rx || tap_of(k) >= 0 || p2_tap_of(k) >= 0 || k >= RDOF_CHZFX_MAX_CH;
+            for (int m = 0; m < 6 && !pass; m++)
+                used |= keep[m] == k;
+            if (!used)
+                c = k;
+        }
+    if (c < 0) {
+        say("bench: no channel to borrow for the job's TX %.4f MHz: its key-up's edge from every channel's power (a "
+            "radio keying meanwhile can put it a slot late)\n", EB.hz / 1e6);
+        return;
+    }
+    pthread_mutex_lock(&TU.mu);
+    EB.saved = CH[c];
+    EB.ch = c;
+    CH[c].freq_hz = EB.hz;
+    CH[c].cc = -1;
+    pthread_mutex_unlock(&TU.mu);
+    chan_point(c);
+    FX.edge_ch = c;
+    say("bench: channel %d borrowed for the job's key-up edge on its TX %.4f MHz (was %.4f MHz)\n", c, EB.hz / 1e6,
+        EB.saved.freq_hz / 1e6);
+}
+
 static bool tune_drop(int c)
 {
+    if (c >= 0 && c == EB.ch) /* borrowed for an edge: the job's own outbound */
+        return true;
     return TU.on && TU.moved && c >= 0 && tap_of(c) < 0 && p2_tap_of(c) < 0;
 }
 
@@ -5245,7 +5905,9 @@ static bool tap_heard(int c, const rdof_sdr_burst_t *b)
     }
     if (!TU.on || c < 0 || tap_of(c) < 0)
         return false;
-    if (!R.mmdvm)
+    if (R.mmdvm)
+        ob_heard(c, b); /* an outbound's slot clock, from its tap */
+    else
         rdof_sdrmodem_heard(&R.m, c, b);
     ms_heard(c, b, false);
     bench_burst(c, b);
@@ -5288,6 +5950,10 @@ static bool echo_drop_(int c, const rdof_sdr_burst_t *b)
 static bool echo_drop(void *ctx, int c, const rdof_sdr_burst_t *b)
 {
     if (tune_drop(c))
+        return true;
+    /* a re-pointed channel's burst from before the block took the change: heard where it pointed before (a tap that
+       just ended: the job's call, never the site's; a tap just taken: the site's, not the job's) */
+    if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH && b->position < ch_at[c])
         return true;
     const bool ours = echo_drop_(c, b);
     if (ours)
@@ -6112,7 +6778,9 @@ static void fx_put(const rdof_iq16_t *x)
     float p = 0.0f;
     if (x) {
         memcpy(o, x, sizeof *o * (size_t)FX.C);
-        for (int c = 0; c < (FX.cal ? 1 : FX.C); c++) {
+        const int e = FX.edge_ch; /* a racy read: set on the modem's thread, an int */
+        const int c0 = FX.cal ? 0 : e >= 0 && e < FX.C ? e : 0, c1 = FX.cal ? 1 : e >= 0 && e < FX.C ? e + 1 : FX.C;
+        for (int c = c0; c < c1; c++) {
             const float q = (float)x[c].i * x[c].i + (float)x[c].q * x[c].q;
             p = q > p ? q : p;
         }
@@ -8496,7 +9164,7 @@ static void trellis_note(bool ok0, int e0, int start, bool ok_any, int e_any)
            ok_any ? "ok" : "bad", e_any, ok0 ? "" : ok_any ? ": taken from any start" : ": neither");
 }
 
-int main(int argc, char **argv)
+static int run(int argc, char **argv)
 {
     static const char *settings[16];
     int n_settings = 0;
@@ -8630,6 +9298,9 @@ int main(int argc, char **argv)
         } else if (!strcmp(a, "--config")) {
             NEXT();
             config_path = v;
+        } else if (!strcmp(a, "--bench-site")) {
+            NEXT();
+            SITE.file = v;
         } else if (!strcmp(a, "--check-config")) {
             check_config = true;
         } else if (!strcmp(a, "--sim-air")) {
@@ -8906,6 +9577,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s: %s\n", config_path, strerror(errno));
             return 2;
         }
+        if (SITE.file && !check_config)
+            text = site_load(text, &len);
         const bool ok = rdofradio_cfg_parse(text, len, &rcfg, err, sizeof err);
         free(text);
         if (check_config) {
@@ -8927,6 +9600,8 @@ int main(int argc, char **argv)
 #ifdef RDOF_HOST_WEB
         rdof_hostweb_hosts(rcfg.web_hosts);
 #endif
+        if (SITE.on) /* the site's air MSs in place of the command line's */
+            t3_opts.air_ms = SITE.s.air_ms, t3_opts.sim_id = SITE.s.air_id, t3_opts.sim_tg = SITE.s.air_tg;
         if (rcfg.tier3) {
 #ifdef RDOF_TIER3
             const rdofradio_t3_opts_t to = {.sim_n = t3_opts.sim_n,
@@ -9550,8 +10225,11 @@ int main(int argc, char **argv)
 #endif
             if (!rdofradio_t3_start(&rcfg, &to, &R.m, &td, terr, sizeof terr)) {
                 fprintf(stderr, "tier3: %s\n", terr);
+                snprintf(SITE.why, sizeof SITE.why, "tier3: %s", terr);
                 return 1;
             }
+            if (SITE.ambe_n)
+                rdofradio_t3_air_voice(SITE.ambe, SITE.ambe_n);
         }
 #endif
     } else {
@@ -9640,6 +10318,7 @@ int main(int argc, char **argv)
     }
     double last_web = 0;
 #endif
+    SITE.ok = config_path != NULL;
     bench_start();
     /* The receive loop ahead of the rest: it paces the transmitter, and a busy moment elsewhere (three ssh logins at
      * once on a PlutoSDR) left it behind, half a second of the transmit guard's zeros on the air at a time. Real-time
@@ -9657,6 +10336,13 @@ int main(int argc, char **argv)
     }
     const double t_start = now_s();
     double last_poll = 0, keyed_until = -1;
+    /* How long the gain stays up past the last keyed sample written and the ring: the device's own queue (its
+     * buffers and the one being filled), then KEY_HOLD_S so a DMR slot's 32.5 ms gap doesn't take it down. 0.3 s
+     * flat held it through most of a 0.5 s gap between a repeater's beacons, the chip's residual with the zeros 50 dB
+     * under the carrier (a D890, 2026-12-16): no rekey to a radio that goes by quieting. */
+    const double key_hold = dev->tx_block > 0 && dev->tx_nbuf > 0
+                                ? (double)(dev->tx_nbuf + 1) * dev->tx_block / txrate + KEY_HOLD_S
+                                : 0.3;
     long long total = 0;
     int overflows = 0, rx_errors = 0, timeouts = 0;
     double last_read = now_s(); /* when a read last brought samples, or a raw capture had the receiver */
@@ -9883,7 +10569,7 @@ int main(int argc, char **argv)
             pthread_mutex_lock(&W.mu);
             const int64_t ring = W.head - W.tail;
             pthread_mutex_unlock(&W.mu);
-            keyed_until = (double)(txn + ntx + ring) / txrate + 0.3;
+            keyed_until = (double)(txn + ntx + ring) / txrate + key_hold;
             const int cdb = atomic_load(&bench_atten_cdb);
             if (hot && cdb != keyed_cdb) { /* a bench job took or left it while keyed */
                 keyed_cdb = cdb;
@@ -9909,8 +10595,11 @@ int main(int argc, char **argv)
             tx_gain(dev->tx_gain_min);
             hot = false;
         }
+        /* a bench job under the device's least gain: the samples take the rest (bench_digital_db) */
+        const float sc = keyed && keyed_cdb >= 0 ? (float)(0.7 * pow(10, -bench_digital_db(keyed_cdb / 100.0) / 20))
+                                                 : 0.7f;
         for (int i = 0; i < ntx; i++)
-            out[i].re *= 0.7f, out[i].im *= 0.7f;
+            out[i].re *= sc, out[i].im *= sc;
         const double t1 = now_s();
         tx_put(out, ntx);
         const double d_write = now_s() - t1;
@@ -10008,6 +10697,7 @@ int main(int argc, char **argv)
                     if (R.cal == 2) {
                         /* the modem's inbound slots follow it: a handheld keeps to what's on the air */
                         R.m.tx_late48 = path48 = (at - R.onset) * 48000 / (int64_t)rate;
+                        path48_clean = true;
                         say("calibration: the transmit path is %.2f ms past its place\n",
                                 1e3 * (double)(at - R.onset) / rate);
                         dev->set_rx_freq(dev, R.rx.center_hz);
@@ -10015,12 +10705,31 @@ int main(int argc, char **argv)
                         R.cal = 0, R.cal_tries = 0;
                         R.ring_ref = -1; /* the ring's floor taken again against this */
                     } else if (BR.active && BR.cal) {
-                        /* a repeater job's first key-up, heard in the receiver's band: its inbound slots follow it */
-                        R.m.tx_late48 = path48 = (at - R.onset) * 48000 / (int64_t)rate;
+                        /* a repeater job's first key-up, heard in the receiver's band: its inbound slots follow it.
+                           The edge is looked for from the key-up on, so a wrong one is late: a whole number of slots
+                           past the path last measured is something else (a radio's burst on the input, a later point
+                           of the outbound), and the path stays; one that many slots early was the right one, the path
+                           before it late (2026-12-15, D890 jobs at 630 and 690 ms against 600 put every inbound burst
+                           on the other slot) */
+                        const int64_t got48 = (at - R.onset) * 48000 / (int64_t)rate;
+                        const double off = (double)(got48 - path48) / 48.0;
+                        const double slots = round(off / 30.0);
+                        const bool clean = FX.edge_ch >= 0;
                         BR.cal = false;
-                        atomic_store(&late_rebase, 1);
-                        say("bench: the job's transmit path is %.2f ms past its place\n",
-                            1e3 * (double)(at - R.onset) / rate);
+                        FX.edge_ch = -1;
+                        edge_giveback();
+                        if (path48 >= 0 && path48_clean && fabs(off) > 15 && fabs(off - 30 * slots) < 3 &&
+                            (!clean || off > 0)) {
+                            say("bench: the job's transmit path reads %.2f ms past its place, %+.0f slot%s from the "
+                                "%.2f ms last measured on its own channel: that is kept\n", (double)got48 / 48.0,
+                                slots, fabs(slots) == 1 ? "" : "s", (double)path48 / 48.0);
+                        } else {
+                            path48_clean = clean;
+                            R.m.tx_late48 = path48 = got48;
+                            atomic_store(&late_rebase, 1);
+                            say("bench: the job's transmit path is %.2f ms past its place\n",
+                                1e3 * (double)(at - R.onset) / rate);
+                        }
                     } else if (BO.active && !BO.mapped) {
                         /* an outbound's key-up: its modem samples on the receiver's timeline */
                         const double t = bl_sc_utc(NULL, (uint64_t)at);
@@ -10100,6 +10809,7 @@ int main(int argc, char **argv)
         t_proc += t4 - t2;
         WS.spec += t3 - t2, WS.rx += t4 - t3;
         ws_turn(t4);
+        site_turn();
         if (verbose && t4 - t0 > 0.04) /* a turn this long eats into the transmit stream's 50 ms lead */
             say("slow turn %.0f ms: read %.0f, receiver %.0f, poll %.0f, modem %.0f, write %.0f\n", 1e3 * (t4 - t0),
                 1e3 * dt_read, 1e3 * FX.t_rx, 1e3 * d_poll, 1e3 * d_mod, 1e3 * d_write);
@@ -10158,4 +10868,9 @@ int main(int argc, char **argv)
         return 75; /* off the air for the standby (tier3.md 6.2): the supervisor starts it again, as a standby */
 #endif
     return lost_device ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    return site_after(argc, argv, run(argc, argv));
 }

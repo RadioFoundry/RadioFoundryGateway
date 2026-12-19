@@ -110,6 +110,9 @@ bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t 
                             const rdofradio_t3_hat_t *hat, char *err, size_t cap);
 /* A bench job has the modem (true; nothing written, the grid dropped), or it's back (false: set up again first). */
 void rdofradio_t3_hat_pause(bool pause);
+/* The same for carrier 1 on the SDR's modem: a job's bursts go to that modem, so the site's slot source and held key
+ * come off it (true), and back on, keyed on the grid again (false). */
+void rdofradio_t3_sdr_pause(bool pause);
 /* What the modem sends while the site has it, from the port's reader: a GET_STATUS reply's payload (the modem's
  * protocol), a NAK of a command, a burst it heard on the inbound (its timeslot tag; at now). */
 void rdofradio_t3_hat_status(int protocol, const uint8_t *p, size_t len);
@@ -140,6 +143,13 @@ bool rdofradio_t3_mix(int64_t pos, rdof_cf_t *iq, int n);
 /* Carriers 2 to 4 for the status page: what sends them and their frequencies into out (empty: one carrier), their
  * bursts sent (traffic and control, not idle) and heard. */
 void rdofradio_t3_carrier2(char *out, size_t cap, uint32_t *sent, uint32_t *heard);
+/* The bench's site op (bench-api.md 14.13): a line for the air MSs (--air-ms), as a script line without its time or
+ * as one on ROOT/node/NODE/air-ms; false with err the reason (no site, a bad line, an ID not among them). */
+bool rdofradio_t3_air_line(const char *line, char *err, size_t cap);
+/* The air MSs' voice from n octets of raw 9-octet AMBE+2 frames (kept: the caller's may go). */
+void rdofradio_t3_air_voice(const uint8_t *frames, size_t n);
+/* The air MSs as a JSON array (each one's id, state, registration, channel and calls); 0 when it doesn't fit. */
+size_t rdofradio_t3_air_json(char *out, size_t cap);
 void rdofradio_t3_stop(void);
 
 #endif

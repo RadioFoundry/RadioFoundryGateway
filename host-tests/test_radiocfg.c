@@ -102,6 +102,7 @@ int main(void)
         snprintf(doc, sizeof doc, fmt, "");
         CHECK(parse(doc) || !printf("  %s\n", err));
         CHECK(C.tier3 && !C.has_ipgw);
+        CHECK(C.tx_power_dbm == 10); /* the SDR's default power, as every other role's: never the gain's floor */
     }
     /* the standby controller's setting (tier3.md 6.2): its defaults, its ranges, and its refusals */
     {

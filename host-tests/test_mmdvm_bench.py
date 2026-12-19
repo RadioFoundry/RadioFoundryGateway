@@ -103,7 +103,8 @@ try:
     check("mmdvm_tx" in ch["caps"] and "sdr_tx" not in ch["caps"], f"a modem's TX caps: {ch}")
     check(info["jobs"]["bench_tx"] is None and info["jobs"]["bench_repeater"] is None and info["jobs"]["outbound"] is None
           and info["jobs"]["mssim"] is None, f"jobs: {info['jobs']}")
-    check(info["signal_modes"]["tx"] == [] and "MMDVM" in info["jobs"]["signal_tx"], f"signal_tx: {info['jobs']['signal_tx']}")
+    check(info["signal_modes"]["tx"] == ["fsk4"] and info["signal_modes"]["tx_air"] == ["ysf", "p25", "nxdn"]
+          and info["jobs"]["signal_tx"] is None, f"signal_tx: {info['signal_modes']} {info['jobs']['signal_tx']}")
     check("fm" in info["signal_modes"]["rx"], f"rx modes: {info['signal_modes']}")
     sock, sid = session(r)
     out = r.ask({"op": "tx", "session": sid, "mode": "fm", "freq": 438.6, "program": []})
@@ -113,6 +114,35 @@ try:
                                                       "src": 1, "dst": 2, "listen_after": 0}, "wait_max": 10}, 12)
     check(any(x.get("exit") == 0 for x in out), f"csbk: {out}")
     check("TX" in r.modem(), "the modem sent the csbk")
+    # a carrier offset: refused before anything starts (bench-api.md 14.3), not a job that starts and exits 1
+    out = r.ask({"op": "run", "session": sid, "job": {"tool": "bench_tx", "cmd": "csbk", "freq": 438.6, "cc": 1,
+                                                      "src": 1, "dst": 2, "listen_after": 0, "offset_hz": 500},
+                 "wait_max": 10}, 12)
+    check(out[-1].get("code") == "unsupported" and not any("started" in x for x in out[:-1]),
+          f"an offset job on the modem: {out}")
+    # fsk4 as the modem's own air: whole YSF frames, played twice in one key-up (bench-api.md 14.5)
+    ysf = "".join("d471c9634d" + f"{k:02x}" * 115 for k in range(3))
+    out = r.ask({"op": "tx", "session": sid, "mode": "fsk4", "air": "ysf", "freq": 438.6, "hex": ysf, "repeat": 2,
+                 "lead_s": 0.04}, 12)
+    done = [x["done"] for x in out if "done" in x]
+    check(any("started" in x for x in out) and done and done[0]["air"] == "ysf" and done[0]["repeat"] == 2
+          and not done[0]["cut"] and 0.6 <= done[0]["on_air_s"] < 2.5, f"tx air ysf: {out}")
+    check(r.modem().count("TRACE cmd 20 len 121") == 6, "the modem got six YSF frames")
+    out = r.ask({"op": "tx", "session": sid, "mode": "fsk4", "air": "ysf", "freq": 438.6, "hex": ysf[:-2]})
+    check(out[-1].get("code") == "bad_request" and "frame 2 at byte 240" in out[-1]["error"], f"short frame: {out}")
+    out = r.ask({"op": "tx", "session": sid, "mode": "fsk4", "air": "ysf", "freq": 438.6, "hex": ysf, "shape": "rrc"})
+    check(out[-1].get("code") == "unsupported" and "shape" in out[-1]["error"], f"air with a shape: {out}")
+    out = r.ask({"op": "tx", "session": sid, "mode": "fsk4", "freq": 438.6, "hex": ysf})
+    check(out[-1].get("code") == "unsupported" and "air" in out[-1]["error"], f"fsk4 with no air: {out}")
+    out = r.ask({"op": "tx", "session": sid, "mode": "fsk4", "air": "dstar", "freq": 438.6, "hex": ysf})
+    check(out[-1].get("code") == "unsupported", f"an air it doesn't send: {out}")
+    # P25: an HDU, an LDU1 and a TDU, by their DUIDs; the HDU through P25_HDR
+    p25 = ("5575f5ff77ff2930" + "11" * 91) + ("5575f5ff77ff2935" + "11" * 208) + ("5575f5ff77ff2933" + "11" * 10)
+    out = r.ask({"op": "tx", "session": sid, "mode": "fsk4", "air": "p25", "freq": 438.6, "hex": p25}, 12)
+    check(any("done" in x for x in out), f"tx air p25: {out}")
+    m = r.modem()
+    check("TRACE cmd 30 len 100" in m and "TRACE cmd 31 len 217" in m and "TRACE cmd 31 len 19" in m,
+          "the modem got the P25 frames")
     # a tune with a gain, on a device that sets it, and its release
     out = r.ask({"op": "tune", "session": sid, "center": 438.1, "gain": 25.0, "taps": [438.2]}, 10)
     check("tuned" in out[-1] and out[-1]["tuned"]["window"]["gain"] is not None, f"tune with a gain: {out}")
@@ -141,6 +171,11 @@ try:
     check(any(x.get("exit") == 0 for x in out), f"outbound with voice: {out[-3:]}")
     sent = r.modem()[before:]
     check("cmd 18" in sent, "the voice went through DMR_DATA1: " + sent[-400:])
+    # TS1's queue flushed (DMR_ABORT 1) before the call's first burst; the call after DMR_START's hold (0.75 s)
+    check("cmd 1E" in sent and sent.index("cmd 1E") < sent.index("cmd 18"), "DMR_ABORT before the first burst: " + sent[-400:])
+    placed = [x["err"] for x in out if "err" in x and "call 1 on TS1" in x["err"]]
+    n = int(re.search(r"from slot n=(\d+)", placed[0]).group(1)) if placed else -1
+    check(n >= 25, f"the call after the modem's hold: {placed}")
     # a repeater job through the same modem
     out = r.ask({"op": "run", "session": sid, "job": {"tool": "bench_repeater", "rx": 438.5, "tx": 438.6, "cc": 1, "seconds": 1.0},
                  "wait_max": 10}, 15)

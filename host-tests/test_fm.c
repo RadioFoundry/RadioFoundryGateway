@@ -744,7 +744,7 @@ static void t_mode(void)
 {
     const rdof_sig_mode_t *m = rdof_sig_find(rdof_sdr_modes, "fm");
     CHECK(m && m->tx_new && m->rx_new, "fm is listed, both ways");
-    CHECK(!rdof_sig_find(rdof_sdr_modes, "p25"), "no p25 yet");
+    CHECK(!rdof_sig_find(rdof_sdr_modes, "nxdn"), "no nxdn yet");
     char names[64];
     CHECK(rdof_sig_names_json(rdof_sdr_modes, true, names, sizeof names) && strstr(names, "\"fm\""), "names %s", names);
 

@@ -1234,6 +1234,64 @@ static bool air_command(const char *topic, const void *data, size_t len)
 
 static const char *const air_state[] = {"idle", "access", "waiting", "payload"};
 
+void rdofradio_t3_air_voice(const uint8_t *frames, size_t n)
+{
+    static uint8_t keep[4096 * 9];
+    n = n / 9 < sizeof keep / 9 ? n / 9 : sizeof keep / 9;
+    rdof_t3sim_ambe(NULL, 0); /* not read while it's overwritten */
+    memcpy(keep, frames, n * 9);
+    rdof_t3sim_ambe(keep, n);
+    tsay("air MSs: voice from the bench's site, %zu frames", n);
+}
+
+bool rdofradio_t3_air_line(const char *line, char *err, size_t cap)
+{
+    if (!T.on) {
+        snprintf(err, cap, "no site runs");
+        return false;
+    }
+    act_t a;
+    const int r = act_parse(line, &a);
+    if (r <= 0) {
+        snprintf(err, cap, "\"%.80s\": " ACT_HELP, line);
+        return false;
+    }
+    pthread_mutex_lock(&T.mu);
+    const bool ok = air_find(a.id) >= 0;
+    if (ok) {
+        tsay("air MSs, from the bench: %s", line);
+        air_do(&a, wall_ms());
+    } else {
+        snprintf(err, cap, "no air MS %u on this site (%d of them, from %u)", (unsigned)a.id, AM.n,
+                 AM.n ? (unsigned)AM.id[0] : 0u);
+    }
+    pthread_mutex_unlock(&T.mu);
+    return ok;
+}
+
+size_t rdofradio_t3_air_json(char *out, size_t cap)
+{
+    size_t k = (size_t)snprintf(out, cap, "[");
+    if (!T.on)
+        return k < cap && snprintf(out + k, cap - k, "]") == 1 ? k + 1 : 0;
+    pthread_mutex_lock(&T.mu);
+    for (int i = 0; i < AM.n && k < cap; i++) {
+        const rdof_t3ms_status_t *l = &AM.last[i];
+        k += (size_t)snprintf(out + k, cap - k,
+                              "%s{\"id\":%u,\"state\":\"%s\",\"registered\":%s,\"ch\":%d,\"calls_done\":%u,"
+                              "\"calls_failed\":%u,\"last_reason\":%u,\"heard_src\":%u,\"heard_dst\":%u,"
+                              "\"on\":%s}",
+                              i ? "," : "", (unsigned)AM.id[i], l->state < 4 ? air_state[l->state] : "?",
+                              l->registered ? "true" : "false", l->ch, (unsigned)l->calls_done,
+                              (unsigned)l->calls_failed, l->last_reason, (unsigned)l->heard_src,
+                              (unsigned)l->heard_dst, AM.off >> i & 1 ? "false" : "true");
+    }
+    pthread_mutex_unlock(&T.mu);
+    if (k < cap)
+        k += (size_t)snprintf(out + k, cap - k, "]");
+    return k < cap ? k : 0;
+}
+
 /* n octets as text, the unprintable ones as \xHH */
 static void air_text(const uint8_t *d, size_t n, char *out, size_t cap)
 {
@@ -1420,6 +1478,7 @@ static struct {
     int chan;         /* the receiver's channel on carrier 1's inbound */
     bool keyed;       /* the key-up held */
     double key_by;    /* hold the key-up by then, on the grid or not */
+    bool paused;      /* a bench job has the modem: no source, no key held */
 } A = {.chan = -1};
 
 /* carriers 2 to 4 when the SDR sends them: each its own modem, summed into the transmit stream (rdofradio_t3_mix) */
@@ -2486,6 +2545,23 @@ static void hat_poll(double now)
     H.at_same = H.at_diff = 0;
 }
 
+void rdofradio_t3_sdr_pause(bool pause)
+{
+    if (!T.on || !M || pause == A.paused)
+        return;
+    A.paused = pause;
+    if (pause) { /* the job's bursts go to this modem: the site's slots would take their place */
+        rdof_sdrmodem_set_source(M, NULL);
+        rdof_sdrmodem_hold_key(M, false);
+    } else { /* keyed again at once, snapped to the grid as at the start (key_carrier1) */
+        const rdof_sdrmodem_source_t src = {source_slot, NULL};
+        rdof_sdrmodem_set_source(M, &src);
+        A.keyed = false;
+        A.key_by = DEV.now();
+    }
+    tsay("carrier 1: %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
+}
+
 void rdofradio_t3_hat_pause(bool pause)
 {
     if (!H.on)
@@ -2772,7 +2848,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
 /* the main loop's, before the modem's pull; carrier 2's modem with it, so both snap to the grid at one key-up */
 static bool key_carrier1(void)
 {
-    if (A.keyed || !M)
+    if (A.keyed || !M || A.paused)
         return true;
     int64_t i0, t0;
     double rate;

@@ -117,7 +117,7 @@ nc_result_t nc_clock_add(nc_clock_t *c, netclock_source_t src, int64_t t_us, int
     }
     nc_clock_temp(c, t_us, die_c);
     if (store_rate) {
-        *store_rate = (m->rate_learned && m->rate_n >= NC_RATE_SAVE_MIN_N &&
+        *store_rate = (m->rate_learned && m->rate_n >= NC_RATE_SAVE_MIN_N && m->rate_skew <= NC_TCAL_SKEW &&
                        fabs(m->fit_rate - c->rate_stored) > NC_RATE_SAVE_DIFF &&
                        (!c->rate_saved_us || t_us - c->rate_saved_us > NC_RATE_SAVE_EVERY_S * 1000000LL)) ||
                       c->tcal_changed;
@@ -174,8 +174,20 @@ bool nc_clock_rate_settled(const nc_clock_t *c)
 
 bool nc_clock_rate(const nc_clock_t *c, double *rate, double *skew, bool *learned)
 {
-    *learned = c->m.rate_learned;
-    if (!*learned && !c->rate_from_store) {
+    // Learned: fitted this boot, and the fit still holds. A rate fitted once and then held through hours of failed
+    // fits (the clock stepping a second and back) is the stored kind: its error isn't the old fit's skew. A W12's
+    // board rate sat 1.3 ppm off for hours while it claimed 0.19 (2026-12-16).
+    // A fit as loose as the temperature table won't take (NTP over Wi-Fi alone: 100 ms delays, a 2 ppm skew) isn't
+    // learned either; nor is its rate better than the table's: the same W12 fitted -14.8, then -2.7 ppm on NTP while
+    // its GNSS was out, and its table said +1.3 at that temperature (2026-12-16).
+    *learned = c->m.rate_learned && c->m.fit_ok && c->m.rate_skew <= NC_TCAL_SKEW;
+    double table;
+    if (!*learned && !isnan(c->die_c) && nc_tcal_get(&c->tcal, c->die_c, &table)) {
+        *rate = table * 1e-6;
+        *skew = 0;
+        return true;
+    }
+    if (!c->m.rate_learned && !c->rate_from_store) {
         return false;
     }
     *rate = c->m.rate;
