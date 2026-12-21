@@ -367,7 +367,9 @@ static rdofradio_cfg_t rcfg;
 /* --tier3 FILE with --mmdvm: a trunked site's carrier on the modem (rdofradio_t3_start_hat), its settings beside
  * --config's (the receiver's channels, the networks, the bench) */
 static const char *t3_path;
+#ifdef RDOF_TIER3
 static rdofradio_cfg_t t3cfg;
+#endif
 static double hat_lead_ms[2] = {132, 161}; /* the middle of the AT idle and AT busy windows (tier3-hat.md H9, H10) */
 static bool hat_mark;                      /* --hat-mark: the host's idle bursts told apart on air */
 static double hat_sweep_ms[5];             /* --hat-sweep FROM,TO,STEP,SECONDS[,KEEP] */
@@ -1704,8 +1706,10 @@ static void clock_start(void)
             set_os_clock ? ", setting the OS clock" : "");
 }
 
+#ifdef RDOF_TIER3
 /* the slot grid waits for netclock's first fix when netclock sets the OS clock (rdofradio_utc.h) */
 static bool clock_ready(void) { return netclock_posix_synced(); }
+#endif
 
 static void clock_stop(void)
 {
@@ -4790,6 +4794,36 @@ static double site_now(void)
     return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
+/* The site's settings from req and the --config file; NULL with why. The caller frees it. */
+static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, char *why, size_t cap)
+{
+#ifndef RDOF_TIER3 /* the site is a trunked one: rust's benchsite is in the tier3 feature */
+    (void)req, (void)rlen, (void)st;
+    snprintf(why, cap, "this build has no trunked site");
+    return NULL;
+#else
+    size_t blen = 0;
+    char *base = config_path ? read_file(config_path, &blen) : NULL;
+    if (!base) {
+        snprintf(why, cap, "%s: %s", config_path ? config_path : "--config", config_path ? strerror(errno) : "none");
+        return NULL;
+    }
+    const size_t wcap = blen + rlen + (256u << 10), ocap = 64u << 10;
+    void *work = malloc(wcap);
+    char *out = malloc(ocap);
+    if (!work || !out || !rdof_benchsite_config(base, blen, req, rlen, work, wcap, out, ocap, st, why, cap)) {
+        if (!work || !out)
+            snprintf(why, cap, "no memory");
+        free(out);
+        out = NULL;
+    }
+    free(work);
+    free(base);
+    return out;
+#endif
+}
+
+#ifdef RDOF_TIER3 /* the site op is the tier3 build's (rdof_bl_new's p.site) */
 /* The site file's name: one per bench port, so the run the supervisor starts after a crash finds it. */
 static void site_path(char *out, size_t cap)
 {
@@ -4816,29 +4850,6 @@ static void site_jstr(const char *t, char *out, size_t cap)
     }
     out[k++] = '"';
     out[k] = 0;
-}
-
-/* The site's settings from req and the --config file; NULL with why. The caller frees it. */
-static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, char *why, size_t cap)
-{
-    size_t blen = 0;
-    char *base = config_path ? read_file(config_path, &blen) : NULL;
-    if (!base) {
-        snprintf(why, cap, "%s: %s", config_path ? config_path : "--config", config_path ? strerror(errno) : "none");
-        return NULL;
-    }
-    const size_t wcap = blen + rlen + (256u << 10), ocap = 64u << 10;
-    void *work = malloc(wcap);
-    char *out = malloc(ocap);
-    if (!work || !out || !rdof_benchsite_config(base, blen, req, rlen, work, wcap, out, ocap, st, why, cap)) {
-        if (!work || !out)
-            snprintf(why, cap, "no memory");
-        free(out);
-        out = NULL;
-    }
-    free(work);
-    free(base);
-    return out;
 }
 
 static bool bl_site(void *ctx, const char *action, const char *req, size_t len, char *out, size_t cap,
@@ -4946,6 +4957,7 @@ static bool bl_site(void *ctx, const char *action, const char *req, size_t len, 
              st.ncar, st.air_ms, 8);
     return true;
 }
+#endif
 
 /* The main loop's, each turn: stop for the site the bench asked for, or at the site's end. */
 static void site_turn(void)
@@ -4987,11 +4999,13 @@ static char *site_load(char *text, size_t *len)
     }
     unlink(end);
     free(text);
+#ifdef RDOF_TIER3
     n = strlen(nl + 1);
     void *w = malloc(n + (256u << 10));
     SITE.ambe = w ? malloc(n / 2 + 1) : NULL;
     SITE.ambe_n = SITE.ambe ? rdof_benchsite_ambe(nl + 1, n, w, n + (256u << 10), SITE.ambe, n / 2 + 1) : 0;
     free(w);
+#endif
     free(f);
     SITE.on = true;
     SITE.until = until;
@@ -5221,6 +5235,7 @@ static void rx_time_base(double now)
     else if (MC.on && isfinite(MC.floor))
         R.rx.t0 = wall_s() - now + MC.t0 + MC.floor / R.rate;
 }
+#ifdef RDOF_TIER3
 static int64_t main_now48(void)
 {
     if (!MC.on)
@@ -5228,7 +5243,6 @@ static int64_t main_now48(void)
     const double floor = isfinite(MC.floor) ? MC.floor : MC.win_min;
     return (int64_t)(((now_s() - MC.t0) * R.rate - floor) * 48000.0 / R.rate);
 }
-#ifdef RDOF_TIER3
 static int trunk_channel(uint32_t hz) { return channel_of(hz); }
 /* A trunked site's carriers on the SDR: hz's place from the TX LO, which stays put. The reach is io_tune's (0.4 of
  * the stream's rate, less 12.5 kHz); with the interpolator a sixth of its rate at most, where the CIC's first image
