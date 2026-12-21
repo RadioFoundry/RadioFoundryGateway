@@ -77,7 +77,7 @@ pub mod sigiq;
 pub mod sigmulti;
 #[cfg(feature = "legacy")]
 pub mod signoise;
-#[cfg(feature = "legacy")]
+#[cfg(all(feature = "legacy", feature = "meas_full"))]
 pub mod sigp25;
 #[cfg(feature = "legacy")]
 pub mod slotgrid;
@@ -141,7 +141,7 @@ mod t3intests;
 
 // The Tier III site around the controller (the tier3 feature; docs/spec/fw/tier3.md 9). Their C headers are the
 // contract: rdof/t3rf.h, rdof/t3cfg.h, rdof/t3unit.h, rdof/t3sim.h, rdof/sdr/t3split.h.
-#[cfg(feature = "tier3")]
+#[cfg(all(feature = "tier3", feature = "meas_full"))]
 pub mod benchsite;
 #[cfg(feature = "tier3")]
 pub mod t3cfg;

@@ -353,7 +353,7 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(tap_share_e2e PROPERTIES TIMEOUT 120)
     # the site op: a Tier III site the bench asks for runs in place of the settings, then the settings again
-    if(RDOF_SIM AND RDOF_TIER3)
+    if(RDOF_SIM AND RDOF_TIER3 AND RDOF_MEAS STREQUAL "full")
         add_test(NAME bench_site_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_site.py
                  $<TARGET_FILE:rdofradio>)
         set_tests_properties(bench_site_e2e PROPERTIES TIMEOUT 150)

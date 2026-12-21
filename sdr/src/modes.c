@@ -10,7 +10,9 @@
 #if RDOF_FEATURE_SDR && defined(RDOF_RUST) && RDOF_RUST
 #include "rdof/sigiq.h"
 #include "rdof/signoise.h"
+#if RDOF_MEAS_FULL
 #include "rdof/sigp25.h"
+#endif
 
 /* The client's I/Q, sent as it comes (rust's sigiq.rs): host builds with the Rust (the PlutoSDR's, rdofradio's) */
 const rdof_sig_mode_t rdof_mode_iq = {
@@ -34,6 +36,7 @@ const rdof_sig_mode_t rdof_mode_noise = {
     .tx_free = rdof_signoise_tx_free,
     .tx_src = rdof_signoise_tx_src,
 };
+#if RDOF_MEAS_FULL /* a specialized bench mode: the build with the full measure op (rdof_common's RDOF_MEAS full) */
 /* A P25 trunked site's channel: control, Phase 1 or Phase 2 voice (rust's sigp25.rs) */
 const rdof_sig_mode_t rdof_mode_p25 = {
     .name = "p25",
@@ -44,10 +47,14 @@ const rdof_sig_mode_t rdof_mode_p25 = {
     .tx_report = rdof_sigp25_tx_report,
     .tx_record = rdof_sigp25_tx_record,
 };
-const rdof_sig_mode_t *const rdof_sdr_modes[] = {&rdof_mode_fm, &rdof_mode_am,  &rdof_mode_fsk4,
-                                                 &rdof_mode_iq, &rdof_mode_p25, NULL};
+#define P25_MODE &rdof_mode_p25,
+#else
+#define P25_MODE
+#endif
+const rdof_sig_mode_t *const rdof_sdr_modes[] = {&rdof_mode_fm, &rdof_mode_am, &rdof_mode_fsk4, &rdof_mode_iq,
+                                                 P25_MODE NULL};
 const rdof_sig_mode_t *const rdof_sdr_modes_noise[] = {&rdof_mode_fm, &rdof_mode_am,    &rdof_mode_fsk4,
-                                                       &rdof_mode_iq, &rdof_mode_noise, &rdof_mode_p25, NULL};
+                                                       &rdof_mode_iq, &rdof_mode_noise, P25_MODE NULL};
 #elif RDOF_FEATURE_SDR
 const rdof_sig_mode_t *const rdof_sdr_modes[] = {&rdof_mode_fm, &rdof_mode_am, &rdof_mode_fsk4, NULL};
 const rdof_sig_mode_t *const rdof_sdr_modes_noise[] = {&rdof_mode_fm, &rdof_mode_am, &rdof_mode_fsk4, NULL};

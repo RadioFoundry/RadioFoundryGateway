@@ -167,6 +167,12 @@
 #ifdef RDOF_TIER3
 #include "rdofradio_t3.h"
 #endif
+/* the bench's site op: a specialized one, in the tier3 build with the full measure op */
+#if defined(RDOF_TIER3) && RDOF_MEAS_FULL
+#define RDOF_BENCH_SITE 1
+#else
+#define RDOF_BENCH_SITE 0
+#endif
 #include "rdofradio_dev.h"
 #ifndef RDOF_SIM
 /* Built without the simulators (RDOF_SIM off, a Pluto's flash build): --sim-sdr and its options are refused. */
@@ -1160,7 +1166,9 @@ static struct {
 } BR = {.mu = PTHREAD_MUTEX_INITIALIZER};
 #if RDOF_RUST
 static uint8_t parrot_store[128 * 1024]; /* about 100 s of YSF (123 bytes a 100 ms frame), 3 min of D-STAR */
+#if RDOF_MEAS_FULL
 static uint8_t air_in[sizeof parrot_store - 4096]; /* the air job's frames as the client sent them */
+#endif
 #endif
 
 static double wall_s(void);
@@ -4270,7 +4278,7 @@ static void bl_rpt_close(void *ctx)
     pthread_mutex_unlock(&BR.mu);
 }
 
-#if RDOF_RUST
+#if RDOF_RUST && RDOF_MEAS_FULL /* the tx op's fsk4 air: a specialized bench op */
 static int air_mode_of(const char *air)
 {
     return !strcmp(air, "ysf") ? RDOF_MODE_YSF : !strcmp(air, "p25") ? RDOF_MODE_P25
@@ -4393,11 +4401,13 @@ static bool bench_rpt_poll(double now)
             bool ok = rdof_modem_start(&R.client, 1) &&
                       rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
             int frames = 0;
+#if RDOF_MEAS_FULL
             if (ok && air) { /* the client's frames from now (checked by bl_air_open) */
                 frames = rdof_mrelay_load(&BR.relay, air_in, BR.air_n, BR.air_plays - 1, now);
                 if (frames < 0)
                     ok = false, snprintf(R.client.error, sizeof R.client.error, "the frames didn't load");
             }
+#endif
             pthread_mutex_lock(&BR.mu);
             BR.ready = ok, BR.failed = !ok;
             if (!ok)
@@ -4797,9 +4807,9 @@ static double site_now(void)
 /* The site's settings from req and the --config file; NULL with why. The caller frees it. */
 static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, char *why, size_t cap)
 {
-#ifndef RDOF_TIER3 /* the site is a trunked one: rust's benchsite is in the tier3 feature */
+#if !RDOF_BENCH_SITE
     (void)req, (void)rlen, (void)st;
-    snprintf(why, cap, "this build has no trunked site");
+    snprintf(why, cap, "this build has no site op (RDOF_TIER3 and RDOF_MEAS full)");
     return NULL;
 #else
     size_t blen = 0;
@@ -4823,7 +4833,7 @@ static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, c
 #endif
 }
 
-#ifdef RDOF_TIER3 /* the site op is the tier3 build's (rdof_bl_new's p.site) */
+#if RDOF_BENCH_SITE
 /* The site file's name: one per bench port, so the run the supervisor starts after a crash finds it. */
 static void site_path(char *out, size_t cap)
 {
@@ -4999,7 +5009,7 @@ static char *site_load(char *text, size_t *len)
     }
     unlink(end);
     free(text);
-#ifdef RDOF_TIER3
+#if RDOF_BENCH_SITE
     n = strlen(nl + 1);
     void *w = malloc(n + (256u << 10));
     SITE.ambe = w ? malloc(n / 2 + 1) : NULL;
@@ -5142,8 +5152,10 @@ static void bench_start(void)
            (bl_cannot) */
         p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
         /* and the tx op's fsk4 as those airs' whole frames, which the modem shapes itself (bl_air_open) */
+#if RDOF_MEAS_FULL
         p.airs = "ysf,p25,nxdn", p.air_check = bl_air_check, p.air_open = bl_air_open;
         p.sig_state = bl_air_state, p.sig_close = bl_rpt_close;
+#endif
 #endif
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */
@@ -5160,7 +5172,7 @@ static void bench_start(void)
         p.meas_start = bl_meas_start, p.meas_go = bl_meas_go, p.meas_poll = bl_meas_poll, p.meas_read = bl_meas_read,
         p.meas_stop = bl_meas_stop, p.meas_end = bl_meas_end, p.meas_analyses = bl_meas_analyses;
 #endif
-#ifdef RDOF_TIER3
+#if RDOF_BENCH_SITE
     if (SITE.ok) /* a test site in place of the settings' own: the device's loop, with --config */
         p.site = bl_site;
 #endif
