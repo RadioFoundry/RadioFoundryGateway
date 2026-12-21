@@ -1920,7 +1920,8 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
   `--sim-air`) beside the real radios on carrier 1. Each slot they hear the outbound burst the site sends, decoded as a
   radio would, and what they send goes to the site as if heard on carrier 1's inbound (one a slot; no RF). A real radio
   then has partners on a one-radio bench: it follows their group calls, takes their individual calls (availability
-  check included) and calls them. With mqtt-net they also take commands on `ROOT/node/NODE/air-ms`, a script line
+  check included) and calls them. The bench's `site` op runs such a site and passes them lines (bench-api.md
+  14.13). With mqtt-net they also take commands on `ROOT/node/NODE/air-ms`, a script line
   without its time (`1000001 private 1000003 5000`, `1000001 group 1 3000`, `1000002 register 1`, `1000001 status
   1000003 5`, `1000001 gstatus 1 5`, `1000001 sdm 1000003 hello`, `1000002 gsdm 1 hello all`: a status 0-127, short
   data as ISO 8-bit text up to 46 characters; `1000001 data 1000003 hello`, `cdata` (confirmed), `1000001 gdata 1

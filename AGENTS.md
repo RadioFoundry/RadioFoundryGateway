@@ -16,19 +16,14 @@ before touching the LR2021 front end.
 
 ## Rules
 
-- A git repo with no commits yet: the user makes the first commit. Anything named `*.local*` is git-ignored: local
-  notes (the LR2021 ROM, duplex and wideband notes and the W12 front end, `docs/spec/*.local.md`), vendor files
-  (`docs/spec/vendor.local/`: the LR2021 datasheet, ROM dump and disassembly, Semtech's patch driver, the W12
-  schematic and datasheets) and the W12's factory flash (`firmware-backups.local/`). Never commit them; copy code
-  from them only as the licensing rule allows.
-- Self-contained: nothing outside this folder is referenced or reached. No mention of the project this was copied
-  from anywhere except `PROVENANCE.md`.
+- Files named `*.local*` are git-ignored private notes and reference material. Never commit them.
+- Self-contained: nothing outside this folder is referenced or reached.
 - Names: `rdof_` / `RDOF_` / `rdof/` / `CONFIG_RDOF_`; the shown name is "RadioFoundry Gateway".
 - Licensing: MIT intended. Track every piece of copied or ported code in `PROVENANCE.md` with its license text in
   `LICENSES/`. Keep GPL to a minimum. Permissively licensed code (MIT, BSD including the Clear BSD License, Apache) may be
   referenced or ported, a manufacturer's own included: for the LR2021, Semtech's USP (github.com/Lora-net/usp,
   Clear BSD) and TheClams/lr2021 (MIT). Keep the license's notice in the file and in `PROVENANCE.md` / `LICENSES/`.
-  Never copy the LR2021's ROM: it has no license; take only facts from it.
+  Never copy code that has no license.
 - US English in code, docs and UI text. Prose in docs and comments: plain, direct, short sentences; match the
   surrounding text.
 - Builds go under `build/` only; delete experiment builds when done.
@@ -53,7 +48,7 @@ a test against the shims in its component's `test/`.
 
 ## Firmware
 
-ESP-IDF v5.5 (`. ~/esp/v5.5/esp-idf/export.sh`), from `esp_idf/`. A profile plus overlays, each in its own build dir:
+ESP-IDF v5.5 (source its `export.sh`), from `esp_idf/`. A profile plus overlays, each in its own build dir:
 
 ```sh
 idf.py -B ../build/16mb -D SDKCONFIG=../build/16mb/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.16mb" build

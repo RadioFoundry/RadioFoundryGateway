@@ -42,6 +42,7 @@
 #include "rdofradio_dev.h"
 
 #define TX_ATTEN_MAX 89.0 /* dB; TX gain 0 is this much attenuation, 89 none (as SoapyPlutoSDR) */
+#define TX_ATTEN_LAST 0.75 /* dB more the chip takes (89.75 in all): TX gain -0.75 */
 #define TX_BUFFERS 3      /* the transmit queue, in buffers (start) */
 
 typedef struct {
@@ -432,7 +433,7 @@ static int raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, long 
     iio_context_set_timeout(s->ctx, (unsigned)((double)len / rate * 1000) + 5000);
     long got = 0, skip = RAW_GUARD; /* the first samples: what the FIFOs held from before */
     int rc = 0;
-    for (long b = 0; b < blocks && got < n; b++) {
+    for (long b = 0; b < blocks && got < n && !(d->raw_cut && d->raw_cut()); b++) {
         const ssize_t r = iio_buffer_refill(s->rxb);
         if (r < (ssize_t)(len * step)) {
             snprintf(err, cap, "DMA block %ld of %ld gave %zd bytes of %ld", b + 1, blocks, r, len * step);
@@ -448,6 +449,7 @@ static int raw_fill(rdofradio_dev_t *d, long n, double rate, int16_t *out, long 
         *after = len - k; /* in the last block, past those kept */
     }
     iio_context_set_timeout(s->ctx, 5000);
+    d->raw_got = got;
     uint32_t st = 0;
     if (!rc && status && iio_device_reg_read(s->rxd, ADC_DMA_STATUS, &st) == 0 && (st & 4)) {
         snprintf(err, cap, "the DMA overflowed: samples are missing between its blocks");
@@ -749,7 +751,7 @@ rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t
     d->write = wr;
     d->stop_tx = stop_tx;
     d->close = close_dev;
-    d->tx_gain_min = 0, d->tx_gain_max = TX_ATTEN_MAX;
+    d->tx_gain_min = -TX_ATTEN_LAST, d->tx_gain_max = TX_ATTEN_MAX;
     d->iq_scale = 16; /* a 12-bit ADC at 1/2048 a step */
     snprintf(d->name, sizeof d->name, "libiio AD9361");
     s->ctx = uri && *uri ? iio_create_context_from_uri(uri) : iio_create_default_context();

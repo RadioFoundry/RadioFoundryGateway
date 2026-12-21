@@ -465,6 +465,17 @@ static void stream(lr2021_iq_mode_t mode, double rate, bool irq, int slack_us, c
     lr2021_close(d);
 }
 
+static int keyed_calls, keyed_ops;
+static int64_t keyed_at;
+static lr2021_err_t keyed_err;
+static lr2021_err_t keyed_cb(void *ctx, int64_t key_us)
+{
+    keyed_calls++;
+    keyed_ops = M.n_ops;
+    keyed_at = key_us;
+    return keyed_err;
+}
+
 static size_t pull_n;
 static size_t pull(void *ctx, uint8_t *buf, size_t max)
 {
@@ -743,6 +754,27 @@ static void transmit_front_end(void)
     CHECK(e == LR2021_OK && st.stopped && find_op(LR2021_SET_TX, 0) < 0 && F.now_us - t_stop < 100000,
           "stopped in the wait: %d, %lld us", e, (long long)(F.now_us - t_stop));
     tx.stop = NULL;
+
+    /* a carrier with keyed: called once keyed, at its time, before SetStandby; its error is the transmission's */
+    lr2021_iq_tx_t cw = {.mode = LR2021_TX_CW, .center_hz = 915e6, .keyed = keyed_cb};
+    keyed_calls = 0;
+    keyed_err = LR2021_OK;
+    cw.at_us = F.now_us + 20000;
+    M.n_ops = 0;
+    e = lr2021_iq_transmit(&iq, &cw, NULL, NULL, &st);
+    const int test_mode = find_op(LR2021_SET_TX_TEST_MODE, 0), standby = find_op(LR2021_SET_STANDBY, test_mode + 1);
+    CHECK(e == LR2021_OK && keyed_calls == 1 && keyed_ops > test_mode && test_mode >= 0 && standby >= keyed_ops,
+          "keyed: called with the carrier on, then standby (%d %d %d %d)", keyed_calls, test_mode, keyed_ops, standby);
+    CHECK(keyed_at >= cw.at_us && keyed_at - cw.at_us < 100, "keyed: at its time (%lld us after)",
+          (long long)(keyed_at - cw.at_us));
+    keyed_err = LR2021_ERR_TIMEOUT;
+    cw.at_us = 0;
+    e = lr2021_iq_transmit(&iq, &cw, NULL, NULL, &st);
+    CHECK(e == LR2021_ERR_TIMEOUT && keyed_calls == 2, "keyed: its error the transmission's (%d)", e);
+    keyed_err = LR2021_OK;
+    cw.at_us = F.now_us - 1000;
+    e = lr2021_iq_transmit(&iq, &cw, NULL, NULL, &st);
+    CHECK(st.late && keyed_calls == 2, "keyed: late, not called");
     lr2021_close(d);
 }
 

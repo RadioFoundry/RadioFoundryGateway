@@ -193,14 +193,16 @@ def request(where, req: dict) -> dict:
 
 
 END_WAIT_S = 30.0   # after {"op":"end"}: an older gateway ignores it, so the client closes after this long quiet
+CAPTURE_SOFT_END = True  # capture and measure take {"op":"end"} too: a SIGINT keeps what came (tools key on this)
 
 
 def stream(where, req: dict, on_line: Callable[[dict, Optional[bytes]], Optional[int]],
            hold: Optional[dict] = None, soft_end: bool = False) -> int:
     """Send req; waits and notes to stderr, every other line to on_line (which may return an exit code). hold: gets
-    the connection as hold["conn"], for a deadline to end it. soft_end (run, listen, dmr-bursts): the first SIGINT or
-    SIGTERM sends {"op":"end"}, so the request ends now with what its timer's end gives (records, summary, files,
-    exit 0, bench-api.md 14.3); a second one closes the connection, which cancels it."""
+    the connection as hold["conn"], for a deadline to end it. soft_end (run, listen, dmr-bursts, capture, measure): the
+    first SIGINT or SIGTERM sends {"op":"end"}, so the request ends now with what its timer's end gives (records,
+    summary, files, a capture's samples so far and its meta, exit 0, bench-api.md 14.3); a second one closes the
+    connection, which cancels it."""
     c = Conn(where)
     if hold is not None:
         hold["conn"] = c
@@ -932,7 +934,7 @@ def write_iq(a, req: dict, fmt_bytes: int) -> int:
             return 0
         return None
     try:
-        rc = stream(a.where, req, on)
+        rc = stream(a.where, req, on, soft_end=CAPTURE_SOFT_END and req.get("op") == "capture")  # a trigger: a close
     finally:
         if not f.closed:
             f.close()
@@ -1040,7 +1042,7 @@ def cmd_measure(a) -> int:
             return 0 if not d["done"].get("failed") else 1
         return None
     try:
-        return stream(a.where, {"op": "measure", "plan": plan}, on_line)
+        return stream(a.where, {"op": "measure", "plan": plan}, on_line, soft_end=CAPTURE_SOFT_END)
     finally:
         if cur["f"]:
             cur["f"].close()
@@ -1677,6 +1679,71 @@ def cmd_mssim(a) -> int:
         time.sleep(a.interval)
 
 
+def site_status(where) -> dict:
+    """The site op's status; {} while the gateway restarts (nothing answers)"""
+    try:
+        return request(where, {"op": "site", "action": "status"}).get("site", {})
+    except (OSError, Gone):
+        return {}
+
+
+def cmd_site(a) -> int:
+    """A test site in place of the gateway's settings (bench-api.md 14.13): start one (--wait: until it runs), its
+    status, a line for its air MSs, stop it (--wait: until the settings run again)."""
+    req = {"op": "site", "action": a.action}
+    if a.action == "start":
+        if not a.carrier:
+            print(f"{NOTE} start needs --carrier OUT:IN[:CHAN[:tscc]]", file=sys.stderr)
+            return 2
+        cars = []
+        for c in a.carrier:
+            f = c.split(":")
+            car = {"out": float(f[0]), "in": float(f[1])}
+            if len(f) > 2 and f[2]:
+                car["chan"] = int(f[2])
+            if len(f) > 3:
+                car["tscc"] = f[3] == "tscc"
+            cars.append(car)
+        req.update({"carriers": cars, "seconds": a.seconds, "air_ms": a.air_ms, "air_id": a.air_id,
+                    "air_tg": a.air_tg})
+        if a.cc is not None:
+            req["cc"] = a.cc
+        if a.network:
+            req["network"] = True
+        if a.air_ambe:
+            with open(a.air_ambe, "rb") as f:
+                req["air_ambe_hex"] = f.read().hex()
+        if a.tier3:
+            t = a.tier3
+            if t.startswith("@"):
+                with open(t[1:]) as f:
+                    t = f.read()
+            req["tier3"] = json.loads(t)
+    elif a.action == "air":
+        if not a.line:
+            print(f"{NOTE} air needs the line", file=sys.stderr)
+            return 2
+        req["line"] = " ".join(a.line)
+    d = request(a.where, req)
+    print(json.dumps(d), flush=True)
+    if "error" in d:
+        return 1
+    if a.action in ("start", "stop") and a.wait:
+        want = a.action == "start"
+        t = time.time() + a.wait
+        time.sleep(1.0)
+        while time.time() < t:
+            st = site_status(a.where)
+            if st and bool(st.get("running")) == want and not st.get("starting") and not st.get("stopping"):
+                if not want or all(m.get("registered") for m in st.get("air") or []):
+                    print(json.dumps({"site": st}), flush=True)
+                    return 0
+            time.sleep(1.0)
+        print(f"{NOTE} the site isn't {'running' if want else 'stopped'} after {a.wait:g} s", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_ipgw(a) -> int:
     """The IP gateway: arm it (mode listen: a UDP port on the bench whose datagrams go down to radios, their answers
     up; mode routed: radio_net routed to the bench, e.g. with tools/rfg_route.py), disarm it, or read its counters."""
@@ -2083,6 +2150,23 @@ def main(argv=None) -> int:
                    '"from":ID,"count":N}')
     s.add_argument("--since", type=int, default=0, help="log entries after this seq")
     s.add_argument("--interval", type=float, default=1.0, help="watch: seconds between reads")
+    s = p("site", cmd_site, False)
+    s.add_argument("action", choices=("start", "status", "air", "stop"))
+    s.add_argument("line", nargs="*", help="air: the line for the air MSs, e.g. 1000001 group 1 3000")
+    s.add_argument("--carrier", action="append", default=[], metavar="OUT:IN[:CHAN[:tscc]]",
+                   help="start: a carrier, MHz (repeat for up to 4; the first is the TSCC unless one says tscc)")
+    s.add_argument("--cc", type=int, default=None, help="start: the color code (the settings' by default)")
+    s.add_argument("--seconds", type=float, default=1800.0, help="start: the site ends after this long (10-14400)")
+    s.add_argument("--air-ms", type=int, default=2, help="start: simulated MSs on carrier 1 (0-64)")
+    s.add_argument("--air-id", type=int, default=1000001, help="start: the first air MS's ID")
+    s.add_argument("--air-tg", type=int, default=1, help="start: the talkgroup the air MSs register with")
+    s.add_argument("--tier3", default=None, help='start: the tier3 app\'s other settings, JSON or @FILE '
+                   '({"system": {...}, "services": {...}, "timers": {...}})')
+    s.add_argument("--network", action="store_true", help="start: keep the settings' networks (the MQTT network)")
+    s.add_argument("--air-ambe", default=None, metavar="FILE",
+                   help="start: the air MSs' voice, raw 9-octet AMBE+2 frames (near-silence without it)")
+    s.add_argument("--wait", type=float, default=0.0, help="start, stop: wait up to this long for it to run (start: "
+                   "every air MS registered) or for the settings again")
     s = p("ipgw", cmd_ipgw)
     s.add_argument("action", choices=("arm", "disarm", "status"))
     s.add_argument("--freq", type=float, default=None, help="MHz, a transmit frequency of the bench (arm)")

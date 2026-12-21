@@ -22,6 +22,9 @@
 #include <arpa/inet.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 /* a stack with no SIGPIPE (lwIP) */
+#endif
 #include <sys/time.h>
 
 #define SEND_CHUNK 16384
@@ -90,7 +93,7 @@ static bool flush(rdof_bnet_t *n, int c)
             if (!n->pend[c])
                 return true;
         }
-        const ssize_t k = send(n->fd[c], n->pbuf[c] + n->off[c], n->pend[c] - n->off[c], 0);
+        const ssize_t k = send(n->fd[c], n->pbuf[c] + n->off[c], n->pend[c] - n->off[c], MSG_NOSIGNAL);
         if (k < 0)
             return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
         n->off[c] += (size_t)k;
@@ -194,7 +197,7 @@ static void *serve(void *arg)
                 const int c = rdof_bl_open(n->bl, now);
                 if (c < 0 || c >= RDOF_BL_CONNS || n->fd[c] >= 0) {
                     const char *msg = rdof_bl_refusal();
-                    (void)!send(fd, msg, strlen(msg), 0);
+                    (void)!send(fd, msg, strlen(msg), MSG_NOSIGNAL);
                     close(fd);
                     if (c >= 0)
                         rdof_bl_closed(n->bl, c, now);

@@ -291,7 +291,8 @@ static void test_loop(int how)
     int c = ask(bl, "{\"op\":\"info\"}");
     take(bl, c);
     CHECK(strstr(text, "\"signal_modes\":{\"tx\":[\"fm\",\"am\",\"fsk4\"],\"rx\":[\"fm\",\"am\",\"fsk4\"]}") ||
-              strstr(text, "\"signal_modes\":{\"tx\":[\"fm\",\"am\",\"fsk4\",\"iq\"],\"rx\":[\"fm\",\"am\",\"fsk4\"]}"),
+              strstr(text, "\"signal_modes\":{\"tx\":[\"fm\",\"am\",\"fsk4\",\"iq\",\"p25\"],\"rx\":[\"fm\",\"am\","
+                           "\"fsk4\"]}"),
           "%.300s", text);
     rdof_bl_closed(bl, c, clock_s);
     ntext = 0;
@@ -841,7 +842,7 @@ static void test_refusals(void)
         const char *req, *code, *has;
     } R[] = {
         {"{\"op\":\"tx\",\"freq\":438.075}", "bad_request", "no mode"},
-        {"{\"op\":\"tx\",\"mode\":\"p25\",\"freq\":438.075}", "unsupported", "it does"},
+        {"{\"op\":\"tx\",\"mode\":\"nxdn\",\"freq\":438.075}", "unsupported", "it does"},
         {"{\"op\":\"tx\",\"mode\":\"fm\",\"freq\":438.15}", "refused", "transmit frequency"},
         {"{\"op\":\"tx\",\"mode\":\"fm\",\"freq\":438.075,\"ctcss\":100,\"dcs\":\"023N\"}", "bad_request", "not both"},
         {"{\"op\":\"rx\",\"mode\":\"fm\",\"freq\":447}", "refused", "window"},
@@ -941,8 +942,8 @@ static void test_noise(void)
     int c = ask(bl, "{\"op\":\"info\"}");
     take(bl, c);
     CHECK(strstr(text, "\"noise\":true") &&
-              strstr(text, "\"signal_modes\":{\"tx\":[\"fm\",\"am\",\"fsk4\",\"iq\",\"noise\"],\"rx\":[\"fm\",\"am\","
-                           "\"fsk4\"]}"),
+              strstr(text, "\"signal_modes\":{\"tx\":[\"fm\",\"am\",\"fsk4\",\"iq\",\"noise\",\"p25\"],"
+                           "\"rx\":[\"fm\",\"am\",\"fsk4\"]}"),
           "%.300s", text);
     rdof_bl_closed(bl, c, clock_s);
     for (size_t i = 0; i < sizeof R / sizeof R[0]; i++) {

@@ -48,12 +48,13 @@ Modules with no C twin (new code is written in Rust only; its C callers build wi
 
 | Module | What |
 |---|---|
-| `mrelay.rs` | `rdof/mrelay.h`: a P25, NXDN, D-STAR or YSF repeater on an MMDVM modem, or a D-STAR or YSF parrot (`bench_repeater` `mode`) |
+| `mrelay.rs` | `rdof/mrelay.h`: a P25, NXDN, D-STAR or YSF repeater on an MMDVM modem, or a D-STAR or YSF parrot (`bench_repeater` `mode`); a `tx` `fsk4` job's YSF, P25 or NXDN frames, checked and played (`air`) |
 | `sigmulti.rs` | `rdof/sigmulti.h`: several carriers in one bench transmit job, any signal mode's transmitter once a carrier |
 | `sigiq.rs` | `rdof/sigiq.h`: the bench's `iq` transmit mode, the client's cs16 baseband (`sdr/src/modes.c`) |
 | `signoise.rs` | `rdof/signoise.h`: noise on a bench transmit job (its fields, levels and generator) and the `noise` mode |
 | `dualport.rs` | `rdof/sdr/dualport.h`: two ports with the FPGA channelizer (the NCO steps, frames from the float channelizer, port 2's FIFO) |
 | `keylead.rs` | `rdof/keylead.h`: a bench voice job's lead before its first header (its fields and the segments the SDR modem sends) |
+| `benchsite.rs` | `rdof/benchsite.h`: the bench's `site` op's request made into the settings rdofradio restarts with (tier3 feature) |
 
 The bench's `measure` op (`meas.rs`, C API `rdof/sdr/meas.h`; [bench-api.md](../docs/spec/bench-api.md) 14.12) is
 Rust only, behind `meas` (the plan, captures and records, with power, fm and cal) and `meas_full` (acp, spurs,

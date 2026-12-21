@@ -147,6 +147,19 @@ try:
     check(len(caps) == 3 and caps[0]["fs"] == 48000 and caps[1]["fs"] == RATE and caps[2]["fs"] == 48000,
           "the capture lines: %s" % caps)
 
+    # separate plans, each right after the last: channel, raw, channel, raw (a channel step waits for the stream to
+    # settle after the raw capture before it, or the frames made up for the capture's silence land in its samples)
+    errs = []
+    for st in ({"freq_hz": F1, "source": "channel", "seconds": 0.5, "analyses": ["power"]},
+               {"freq_hz": F1, "center_hz": CENTER, "rate": RATE, "seconds": 0.3, "analyses": ["power"]}) * 2:
+        out = b.ask({"op": "measure", "plan": {"defaults": {"threshold_dbfs": -40}, "steps": [st]}}, 30)
+        recs = records(out)
+        errs.append(recs[0].get("error") if recs else "no record: %s" % json.dumps(out[-1:]))
+        if recs and recs[0].get("source") == "channel":
+            check(near(recs[0].get("power", {}).get("mean_dbfs"), pc if pc is not None else 99, 0.5),
+                  "a channel plan after a raw plan: %s" % recs[0].get("power"))
+    check(not any(errs), "channel, raw, channel, raw as separate plans: %s" % errs)
+
     # port 2: a tap a session tunes there, an FM tone on it
     sock, sid = b.session("measure ch")
     out = b.ask({"op": "tune", "session": sid, "taps": [F2 / 1e6], "rx_port": 2}, 10)

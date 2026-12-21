@@ -1132,7 +1132,7 @@ static void rx_sample(fsk4_rx_t *r, float xi, float xq, float f)
     }
     /* the sync: from the first correlation over sync_min to the last (2 symbols at most), the centroid of the top
      * 0.02: a peak's center to a fraction of a sample, or a plateau's middle (no receive filter) */
-    const uint64_t span = (uint64_t)r->off[r->L - 1];
+    const uint64_t span = r->L ? (uint64_t)r->off[r->L - 1] : 0;
     if (r->L && p >= span) {
         const uint64_t p0 = p - span;
         float sy = 0, s1 = 0, s2 = 0;

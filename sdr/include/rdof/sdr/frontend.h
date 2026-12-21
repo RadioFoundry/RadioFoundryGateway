@@ -134,6 +134,9 @@ typedef struct {
      * places its long key-ups' restarts in the slot (the LR2021's run seams) then starts at once, skipping nothing
      * before the first run. */
     bool (*continuous)(void *ctx);
+    /* Optional: the highest frequency in pull_freq's Hz now (a bench signal's rdof_sig_src_t.bw_hz; 0: not known). A
+     * front end may send a narrow one at a lower rate (the LR2021's PLL-word FM, 16 kS/s). */
+    double (*freq_bw)(void *ctx);
 } rdof_fe_tx_source_t;
 
 typedef struct {

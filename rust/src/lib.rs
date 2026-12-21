@@ -6,6 +6,7 @@
 // The exported functions' safety contract is their C header's (valid pointers, the lengths it gives).
 #![allow(clippy::missing_safety_doc)]
 
+pub mod c23math;
 #[cfg(feature = "legacy")]
 pub mod ambe;
 #[cfg(feature = "legacy")]
@@ -48,6 +49,18 @@ pub mod mrelay;
 pub mod netcalls;
 #[cfg(feature = "legacy")]
 pub mod oled;
+#[cfg(feature = "p25")]
+pub mod p25code;
+#[cfg(feature = "p25")]
+pub mod p25cc;
+#[cfg(feature = "p25")]
+pub mod p25tdma;
+#[cfg(feature = "p25")]
+pub mod p25fdma;
+#[cfg(feature = "p25")]
+pub mod p25mod;
+#[cfg(all(test, feature = "p25"))]
+mod p25tests;
 #[cfg(feature = "legacy")]
 pub mod parrot;
 #[cfg(feature = "legacy")]
@@ -64,6 +77,8 @@ pub mod sigiq;
 pub mod sigmulti;
 #[cfg(feature = "legacy")]
 pub mod signoise;
+#[cfg(all(feature = "legacy", feature = "meas_full"))]
+pub mod sigp25;
 #[cfg(feature = "legacy")]
 pub mod slotgrid;
 #[cfg(feature = "legacy")]
@@ -126,6 +141,8 @@ mod t3intests;
 
 // The Tier III site around the controller (the tier3 feature; docs/spec/fw/tier3.md 9). Their C headers are the
 // contract: rdof/t3rf.h, rdof/t3cfg.h, rdof/t3unit.h, rdof/t3sim.h, rdof/sdr/t3split.h.
+#[cfg(all(feature = "tier3", feature = "meas_full"))]
+pub mod benchsite;
 #[cfg(feature = "tier3")]
 pub mod t3cfg;
 #[cfg(feature = "tier3")]

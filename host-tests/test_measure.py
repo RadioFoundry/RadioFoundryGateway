@@ -230,6 +230,54 @@ try:
     check(files == ["step0_pass0_sub0.cs16", "step0_pass1_sub0.cs16"] and all(
         os.path.getsize(os.path.join(d, "iq", f)) == 4 * (int(0.1 * RATE) + int(0.03 * RATE)) for f in files),
           "rfgbench.py measure --iq-dir: %s" % files)
+    # {"op":"end"} (bench-api.md 14.3): a plan ends after the capture under way, with its records and done; a raw
+    # capture being taken ends at its next block with the samples so far and its done
+    def ask_end(req, after, timeout=20.0):
+        s = socket.create_connection(("127.0.0.1", b.port), timeout=timeout)
+        s.sendall((json.dumps(req) + "\n").encode())
+        f = s.makefile("rb")
+        out, n, t_end = [], 0, None
+        while True:
+            line = f.readline()
+            if not line:
+                break
+            out.append(json.loads(line))
+            if "bytes" in out[-1]:
+                n += len(f.read(out[-1]["bytes"])) // 4
+            if t_end is None and after(out[-1]):
+                time.sleep(0.5)
+                s.sendall(b'{"op":"end"}\n')
+                t_end = time.monotonic()
+            if "error" in out[-1] or "done" in out[-1]:
+                break
+        s.close()
+        return out, n, (time.monotonic() - t_end) if t_end else None
+
+    five = {"steps": [{"freq_hz": CARRIER, "center_hz": CENTER, "rate": RATE, "seconds": 1, "analyses": ["power"]}] * 5}
+    out, _, took = ask_end({"op": "measure", "plan": five}, lambda x: "capture" in x)
+    done = next((x["done"] for x in out if "done" in x), {})
+    check(done.get("stopped") is True and 1 <= len(records(out)) < 5 and done.get("captures") == len(records(out))
+          and took is not None and took < 3, "measure ended: %s records, %s, %.1f s" % (
+              len(records(out)), json.dumps(done), took or -1))
+    out, n, took = ask_end({"op": "capture", "freq": CARRIER / 1e6, "seconds": 20, "raw": True}, lambda x: "ready" in x)
+    done = next((x["done"] for x in out if "done" in x), {})
+    check(0 < n < 20 * RATE and done.get("samples") == n and near(done.get("seconds"), n / RATE, 1e-3)
+          and took is not None and took < 3, "raw capture ended: %d samples, %s, %.1f s" % (n, json.dumps(done)[:200],
+                                                                                            took or -1))
+    check("raw capture: ended by the client" in b.log(), "the log says the capture ended early")
+    # the client: rfgbench.py capture --raw, SIGINT once: exit 0, the samples so far and their FILE.json
+    cf = os.path.join(d, "cut.cs16")
+    cp = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools",
+                                                        "bench", "rfgbench.py"), "--bench", "127.0.0.1:%d" % b.port,
+                           "capture", "--freq", "%.4f" % (CARRIER / 1e6), "--seconds", "20", "--raw", "--out", cf],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(2.5)
+    cp.send_signal(2)
+    so, se = cp.communicate(timeout=20)
+    meta = json.load(open(cf + ".json")) if os.path.exists(cf + ".json") else {}
+    check(cp.returncode == 0 and 0 < meta.get("samples", 0) < 20 * RATE
+          and os.path.getsize(cf) == 4 * meta["samples"], "rfgbench.py capture --raw ended by SIGINT: %s %s %s" % (
+              cp.returncode, json.dumps(meta)[:200], se[-300:]))
     check("measure: " in b.log(), "the log says so")
     check(b.radio.poll() is None, "rdofradio still runs")
 finally:

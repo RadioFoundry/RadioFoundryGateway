@@ -48,6 +48,10 @@ typedef struct {
     bool playing;
     int64_t played;    /* frames played back, all calls */
     int64_t dropped;   /* frames that didn't fit in store */
+    int32_t repeat;    /* times more a loaded sequence plays, in the same key-up (rdof_mrelay_load) */
+    double play_air;   /* the playback's air time before its last frame handed over (s) */
+    double last_air;   /* that last frame's air time */
+    double play_end;   /* when the last playback's last frame ends on the air (the caller's clock; 0: none yet) */
 } rdof_mrelay_t;
 
 /* What one frame from the modem was, or what to send. */
@@ -85,6 +89,15 @@ bool rdof_mrelay_heard(rdof_mrelay_t *r, uint8_t cmd, const uint8_t *p, size_t l
  * it until false. */
 bool rdof_mrelay_next(rdof_mrelay_t *r, double now, uint8_t *out_cmd, uint8_t *out, size_t cap, size_t *out_len,
                       rdof_mrelay_heard_t *h);
+
+/* Whole frames of mode's air (RDOF_MODE_YSF, _P25 or _NXDN) back to back in b, sync included: YSF 120 bytes from
+ * the sync d471c9634d, NXDN 48 from cdf59, P25 from 5575f5ff77ff by its NID's DUID (HDU 99, LDU1 and LDU2 216, TDU
+ * 18, TDULC 54, TSDU 45; no PDU). How many, *seconds their air time once through; -1 with why (which frame, where). */
+int rdof_mrelay_check(int mode, const uint8_t *b, size_t n, double *seconds, char *why, size_t cap);
+/* A parrot (rdof_mrelay_init_parrot) plays b's frames (as rdof_mrelay_check takes them) from now, then repeat more
+ * times through in the same key-up, each frame as the one before it starts on the air: rdof_mrelay_next hands them
+ * out, and its end sets play_end. How many frames; -1: not whole frames, or more than the store holds. */
+int rdof_mrelay_load(rdof_mrelay_t *r, const uint8_t *b, size_t n, int repeat, double now);
 
 /* A D-STAR header (RDOF_MMDVM_DSTAR_HEADER's payload, at least 41 bytes): false when too short. */
 bool rdof_dstar_header(const uint8_t *p, size_t len, rdof_dstar_header_t *h);

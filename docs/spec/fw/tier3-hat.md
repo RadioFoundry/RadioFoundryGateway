@@ -114,6 +114,12 @@ receiver's own latency.
   Read again: the "early" TS2 reported on the first deploy wasn't this: the host's idle burst and the modem's own
   fill are the same, and the oldest pending one was matched to the fill before the first TS2 write, putting every
   TS2 match after it one pair early. A match now needs the burst written at least 80 ms before its air time (3.4).
+- **H14 (2026-12-12), the hold.** A bench outbound (`DMR_START 1`, then `DMR_DATA1/2` timed from the receiver's
+  slot clock) at 425.05 MHz, heard by the Cubie's RTL-SDR. Bursts written during `DMR_START`'s hold aired when it
+  ended, 520-730 ms after the first burst heard (varying run to run), as a block: the first two a few slots early,
+  the rest one pair early (the queue stayed a burst deeper). Written only once the clock is past key-up + 0.75 s
+  and 80 ms ahead of the slot (`OB_LEAD48`), every burst aired in its slot: 7 of 7 runs, 36-54 call bursts each, on
+  TS1 and TS2, each record's time within 1 ms of the burst heard.
 
 ### 2.2 Expected
 

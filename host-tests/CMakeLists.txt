@@ -230,6 +230,25 @@ if(RDOF_COMMON_IS_RUST MATCHES "RDOF_RUST=1")
     endif()
     add_test(NAME signoise COMMAND rdof_signoise_tests)
 
+    # The p25 signal mode (rust's sigp25.rs, rdof/sigp25.h; Rust, with RDOF_MEAS full): C4FM back to its frame
+    # syncs, the TDMA superframe records, an FDMA call's key, the refusals, a five-carrier site; and the framers' cargo
+    # tests.
+    if(RDOF_MEAS STREQUAL "full")
+        add_executable(rdof_sigp25_tests test_sigp25.c)
+        target_link_libraries(rdof_sigp25_tests PRIVATE rdof_common rdof_sdr m)
+        set_target_properties(rdof_sigp25_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        target_compile_options(rdof_sigp25_tests PRIVATE -Wall -Wno-unused-parameter)
+        if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+            target_compile_options(rdof_sigp25_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(rdof_sigp25_tests PRIVATE -fsanitize=address,undefined)
+        endif()
+        add_test(NAME sigp25 COMMAND rdof_sigp25_tests)
+    endif()
+    add_test(NAME rdof_p25_cargo_tests
+        COMMAND ${RDOF_CARGO} test --no-default-features --features p25
+                --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../rust/Cargo.toml
+                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_p25-cargo-test)
+
     # A voice key-up's lead (rust's keylead.rs, rdof/keylead.h; Rust only): on the SDR modem's output, the key-up to
     # the first header's sync against the model, the idle bursts heard back, a carrier lead unmodulated and unbroken.
     add_executable(rdof_keylead_tests test_keylead.c)
@@ -308,6 +327,10 @@ if(NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
     add_test(NAME rdof_t3_cargo_tests
         COMMAND ${RDOF_CARGO} test --no-default-features --features t3 --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
                 --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_t3-cargo-test)
+    # The bench's test site (rust's benchsite.rs, rdof/benchsite.h; Rust only): a site op's request made into settings.
+    add_test(NAME rdof_benchsite_cargo_tests
+        COMMAND ${RDOF_CARGO} test --features tier3,meas_full --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
+                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_benchsite-cargo-test benchsite)
 endif()
 
 # The pages' scripts parse (a syntax error leaves a page section empty, and nothing else says so).

@@ -298,6 +298,9 @@ typedef struct {
      * ch_read: its instants from wideband sample sc on, up to n (0: none yet). *oldest: the first kept; *next: the
      * next to come. */
     int (*ch_open)(void *ctx, double freq_hz, double off_hz, double seconds, double *bw_hz);
+    /* Optional: as ch_open, among receive port 2's channels (its taps) where ch_open looks among port 1's; its
+     * handle goes to ch_read and ch_close as theirs. NULL: an op on port 2 has no channel to read. */
+    int (*ch_open2)(void *ctx, double freq_hz, double off_hz, double seconds, double *bw_hz);
     long (*ch_read)(void *ctx, int h, uint64_t sc, rdof_bl_chs_t *out, long n, uint64_t *oldest, uint64_t *next);
     void (*ch_close)(void *ctx, int h);
     /* Optional, beside ch_read: its instants from wideband sample sc on as one even run, up to n: I then Q straight
@@ -405,6 +408,15 @@ typedef struct {
     void (*sig_close)(void *ctx);
     /* The rate the transmitter pulls a source at, samples a second (NULL: 48000). */
     double (*sig_rate)(void *ctx);
+    /* A modem's own 4FSK airs (NULL: none; an MMDVM modem's YSF, P25 and NXDN): the tx op's fsk4 with "air", whole
+     * frames of it the modem shapes and sends itself. airs: their names ("ysf,p25,nxdn"). air_check: b (n bytes)
+     * is whole frames of air: *seconds their air time once through, NULL; else why (written to why). air_open as
+     * sig_open: keys and sends them plays times back to back in one key-up; sig_state and sig_close follow it. */
+    const char *airs;
+    const char *(*air_check)(void *ctx, const char *air, const uint8_t *b, size_t n, double *seconds, char *why,
+                             size_t cap);
+    int (*air_open)(void *ctx, const char *air, uint32_t freq_hz, rdof_bench_power_t power, const uint8_t *b,
+                    size_t n, int plays, char *why, size_t cap);
     /* Retuning the receiver (the tune op; NULL: it can't), with the engine's lock held, so none of them waits for the
      * receiver: tune asks for t for session `who` and returns NULL, or an error code ("busy", "refused",
      * "unavailable", "bad_request") with why. tune_state: 1 the receiver runs at what was last asked (a tune or an
@@ -421,11 +433,17 @@ typedef struct {
      * "bad_request", "unavailable"). */
     bool (*mssim)(void *ctx, const char *action, const char *req, size_t len, uint32_t freq_hz, int cc,
                   rdof_bench_power_t power, double seconds, uint32_t since, char *out, size_t cap, const char **code);
+    /* A test site the gateway runs in place of its settings' own (the site op, bench-api.md 14.13; NULL: none).
+     * action "start": req, the request line, is the site; the gateway restarts to run it and returns to its settings
+     * when it ends. "status"; "air": a line for the site's simulated MSs; "stop". true with out a JSON object's
+     * members; false with out the reason and *code an error code ("busy", "refused", "bad_request",
+     * "unavailable"). */
+    bool (*site)(void *ctx, const char *action, const char *req, size_t len, char *out, size_t cap, const char **code);
     /* What transmits, for info (optional; NULL: the gateway's own SDR modem, kind "sdrmodem"): its kind ("mmdvm": an
      * MMDVM modem on a serial port, which the channels' caps then name alone), and into model what it is. */
     const char *(*station)(void *ctx, char *model, size_t cap);
     /* Why this hardware can't do a kind of job at all ("signal_tx": the tx op's signal modes; "repeater"; "parrot",
-     * a D-STAR or YSF repeater job on one frequency; "outbound"; "mssim"): the physical reason, refused with the job's name and given in info's jobs. NULL: it can (the other
+     * a D-STAR or YSF repeater job on one frequency; "outbound"; "mssim"; "site"): the physical reason, refused with the job's name and given in info's jobs. NULL: it can (the other
      * hooks still decide). Optional. */
     const char *(*cannot)(void *ctx, const char *what);
     /* A repeater job hears on its own receive path, the platform's (an MMDVM modem), not on a receiver channel: its
@@ -455,6 +473,9 @@ typedef struct {
     int (*raw_state)(void *ctx, rdof_bl_raw_t *info, char *err, size_t cap);
     void (*raw_read)(void *ctx, long at, int16_t *out, long n);
     void (*raw_close)(void *ctx);
+    /* Optional: end the raw capture being taken now ({"op":"end"}): raw_state then says ready with the samples so far
+     * in n. NULL: a capture still being taken can't end early. */
+    void (*raw_end)(void *ctx);
     /* A raw bursts stream's decoder (bench-api.md 14.2, "raw"): n outputs at 48 kS/s (I/Q pairs, full scale 1), in order,
      * from a stream begun with reset; cc the color code to take (-1 any). n 0: the stream's end, what's left. The bursts
      * found go in out (at most cap; their count back, -1 no memory): pos48 from the stream's first output, cfo_hz from
@@ -472,6 +493,9 @@ typedef struct {
     long (*meas_poll)(void *ctx, char *out, size_t cap, long *iq_n);
     void (*meas_read)(void *ctx, long at, int16_t *out, long n);
     void (*meas_stop)(void *ctx);
+    /* Optional: end the plan early ({"op":"end"}): no capture after the one under way, then its done line (meas_poll
+     * as before). NULL: a plan runs to its end. */
+    void (*meas_end)(void *ctx);
     size_t (*meas_analyses)(void *ctx, char *out, size_t cap);
 } rdof_bl_platform_t;
 
@@ -532,6 +556,9 @@ void rdof_bl_udp_input(rdof_bl_t *bl, uint32_t ip, uint16_t port, const uint8_t 
 bool rdof_bl_wants_bursts(const rdof_bl_t *bl);
 /* Whether a capture is open (the receiver keeps the history then). */
 bool rdof_bl_wants_iq(const rdof_bl_t *bl);
+/* Whether a session holds the modem (a hold) or a request waits for it: its owner may stay paused between jobs.
+ * 1 yes, 0 no, -1 not known now (the engine is busy: never waits for it). */
+int rdof_bl_modem_wanted(rdof_bl_t *bl);
 /* The history's cs8 gain (rdof_bl_ring_t.scale) for a front end whose native samples run to native_full_scale (127
  * or 128: an RTL-SDR's 8 bits, 2048: a 12-bit ADC): the ADC's own 8 bits at 1, its low bits, where a bench signal
  * is, for a wider ADC (16 at most: a 16-bit front end keeps the same 24 dB of headroom). 0 or less: not known, 1. */
