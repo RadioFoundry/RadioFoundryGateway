@@ -201,7 +201,6 @@ static int no_sim(char *err, size_t cap)
 #ifdef RDOF_NETCLOCK
 #include "netclock_posix.h"
 #endif
-#ifdef RDOF_MQTT
 #include "rdof/bits.h"
 #include "rdof/ipgw.h"
 #include "rdof/ipgwtx.h"
@@ -211,6 +210,7 @@ static int no_sim(char *err, size_t cap)
 #include "rdof/rawburst.h"
 #include "rdof/sdr/status.h"
 #include "rdof/status.h"
+#ifdef RDOF_MQTT
 #include "rdofradio_mqtt.h"
 #endif
 #ifndef RDOF_VERSION
