@@ -10543,7 +10543,18 @@ static int run(int argc, char **argv)
             }
         }
         if (R.full) {
-            if (R.recal && R.cal == 0 && !hot && !keyed && !R.m.in_call[0] && !R.m.in_call[1] && !atomic_load(&RAW.fill)) {
+            /* a bench job has the transmitter, and may move the LOs: the pulse would go out with its samples, or
+               out of its port, and go unheard. Calibrate once the repeater has it back */
+            if (RP.on && R.cal) {
+                dev->set_rx_freq(dev, R.rx.center_hz);
+                fx_cal(false);
+                if (R.cal == 2)
+                    R.onset = -1;
+                R.cal = 0, R.recal = true;
+                say("calibration: a bench job has the transmitter; again after it\n");
+            }
+            if (R.recal && R.cal == 0 && !RP.on && !hot && !keyed && !R.m.in_call[0] && !R.m.in_call[1] &&
+                !atomic_load(&RAW.fill)) {
                 if (dev->set_rx_freq(dev, tx_lo) == 0) {
                     R.recal = false;
                     R.cal = 1, R.cal_at = total + (long long)(rate * 0.3);
