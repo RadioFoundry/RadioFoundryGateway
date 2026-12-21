@@ -4456,6 +4456,8 @@ static void test_dual(void)
     CHECK(fd.untunes[1] == 1, "a's session ends: port 1 untuned");
     rdof_bl_closed(bl, sb, now);
     rdof_bl_free(bl);
+    rdof_bl_ring_free(&ring);
+    rdof_bl_ring_free(&ring2);
 }
 
 static void test_modem_station(void)

@@ -33,11 +33,11 @@
 #include "rdof/t3rf.h"
 #include "rdof/t3sim.h"
 #include "rdof/t3unit.h"
-#ifdef RDOF_MQTT
 #include "rdofradio_ipgw.h"
+#ifdef RDOF_MQTT
 #include "rdofradio_mqtt.h"
-#include "rdofradio_net.h"
 #endif
+#include "rdofradio_net.h"
 #include "rdofradio_serial.h"
 #include "rdofradio_simext.h"
 #ifndef RDOF_SIM
@@ -93,7 +93,9 @@ static struct {
     size_t len;
 } inq[INQ];
 static int inq_head, inq_tail;
+#ifdef RDOF_MQTT
 static uint32_t inq_dropped;
+#endif
 static pthread_mutex_t inq_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int64_t wall_ms(void)
@@ -256,12 +258,10 @@ static void on_message(void *ctx, const char *topic, const void *data, int len)
 }
 
 static void mq_say(const char *line) { tsay("mqtt: %s", line); }
-#endif
 
 /* online and info (retained), after each connect */
 static void publish_node(void)
 {
-#ifdef RDOF_MQTT
     if (!T.mq)
         return;
     rdofmq_publish(T.mq, T.online, "1", -1, 1, true);
@@ -273,8 +273,8 @@ static void publish_node(void)
                          .trunk_paths = t->path >= 0 && t->path < 64 ? 1ull << t->path : 0, .trunk = trunk};
     if (rdof_mn_info_json(&T.c->site, t->net, &in, buf, sizeof buf))
         rdofmq_publish(T.mq, T.info, buf, -1, 1, true);
-#endif
 }
+#endif
 
 /* Packet data the site is a party to (tier3.md 3.16) goes to the IP gateway app, when the document has one; what
  * the gateway sends goes down as the site's own data. Both under T.mu: io_data is the unit's, the gateway's poll
