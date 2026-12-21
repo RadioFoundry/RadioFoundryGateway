@@ -341,10 +341,13 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME rx2_dual_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_dual_bench.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(rx2_dual_bench_e2e PROPERTIES TIMEOUT 120)
-    # receive port 2 on a two-input block (--sim-chz-ports): port 2's taps on the block's channels, no switch
-    add_test(NAME rx2_fx_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_fx_bench.py
-             $<TARGET_FILE:rdofradio>)
-    set_tests_properties(rx2_fx_bench_e2e PROPERTIES TIMEOUT 120)
+    # receive port 2 on a two-input block (--sim-chz-ports): port 2's taps on the block's channels, no switch. Not on
+    # macOS: it allows no lost samples, and a GitHub macOS runner fell behind the sim's real time (2.3 ms lost)
+    if(NOT APPLE)
+        add_test(NAME rx2_fx_bench_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_rx2_fx_bench.py
+                 $<TARGET_FILE:rdofradio>)
+        set_tests_properties(rx2_fx_bench_e2e PROPERTIES TIMEOUT 120)
+    endif()
     # a second request's tap added to the first's tune: the first hears on through it
     add_test(NAME tap_share_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tap_share.py
              $<TARGET_FILE:rdofradio>)
