@@ -6,6 +6,7 @@
 // The exported functions' safety contract is their C header's (valid pointers, the lengths it gives).
 #![allow(clippy::missing_safety_doc)]
 
+pub mod c23math;
 #[cfg(feature = "legacy")]
 pub mod ambe;
 #[cfg(feature = "legacy")]
