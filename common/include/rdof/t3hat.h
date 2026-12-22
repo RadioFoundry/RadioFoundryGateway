@@ -122,7 +122,8 @@ void rdof_t3hat_set_catchup(rdof_t3hat_t *h, bool on);
 /* Both queues flushed (DMR_ABORT) before each timeslot's next write, catch-up on or not. */
 void rdof_t3hat_flush(rdof_t3hat_t *h);
 /* The short LC (DMR_SHORTLC's 9 bytes) for the modem's cycle whose LCSS 1 CACH comes before trunk slot k; a whole
- * cycle heard, its LCSS 1 CACH before modem slot m (null: the Null short LC), checked against it. */
+ * cycle heard, its LCSS 1 CACH before modem slot m (null: the Null short LC), checked against it. Alone, for the 4
+ * slots k is in. */
 void rdof_t3hat_slc_wrote(rdof_t3hat_t *h, int64_t k, const uint8_t s9[9]);
 void rdof_t3hat_slc_heard(rdof_t3hat_t *h, int64_t m, const uint8_t s9[9], bool null);
 /* The timeslot (1, 2) to write an idle burst to now, 0 none: TS1 to key the modem (not placed, not keyed; at most every
@@ -132,7 +133,7 @@ int rdof_t3hat_feed(rdof_t3hat_t *h, double now);
  * known. Slots too late to make are skipped. */
 bool rdof_t3hat_next(rdof_t3hat_t *h, double now, int64_t k_min, int64_t *k, double *air);
 /* Whether the CACH before trunk slot k starts the modem's short LC cycle: DMR_SHORTLC goes before slot k's write.
- * Alone that isn't known: true every 4th slot. */
+ * Alone that isn't known: true every 4th slot, and after one not written on the next (until rdof_t3hat_slc_wrote). */
 bool rdof_t3hat_lc_start(const rdof_t3hat_t *h, int64_t k);
 /* Whether DMR_ABORT for slot k's timeslot goes just before its write (that timeslot ran behind); true once. */
 bool rdof_t3hat_abort(rdof_t3hat_t *h, int64_t k);

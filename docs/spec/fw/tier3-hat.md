@@ -298,7 +298,10 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   the end. A report over 20 ms after the end counts as late in the report line: its tag is in doubt.
 - **The short LC.** Where the modem's 4-CACH cycle starts isn't known (E5), so the short LC is written every 4th slot
   and a cycle can carry the one before: up to 3 slots (90 ms) late, or, written at the AT-busy lead, a
-  slot early. A radio reads its fields right.
+  slot early. A radio reads its fields right. The site places its slots on a 4th slot, so its first write carries a
+  short LC, and when a 4th slot is skipped the next one written carries it. The Null short LC goes out for the cycle
+  the modem started before the site placed its slots, and for a cycle that starts on a slot left unwritten, as nothing
+  is queued then.
 - **Power save** (tier3.md 3.11). A sleeping radio counts its wake frames from that slot counter, so its frames run up
   to 3 slots late. The site sends what waits for a wake frame 4 slots later than with a receiver: 1 to 5 slots after
   the radio's own frame starts, always inside its 16. The counter itself can't be exact without a modem firmware change
@@ -431,7 +434,8 @@ Both are for measuring, not left on.
   600 inbound bursts each placed on its slot; a fifth of the status replies lost, replies up to 0.45 s late, a serial
   adapter that batches them every 4, 8 or 16 ms; a queue filled until it NAKs; 4 hours of a clock drifting between -8
   and +8 ppm; a modem silent for 2 s. `t3ctltests`: a short LC from 1 slot early to 3 late, each page and group grant
-  still inside the sleeping radio's own wake frame.
+  still inside the sleeping radio's own wake frame. `alone_each_cycle_has_a_short_lc`: whatever slot it places on and
+  whatever slots a stalled host skips, no cycle carries a short LC over 3 slots old, and one is Null only where 3.7 says.
 - `host-tests/e2e_t3_hat_faults.sh` (ctest `rdofradio_e2e_t3_hat_faults`): the modem started over, silent for 5 s, and
   its port gone, each in the middle of a group call; the next call goes through, or `rdofradio` ends with an error.
   Left keyed by another run, and its transmitter not running: on the air again.

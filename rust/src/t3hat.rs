@@ -233,6 +233,7 @@ pub struct Hat {
     slc_k: [i64; SLCQ],
     slc_v: [[u8; 9]; SLCQ],
     slc_i: usize,
+    lc_k: i64, // no receiver: the cycle (k % 4 == 0) whose short LC was written last, -1 none
     // inbound bursts placed by the receiver: trunk slot, burst
     inb_k: [i64; INB],
     inb_b: [[u8; BURST]; INB],
@@ -289,6 +290,7 @@ impl Hat {
             slc_k: [-1; SLCQ],
             slc_v: [[0; 9]; SLCQ],
             slc_i: 0,
+            lc_k: -1,
             inb_k: [-1; INB],
             inb_b: [[0; BURST]; INB],
             inb_i: 0,
@@ -351,8 +353,13 @@ impl Hat {
         self.abort = [5; 2];
     }
 
-    /// The short LC written for the modem's cycle whose LCSS 1 CACH comes before trunk slot k.
+    /// The short LC written for the modem's cycle whose LCSS 1 CACH comes before trunk slot k; with no receiver, for
+    /// the 4 slots k is in.
     pub fn slc_wrote(&mut self, k: i64, s9: &[u8; 9]) {
+        let k = if self.alone { k - k.rem_euclid(4) } else { k };
+        if self.alone {
+            self.lc_k = k;
+        }
         if let Some(i) = (0..SLCQ).find(|&i| self.slc_k[i] == k) {
             self.slc_v[i] = *s9;
             return;
@@ -1009,6 +1016,10 @@ impl Hat {
             m += m & 1; // TS1
             let mut k0 = k_min;
             k0 += k0 & 1;
+            if self.alone {
+                k0 += k0 & 2; // the first slot written carries a short LC (lc_start)
+                self.lc_k = -1;
+            }
             let mut d = k0 - m;
             // the modem's short LC cycle on trunk slots k % 4 == 0 when it starts before TS1, else k % 4 == 1
             if self.lc_phase >= 0 && (self.lc_phase + d).rem_euclid(4) >= 2 {
@@ -1048,10 +1059,11 @@ impl Hat {
 
     /// Whether the CACH before trunk slot k starts the modem's short LC cycle (LCSS 1): DMR_SHORTLC for that cycle
     /// goes with slot k's write, before the modem latches it. With no receiver that isn't known: true on k % 4 == 0, so
-    /// the cycle that starts on any of the 4 slots from k carries k's short LC, up to 3 slots late.
+    /// the cycle that starts on any of the 4 slots from k carries k's short LC, up to 3 slots late. That slot not
+    /// written, the next one is true for it (until slc_wrote).
     pub fn lc_start(&self, k: i64) -> bool {
         if self.alone {
-            return self.placed && k.rem_euclid(4) == 0;
+            return self.placed && k - k.rem_euclid(4) != self.lc_k;
         }
         self.placed && self.lc_phase >= 0 && (k - self.d - self.lc_phase).rem_euclid(4) == 0
     }
@@ -1108,7 +1120,7 @@ impl Hat {
     }
 
     /// With no receiver: the modem's slot clock against the host's and how far off that may be, ppm. A modem whose
-    /// transmitter isn't running (tuned while it was keyed) still takes its bursts, on a clock 200 ppm off.
+    /// transmitter isn't running still takes its bursts, in some runs on a clock 200 ppm off (tier3-hat.md H15).
     pub fn clock_off(&self) -> Option<(f64, f64)> {
         if self.alone && self.placed { self.f.clock_off() } else { None }
     }
@@ -2544,6 +2556,7 @@ mod tests {
         err: (f64, f64), // air time less what it was thought, at the write
         off_t: f64,      // the last one off its slot
         slc: [u32; 5],   // short LC cycles by how many slots late they start; the last: older
+        nulls: u32,      // Null cycles, their last CACH sent once the site had placed its slots
         rx: Vec<(i64, i64)>, // inbound: the slot it was under, the one it was placed under
         heard: Vec<(i64, [u8; BURST])>,
     }
@@ -2578,6 +2591,7 @@ mod tests {
                 err: (f64::INFINITY, f64::NEG_INFINITY),
                 off_t: 0.0,
                 slc: [0; 5],
+                nulls: 0,
                 rx: Vec::new(),
                 heard: Vec::new(),
             }
@@ -2610,6 +2624,8 @@ mod tests {
                     }
                 }
                 while let Some(a) = self.s.aired(x) {
+                    let ours = self.wrote.first().is_some_and(|w| a.t > w.1);
+                    self.nulls += u32::from(ours && a.frag == 3 && a.slc == [0; 9]);
                     if !a.host || a.burst == KEY_BURST {
                         continue;
                     }
@@ -2685,6 +2701,7 @@ mod tests {
                 }
                 if self.h.lc_start(k) {
                     send(&mut self.s, t, 0x1C, &slc_for(k));
+                    self.h.slc_wrote(k, &slc_for(k));
                 }
                 let b = burst_for(k);
                 send(&mut self.s, t, if k & 1 == 0 { 0x18 } else { 0x1A }, &data(&b));
@@ -2767,6 +2784,30 @@ mod tests {
             let off = b.off;
             b.run(5.0, &|_| 0);
             assert_eq!(b.off, off, "{at}: still late");
+        }
+    }
+
+    #[test]
+    fn alone_each_cycle_has_a_short_lc() {
+        for seed in 0..8 {
+            for k_min in 100..104 {
+                let mut b = Alone::new(3.6, seed);
+                b.k_min = k_min;
+                while b.wrote.is_empty() {
+                    b.wake(&|_| 0);
+                }
+                assert_eq!(b.wrote[0].0 % 4, 0, "the controller has a short LC from here on");
+                b.run(8.0, &|_| 0);
+                // Null: the one latched before the slots were placed, and one that starts on a slot left to the modem
+                let at = format!("seed {seed} from {k_min}: {} Null, {:?}", b.nulls, b.slc);
+                assert!(b.nulls <= 2 && b.slc[4] == 0 && b.slc.iter().sum::<u32>() > 50, "{at}");
+                // slots missed: only a cycle starting on one is Null, and none carries a short LC over 3 slots old
+                let (nulls, skipped) = (b.nulls, b.h.stats().skipped);
+                b.stall = (0.01, 0.06);
+                b.run(20.0, &|_| 0);
+                let (n, sk) = (b.nulls - nulls, b.h.stats().skipped - skipped);
+                assert!(sk > 0 && n <= sk && b.slc[4] == 0, "{at}, then {n} in {sk} skipped, {:?}", b.slc);
+            }
         }
     }
 

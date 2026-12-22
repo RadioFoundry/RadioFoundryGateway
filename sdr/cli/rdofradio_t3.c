@@ -2098,7 +2098,7 @@ static void splits_poll(double now)
 
 #define HAT_OFF_LINES 8 /* lines on a timeslot's bursts moving off or back on their slot, per report at most */
 #define HAT_REPORT_S 10.0
-#define HAT_DEAD_PPM 100.0 /* measured: under 10 on the air, 190 to 210 with nothing sent (tier3-hat.md H15) */
+#define HAT_DEAD_PPM 100.0 /* on the air under 10, in some silent runs 193 to 204 (tier3-hat.md H15) */
 #define HAT_DEAD_TRIES 2
 #define HAT_DOWN_S 4.0 /* a site places its slots within 2 s of a key-up; its watchdog's drop is keyed again by a write */
 typedef struct {
@@ -2237,7 +2237,8 @@ static void hat_write(int64_t k, double now, double lead)
         rdof_duplex_idle_mark(H.cc, (uint32_t)k * 0x9E3779B1u, burst);
     if (rdof_t3hat_lc_start(H.h, k)) {
         /* the short LC for the modem's 4 CACH from k, latched as it builds the first: before slot k's burst. Its
-         * cycle starts before TS1 (k % 4 == 0) or TS2 (k % 4 == 1): the controller's cycle from k & ~3 */
+         * cycle starts before TS1 (k % 4 == 0) or TS2 (k % 4 == 1): the controller's cycle from k & ~3. Alone, k is
+         * the first of those 4 slots written */
         int64_t slc = rdof_t3unit_slc(T.u, 0, k - (k & 3));
         if (slc < 0)
             slc = slc28;
