@@ -294,8 +294,18 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   the end. A report over 20 ms after the end counts as late in the report line: its tag is in doubt.
 - **The short LC.** Where the modem's 4-CACH cycle starts isn't known (E5), so the short LC is written every 4th slot
   and a cycle can carry the one before: up to 3 slots (90 ms) late, or, written at the AT-busy lead, a
-  slot early. A radio reads its fields right; the slot counter in C_SYS_Parms' short LC can be up to 3 slots behind,
-  which matters to power save (tier3.md 3.11).
+  slot early. A radio reads its fields right.
+- **Power save** (tier3.md 3.11). A sleeping radio counts its wake frames from that slot counter, so its frames run up
+  to 3 slots late. The site sends what waits for a wake frame 4 slots later than with a receiver: 1 to 5 slots after
+  the radio's own frame starts, always inside its 16. The counter itself can't be exact without a modem firmware change
+  (section 5, items 2 and 4).
+- **Status replies late or lost.** A poll unanswered for 80 ms is given up; the next reply could be its own, so it is
+  dropped and the polls start again 20 ms later. A USB serial adapter that hands bytes over every 16 ms makes the
+  bounds up to 36 ms apart: the last 32 of them still overlap in under 20 ms, and the clock is read from the overlap's
+  start, as the poll goes out at once and only its reply is late.
+- **A modem that fails.** No status for 1.5 s counts as unkeyed. Not keyed for 4 s (it started over, or its
+  settings are gone), the site sets it up again and places its slots anew, and a call going on then ends. A modem whose
+  port goes away ends `rdofradio` with an error; its service starts it again.
 - **The AT** in the report is worked out from what was queued, not heard.
 
 With a receiver open all the same (a bench) but no `sdr` in the site's settings, the site still runs on the modem
@@ -324,6 +334,14 @@ effect when its last byte is in at 115200 baud.
 - Queues of 30 bursts, the 31st NAKed with 5; `GET_STATUS` as E6; `DMR_ABORT` as E7; `GET_VERSION` and ACKs.
 - What it hears (the air MSs' inbound, `--air-ms`): reported as `DMR_DATA1/2` 1 ms after the burst ends, tagged with
   the outbound timeslot it was sending 72 bits before the sync's end (TS1 unkeyed).
+
+For the tests it can also start over (`restart()`: off the air, bursts and modes refused until a `SET_CONFIG`;
+assumed), change its clock's error as it runs, and have its replies lost, late or handed over in batches.
+`RDOF_SIM_HAT="restart=S"`, `"mute=S-S"` or `"gone=S"` does the first, silences it or closes its port that long
+after `sim-hat` starts.
+
+Not simulated: a bit error on the serial line, a timeslot airing a pair early (H13), how long a real modem takes to
+start over, and the radio side: frequency error, deviation, a weak or colliding inbound burst.
 
 `--mmdvm sim-hat` runs it on a socket in place of the port, and what it sends goes to the site as heard, each
 position dithered by under a sample as a receiver's would be. At the end it prints its key-ups, unkeys, watchdog drops,
@@ -398,7 +416,12 @@ Both are for measuring, not left on.
   With no receiver (`alone_*`), the host waking late and reading late: every burst on its slot, the AT as wanted
   and the clock within 3 ms at up to 50 ppm either way, the first slots of the key-up moved; stalls to 15 ms put
   nothing off its slot, to 60 ms skip some and leave nothing late; a slot clock that moves is found again; the watchdog;
-  600 inbound bursts each placed on its slot.
+  600 inbound bursts each placed on its slot; a fifth of the status replies lost, replies up to 0.45 s late, a serial
+  adapter that batches them every 4, 8 or 16 ms; a queue filled until it NAKs; 4 hours of a clock drifting between -8
+  and +8 ppm; a modem silent for 2 s. `t3ctltests`: a short LC from 1 slot early to 3 late, each page and group grant
+  still inside the sleeping radio's own wake frame.
+- `host-tests/e2e_t3_hat_faults.sh` (ctest `rdofradio_e2e_t3_hat_faults`): the modem started over, silent for 5 s, and
+  its port gone, each in the middle of a group call; the next call goes through, or `rdofradio` ends with an error.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
   each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.

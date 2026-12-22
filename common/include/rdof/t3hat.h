@@ -156,6 +156,8 @@ size_t rdof_t3hatsim_output(rdof_t3hatsim_t *s, uint8_t *out, size_t cap);
 void rdof_t3hatsim_hear(rdof_t3hatsim_t *s, double t_sync, uint8_t control, const uint8_t burst[33]);
 /* Its counts: key-ups, unkeys, watchdog drops while keyed, short LC cycles latched Null while written, NAKs. */
 void rdof_t3hatsim_counts(const rdof_t3hatsim_t *s, uint32_t out[5]);
+/* Started over: off the air at once, no bursts taken until it is set up again. */
+void rdof_t3hatsim_restart(rdof_t3hatsim_t *s);
 /* Its clock to now. */
 void rdof_t3hatsim_run(rdof_t3hatsim_t *s, double now);
 /* The next slot sent by now: its modem slot, timeslot, air time, burst, whether the host's, the AT and LCSS of the

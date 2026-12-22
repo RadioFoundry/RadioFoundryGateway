@@ -41,6 +41,7 @@ pub const SLOT_S: f64 = 0.03;
 const KEEP_S: f64 = 0.5; // unplaced and not keyed: a write to key it at most this often
 const POLL_S: f64 = 0.25; // GET_STATUS this often with a receiver: the modem's watchdog drops it to IDLE at about 1 s
 const SETTLE_S: f64 = 0.3; // no receiver: a key-up's first slots don't hold their phase (tier3-hat.md H12)
+const SILENT_S: f64 = 1.5; // no status reply for this long: the modem unkeyed itself, or is gone
 const RX_EARLY_S: f64 = 0.01; // no receiver: the modem's report of an inbound burst comes from this long before its end
 const RX_ON_S: f64 = 0.02; // to this long after it (its latency, the serial line, the host); later, the tag is in doubt
 const WRITE_S: f64 = 0.0032; // a DMR_DATA's time on the serial line at 115200 baud
@@ -222,6 +223,7 @@ pub struct Hat {
     slip_n: [u32; 2],
     // a timeslot airing a slot pair early: its next slot not written, so the modem fills it (at most once a REALIGN_S)
     skip_ts: [bool; 2],
+    last_reply: f64, // the last status reply
     skip_t: [f64; 2],
     abort: [c_int; 2], // a DMR_ABORT due before the timeslot's next write: 0 none, else 1 + why
     // the modem's status
@@ -278,6 +280,7 @@ impl Hat {
             slip: [0; 2],
             slip_n: [0; 2],
             skip_ts: [false; 2],
+            last_reply: f64::NEG_INFINITY,
             skip_t: [f64::NEG_INFINITY; 2],
             abort: [0; 2],
             keyed: -1,
@@ -887,6 +890,7 @@ impl Hat {
     /// again on the grid its next key-up starts.
     pub fn status(&mut self, now: f64, state: c_int, flags: c_int, space: [c_int; 2]) {
         self.st.polls += 1;
+        self.last_reply = now;
         if state == 0 {
             self.st.idle += 1;
         }
@@ -931,6 +935,15 @@ impl Hat {
     /// clock needs.
     pub fn poll(&mut self, now: f64) -> bool {
         if self.alone {
+            if self.keyed == 1 && now - self.last_reply > SILENT_S {
+                // no answer: its watchdog has it off the air by now, or it is gone
+                self.st.unkeyed += 1;
+                self.keyed = 0;
+                self.reset();
+                self.grid = false;
+                self.f.unlock();
+                self.event(EV_REKEY, 0, 0, 0, [1.0, 0.0, 0.0, 0.0]);
+            }
             return self.f.poll(now);
         }
         if now - self.last_poll < POLL_S {
@@ -1155,6 +1168,7 @@ pub struct Sim {
     ppm: f64,
     fetch: f64,
     cap: usize,
+    configured: bool, // false once restarted, until a SET_CONFIG: it refuses modes and bursts (assumed)
     dmr: bool,     // in DMR mode (else IDLE)
     dmr_t: f64,    // when it went to DMR
     status_t: f64, // the last GET_STATUS
@@ -1207,6 +1221,7 @@ impl Sim {
             ppm,
             fetch,
             cap: if cap == 0 || cap > SIM_CAP_MAX { SIM_CAP_MAX } else { cap },
+            configured: true,
             dmr: false,
             dmr_t: 0.0,
             status_t: 0.0,
@@ -1263,6 +1278,29 @@ impl Sim {
         } else {
             self.slip = (m, s);
         }
+    }
+
+    /// Its clock ppm fast from its next slot on.
+    pub fn set_ppm(&mut self, ppm: f64) {
+        let t = self.slot_t(self.m_next);
+        self.ppm = ppm;
+        self.t0 = t - self.m_next as f64 * self.slot_len();
+    }
+
+    /// Started over (a power dip, a watchdog reset): off the air at once, its settings gone.
+    pub fn restart(&mut self) {
+        self.dmr = false;
+        self.keyed = false;
+        self.feeding = false;
+        self.configured = false;
+        self.qn = [0; 2];
+        self.abort = [false; 2];
+        self.cach_n = 0;
+        self.slc = [0; 9];
+        self.air_n = 0;
+        self.rx_n = 0;
+        self.nout = 0;
+        self.nrd = 0;
     }
 
     fn reply(&mut self, cmd: u8, p: &[u8]) {
@@ -1323,6 +1361,14 @@ impl Sim {
                 let s =
                     [0x02, if self.dmr { 2 } else { 0 }, flags, 0, space(self.qn[0]), space(self.qn[1]), 0, 0, 0, 0];
                 self.reply(0x01, &s);
+            }
+            0x02 => {
+                self.configured = true;
+                self.reply(ACK, &[cmd]);
+            }
+            0x03 | 0x18 | 0x1A if !self.configured => {
+                self.naks += 1;
+                self.reply(NAK, &[cmd, 4]);
             }
             0x03 => {
                 if p.first().copied() == Some(2) {
@@ -1783,6 +1829,11 @@ pub unsafe extern "C" fn rdof_t3hatsim_input(s: *mut Sim, now: f64, d: *const u8
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3hatsim_output(s: *mut Sim, out: *mut u8, cap: usize) -> usize {
     (*s).output(core::slice::from_raw_parts_mut(out, cap))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_restart(s: *mut Sim) {
+    (*s).restart();
 }
 
 #[no_mangle]
@@ -2430,6 +2481,9 @@ mod tests {
         rng: u32,
         read_s: f64,       // a reply read up to this long after it's in
         stall: (f64, f64), // the share of wakes that stall, and for how long at most
+        lose: f64,         // the share of status replies lost
+        lag: (f64, f64),   // the share of replies read late, and how late
+        tick: f64,         // replies handed over only at multiples of this (a USB adapter's latency timer); 0 at once
         inq: Vec<(f64, Vec<u8>)>,
         wrote: Vec<(i64, f64, [u8; BURST], c_int)>, // k, its air time as thought, the burst, the AT wanted after k - 2
         k_min: i64,
@@ -2461,6 +2515,9 @@ mod tests {
                 rng: seed.wrapping_mul(7919).wrapping_add(1),
                 read_s: 0.002,
                 stall: (0.0, 0.0),
+                lose: 0.0,
+                lag: (0.0, 0.0),
+                tick: 0.0,
                 inq: Vec::new(),
                 wrote: Vec::new(),
                 k_min: 100,
@@ -2491,9 +2548,17 @@ mod tests {
                 let mut out = [0u8; 1024];
                 let n = self.s.output(&mut out);
                 if n > 0 {
-                    let d = n as f64 * SIM_BYTE_S + self.rnd() * self.read_s;
-                    let at = maxf(x + d, self.inq.last().map_or(0.0, |q| q.0));
-                    self.inq.push((at, out[..n].to_vec()));
+                    let mut d = n as f64 * SIM_BYTE_S + self.rnd() * self.read_s;
+                    if self.rnd() < self.lag.0 {
+                        d += self.lag.1;
+                    }
+                    let mut at = maxf(x + d, self.inq.last().map_or(0.0, |q| q.0));
+                    if self.tick > 0.0 {
+                        at = ceil(at / self.tick) as f64 * self.tick;
+                    }
+                    if out[2] != 0x01 || self.rnd() >= self.lose {
+                        self.inq.push((at, out[..n].to_vec()));
+                    }
                 }
                 while let Some(a) = self.s.aired(x) {
                     if !a.host || a.burst == KEY_BURST {
@@ -2668,6 +2733,86 @@ mod tests {
             assert!(b.off == off && g >= 1 && b.h.placed(), "{s}: off {off} -> {}, grids {g}", b.off);
             assert!(b.now - b.off_t > 5.0);
         }
+    }
+
+    /// Placed and every burst on its slot over the next s seconds.
+    fn alone_steady(b: &mut Alone, s: f64, what: &str) {
+        let (on, off, g) = (b.on, b.off, b.h.stats().grids);
+        b.run(s, &|_| 0);
+        let st = b.h.stats();
+        let (sk, ab, uk) = (st.skipped, st.aborts, st.unkeyed); let at = format!( "{what}: {} on {} off, {} grids, err {:?}; in all {sk} skipped {ab} flushed {uk} unkeyed", b.on - on, b.off - off, st.grids - g, b.err );
+        assert!(st.placed && b.off == off && st.grids == g && f64::from(b.on - on) > s * 32.0, "{at}");
+    }
+
+    #[test]
+    fn alone_lost_and_late_replies() {
+        for seed in 0..6 {
+            let mut b = Alone::new(3.6, seed);
+            b.run(4.0, &|_| 0);
+            b.lose = 0.2;
+            alone_steady(&mut b, 30.0, "a fifth of the replies lost");
+            b.lose = 0.0;
+            // a reply after its poll was given up: read against no other
+            for lag in [0.05, 0.31, 0.35, 0.45] {
+                b.lag = (0.002, lag);
+                b.run(20.0, &|_| 0);
+                b.lag.0 = 0.0;
+                b.run(1.0, &|_| 0);
+                alone_steady(&mut b, 5.0, &format!("seed {seed}: after replies {lag} s late"));
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_slow_serial_adapter() {
+        for seed in 0..6 {
+            for tick in [0.004, 0.008, 0.016] {
+                let mut b = Alone::new(3.6, seed);
+                b.tick = tick;
+                b.run(6.0, &|_| 0);
+                alone_steady(&mut b, 30.0, &format!("seed {seed}: replies every {tick} s"));
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_full_queue() {
+        // a queue that takes only one burst refuses the second: flushed, nothing left on another slot
+        for seed in 0..6 {
+            let mut b = Alone::new(3.6, seed);
+            b.run(4.0, &|_| 0);
+            let x = burst_for(7);
+            for _ in 0..40 {
+                send(&mut b.s, b.now, 0x18, &data(&x)); // not the site's: a backlog, then NAKs
+                b.wrote.push((-1000, 0.0, x, 0));
+            }
+            b.run(4.0, &|_| 0);
+            assert!(b.s.naks > 0);
+            alone_steady(&mut b, 10.0, &format!("seed {seed}: after a full queue"));
+        }
+    }
+
+    #[test]
+    fn alone_its_clock_drifts_for_hours() {
+        // 4 hours, its error moving between -8 and +8 ppm
+        let mut b = Alone::new(0.0, 5);
+        b.run(4.0, &|_| 0);
+        for i in 0..240 {
+            b.s.set_ppm(8.0 * (f64::from(i) * 0.05).sin());
+            alone_steady(&mut b, 60.0, &format!("minute {i}"));
+        }
+    }
+
+    #[test]
+    fn alone_a_silent_modem_is_noticed() {
+        let mut b = Alone::new(3.6, 2);
+        b.run(4.0, &|_| 0);
+        b.lose = 1.0;
+        b.run(2.0, &|_| 0);
+        assert!(!b.h.placed());
+        b.lose = 0.0;
+        b.run(4.0, &|_| 0);
+        alone_steady(&mut b, 5.0, "after it answers again");
     }
 
     #[test]

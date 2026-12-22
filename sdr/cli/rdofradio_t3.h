@@ -111,6 +111,10 @@ bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t 
                             const rdofradio_t3_hat_t *hat, char *err, size_t cap);
 /* A bench job has the modem (true; nothing written, the grid dropped), or it's back (false: set up again first). */
 void rdofradio_t3_hat_pause(bool pause);
+/* Whether the modem has been off the air some seconds at now (it started over, or doesn't answer): it wants its setup
+ * again. True once per try, and the site lets go of it: rdofradio_t3_hat_again() once it is set up. */
+bool rdofradio_t3_hat_down(double now);
+void rdofradio_t3_hat_again(bool ok);
 /* The same for carrier 1 on the SDR's modem: a job's bursts go to that modem, so the site's slot source and held key
  * come off it (true), and back on, keyed on the grid again (false). */
 void rdofradio_t3_sdr_pause(bool pause);

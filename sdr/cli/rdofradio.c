@@ -9002,8 +9002,11 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
         const double now = now_s();
         ms_poll(now);
 #ifdef RDOF_TIER3
-        if (hat_on)
+        if (hat_on) {
             rdofradio_t3_poll();
+            if (rdofradio_t3_hat_down(now))
+                rdofradio_t3_hat_again(hat_modem_up());
+        }
 #endif
         if (now - last_poll >= POLL_S) {
             last_poll = now;

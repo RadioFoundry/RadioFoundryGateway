@@ -168,6 +168,8 @@ size_t rdof_t3unit_status_json(const rdof_t3unit_t *u, char *out, size_t cap);
 
 /* The wall clock in ms for what follows (rdof_t3unit_slot and rdof_t3unit_split_pump keep the last one given). */
 void rdof_t3unit_set_now(rdof_t3unit_t *u, int64_t now_ms);
+/* The short LC goes out up to slots behind the site's own: what waits for a power save frame goes that much later. */
+void rdof_t3unit_slc_late(rdof_t3unit_t *u, int slots);
 /* The settings that run (provisioning over the settings file's). */
 const rdof_t3_cfg_t *rdof_t3unit_cfg(const rdof_t3unit_t *u);
 /* Provisioning as received: for rdof_mn_cfg_cache and rdof_mn_cfg_cache_line (rdof_t3unit_apply after loading). */

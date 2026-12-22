@@ -2098,6 +2098,7 @@ static void splits_poll(double now)
 
 #define HAT_OFF_LINES 8 /* lines on a timeslot's bursts moving off or back on their slot, per report at most */
 #define HAT_REPORT_S 10.0
+#define HAT_DOWN_S 4.0 /* a site places its slots within 2 s of a key-up; its watchdog's drop is keyed again by a write */
 typedef struct {
     uint32_t csbk, aloha, bad, idle, other; /* control blocks (Alohas among them), those failing FEC or CRC, idles */
 } hat_tally_t;
@@ -2118,6 +2119,8 @@ static struct {
     double next_report;
     rdof_t3hat_stats_t last;
     double key_t;              /* the last write to key it */
+    double up_t;               /* its status last said keyed, or it was last set up */
+    bool said_down;
     int64_t cy_m;              /* the short LC cycle being heard: its LCSS 1 CACH's modem slot, its rows so far */
     int cy_n;
     uint32_t cy_rows[4];
@@ -2546,6 +2549,8 @@ void rdofradio_t3_hat_status(int protocol, const uint8_t *p, size_t len, double 
         if (state == 0 && H.state != 0)
             tsay("carrier 1 (modem): its status says IDLE (its watchdog: GET_STATUS late?)");
         H.state = state, H.flags = flags;
+        if (flags & 1)
+            H.up_t = now, H.said_down = false;
         rdof_t3hat_status(H.h, now, state, flags, st.space1, st.space);
     }
     pthread_mutex_unlock(&T.mu);
@@ -2682,8 +2687,38 @@ void rdofradio_t3_hat_pause(bool pause)
         rdof_t3hat_reset(H.h);
         H.slc_sent = false;
         H.state = -1;
+        H.up_t = DEV.now();
         tsay("carrier 1 (modem): %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
     }
+    pthread_mutex_unlock(&T.mu);
+}
+
+bool rdofradio_t3_hat_down(double now)
+{
+    if (!H.on)
+        return false;
+    pthread_mutex_lock(&T.mu);
+    const bool down = !H.paused && now - H.up_t > HAT_DOWN_S;
+    if (down) {
+        if (!H.said_down)
+            tsay("carrier 1 (modem): off the air for %.0f s: setting it up again", now - H.up_t);
+        H.said_down = true;
+        H.paused = true;
+        rdof_t3hat_reset(H.h);
+        H.slc_sent = false;
+        H.state = -1;
+    }
+    pthread_mutex_unlock(&T.mu);
+    return down;
+}
+
+void rdofradio_t3_hat_again(bool ok)
+{
+    pthread_mutex_lock(&T.mu);
+    H.paused = false;
+    H.up_t = DEV.now();
+    if (ok)
+        tsay("carrier 1 (modem): set up again");
     pthread_mutex_unlock(&T.mu);
 }
 
@@ -2726,6 +2761,9 @@ bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t 
     H.quit = false;
     H.paused = false;
     H.next_report = DEV.now() + HAT_REPORT_S;
+    H.up_t = DEV.now();
+    if (H.alone)
+        rdof_t3unit_slc_late(T.u, 4); /* up to 3 slots, tier3-hat.md 3.7; 4 keeps the timeslot */
     H.on = true;
     if (pthread_create(&H.thread, NULL, hat_writer, NULL)) {
         H.on = false;
@@ -2793,13 +2831,39 @@ static double mono_s(void)
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+/* RDOF_SIM_HAT, for tests: "restart=S,mute=S-S,gone=S", what goes wrong with it how long after it starts */
+static double hat_sim_fault(const char *what, double *to)
+{
+    const char *e = getenv("RDOF_SIM_HAT"), *p = e ? strstr(e, what) : NULL;
+    char *end;
+    if (!p)
+        return INFINITY;
+    const double t = strtod(p + strlen(what), &end);
+    if (to)
+        *to = *end == '-' ? strtod(end + 1, NULL) : INFINITY;
+    return t;
+}
+
 static void *hat_sim_thread(void *arg)
 {
     (void)arg;
+    const double t0 = mono_s();
+    double mute_to = INFINITY, restart = hat_sim_fault("restart=", NULL);
+    const double mute = hat_sim_fault("mute=", &mute_to), gone = hat_sim_fault("gone=", NULL);
     while (!HS.quit) {
         struct pollfd pf = {HS.fd, POLLIN, 0};
         const int r = poll(&pf, 1, 1);
         const double now = mono_s();
+        if (now - t0 >= restart) {
+            restart = INFINITY;
+            pthread_mutex_lock(&HS.mu);
+            rdof_t3hatsim_restart(HS.s);
+            pthread_mutex_unlock(&HS.mu);
+        }
+        if (now - t0 >= gone) {
+            shutdown(HS.fd, SHUT_RDWR);
+            break;
+        }
         if (r > 0 && (pf.revents & POLLIN)) {
             uint8_t b[512];
             const ssize_t n = read(HS.fd, b, sizeof b);
@@ -2814,7 +2878,8 @@ static void *hat_sim_thread(void *arg)
         uint8_t out[1024];
         const size_t n = rdof_t3hatsim_output(HS.s, out, sizeof out);
         pthread_mutex_unlock(&HS.mu);
-        if (n && write(HS.fd, out, n) != (ssize_t)n)
+        const bool muted = now - t0 >= mute && now - t0 < mute_to;
+        if (n && !muted && write(HS.fd, out, n) != (ssize_t)n)
             break;
         int64_t m;
         int slot, at, lcss, frag;

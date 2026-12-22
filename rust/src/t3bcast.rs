@@ -203,6 +203,7 @@ pub(super) struct BcState {
     mass_frame: i64,
     next_mass_ms: i64,
     started: bool,
+    slc_late: i64,       // slots the short LC on air may run behind (set_slc_late)
     ps_grant_frame: i64, // the last power save frame whose sleepers' calls were looked at (ps_regrant)
 }
 
@@ -254,7 +255,7 @@ impl Site {
             }
         }
         if self.bc.mass_left > 0 && now >= self.bc.next_mass_ms {
-            let frame = self.k.div_euclid(PS_FRAME_K);
+            let frame = self.ps_k().div_euclid(PS_FRAME_K);
             if self.cfg.power_save == 0 || frame != self.bc.mass_frame {
                 // with power save: once in each frame, so every wake frame hears one
                 self.bc.mass_frame = frame;
@@ -393,11 +394,22 @@ impl Site {
         self.push(DT_CSBK, a.encode(), false, None);
     }
 
+    /// The short LC on air runs up to n slots behind the site's own (a modem whose CACH cycle isn't known): a sleeping
+    /// MS counts its frames from it, so what waits for a wake frame goes n slots later, inside the MS's frame too.
+    pub fn set_slc_late(&mut self, n: i64) {
+        self.bc.slc_late = n.clamp(0, PS_SEND_K / 2);
+    }
+
+    /// The slot power save frames are told from.
+    fn ps_k(&self) -> i64 {
+        self.k - self.bc.slc_late
+    }
+
     /// Whether a C_AHOY to ms may go now: it isn't in power save, or it's awake (heard from or signalled within
     /// services.power_save_awake_s), or this is early in its wake frame. Marks it awake when it may.
     pub(super) fn ps_awake(&mut self, ms: u32) -> bool {
         let Some(i) = self.reg_index(ms) else { return true };
-        let (now, k) = (self.now, self.k);
+        let (now, k) = (self.now, self.ps_k());
         let g = &mut self.regs[i];
         if g.rec.ps_rq == 0 {
             return true;
@@ -452,15 +464,16 @@ impl Site {
         // the grant in the first half of the frame's signalling slots: the response queue may hold it a few slots
         let early = |k: i64| k.rem_euclid(PS_FRAME_K) < PS_SEND_K / 2;
         (0..=self.cfg.ps_hold_ms as i64 / 30)
-            .find(|&d| early(self.k + d) && frames[..n].iter().all(|&(rq, off)| ps_wake(self.k + d, rq, off)))
+            .find(|&d| early(self.ps_k() + d) && frames[..n].iter().all(|&(rq, off)| ps_wake(self.ps_k() + d, rq, off)))
     }
 
     /// Once a power save frame, early in it: a group call whose talkgroup has a member asleep that wakes in this
     /// frame sends its grant repeat now (Late_Entry), so a call it missed the start of reaches it in its wake frame
     /// whatever timers.grant_every_s is (a network call, or one that couldn't wait for it).
     pub(super) fn ps_regrant(&mut self) {
-        let frame = self.k.div_euclid(PS_FRAME_K);
-        if frame == self.bc.ps_grant_frame || self.k.rem_euclid(PS_FRAME_K) >= PS_SEND_K / 2 {
+        let k = self.ps_k();
+        let frame = k.div_euclid(PS_FRAME_K);
+        if frame == self.bc.ps_grant_frame || k.rem_euclid(PS_FRAME_K) >= PS_SEND_K / 2 {
             return;
         }
         self.bc.ps_grant_frame = frame;
@@ -472,7 +485,6 @@ impl Site {
             if !Self::live(&c) || matches!(c.kind, KIND_PRIVATE | KIND_DUPLEX) || c.flags & F_GROUP == 0 {
                 continue;
             }
-            let k = self.k;
             let waking = (0..REGS).any(|i| {
                 self.ps_sleeper(i, c.dst) && ps_wake(k, self.regs[i].rec.ps_rq, self.regs[i].rec.ps_off)
             });

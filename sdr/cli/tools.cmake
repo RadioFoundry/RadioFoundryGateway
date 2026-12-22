@@ -249,6 +249,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
             add_test(NAME rdofradio_e2e_t3_hat_alone COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_alone.sh
                      $<TARGET_FILE_DIR:rdofradio>)
             set_tests_properties(rdofradio_e2e_t3_hat_alone PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+            # and the modem failing in the middle of a call: started over, silent, its port gone
+            add_test(NAME rdofradio_e2e_t3_hat_faults COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_faults.sh
+                     $<TARGET_FILE_DIR:rdofradio>)
+            set_tests_properties(rdofradio_e2e_t3_hat_faults PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
         endif()
         # no RF: two sites, each its own login to fakebm (tier3.md 5.11): calls across, talkgroups keyed and dropped
         add_test(NAME rdofradio_e2e_t3_bm COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm.sh

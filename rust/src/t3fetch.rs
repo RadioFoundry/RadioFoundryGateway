@@ -15,11 +15,14 @@ use core::ffi::c_int;
 
 const OBS: usize = 32; // the bounds the clock is read from: a second with both timeslots written
 const LOCK: usize = 12; // enough of them to place on
-const WIDE_S: f64 = 0.012; // bounds further apart than this say too little
+const WIDE_S: f64 = 0.036; // bounds further apart than this say too little (a USB adapter's 16 ms timer makes 32)
 const LOCK_S: f64 = 0.005; // the overlap's width to place on
+const LOCK_SLOW_S: f64 = 0.02; // and with every bound in, where replies come late (that adapter)
+const LATE_S: f64 = 0.001; // the modem takes a burst at most about this long after the overlap's start
 pub const TOL_S: f64 = 0.002; // a slot taken this far outside its bounds isn't on the clock
 const SER: usize = 16; // write times kept, per timeslot
-const REPLY_S: f64 = 0.3; // a poll with no reply by then is given up
+const REPLY_S: f64 = 0.08; // a poll with no reply by then is given up
+const QUIET_S: f64 = 0.02; // after one is, the next reply may be its own: dropped, and no poll for this long after
 const POLL_S: f64 = 0.0025; // between polls while a fetch is due
 const POLL_SLOW_S: f64 = 0.1; // and otherwise
 const NEAR_BEFORE_S: f64 = 0.006; // a fetch is due from this long before it
@@ -45,6 +48,8 @@ pub struct Fetch {
     // polls
     out: Option<(f64, [u32; 2])>, // the one out: its send time, the bursts written by then
     last_poll: f64,
+    doubt: bool, // a poll was given up: whose the next reply is isn't known
+    quiet: f64,  // no poll before this
     seen: f64, // the send time of the last poll answered
     // the bounds: slot, lo, hi
     obs: [(i64, f64, f64); OBS],
@@ -66,6 +71,8 @@ impl Fetch {
             empty: [0; 2],
             out: None,
             last_poll: f64::NEG_INFINITY,
+            doubt: false,
+            quiet: f64::NEG_INFINITY,
             seen: f64::NEG_INFINITY,
             obs: [(0, 0.0, 0.0); OBS],
             n: 0,
@@ -98,6 +105,11 @@ impl Fetch {
             if now - t < REPLY_S {
                 return false;
             }
+            self.out = None;
+            self.doubt = true;
+        }
+        if now < self.quiet {
+            return false;
         }
         let near = !self.locked() || {
             let x = (now - self.ref_t) / SLOT_S;
@@ -140,6 +152,11 @@ impl Fetch {
             self.empty[ts] = self.empty[ts].max(space[ts]);
         }
         let Some((sent, wrote)) = self.out.take() else { return r };
+        if self.doubt {
+            self.doubt = false;
+            self.quiet = now + QUIET_S;
+            return r;
+        }
         for ts in 0..2 {
             let gone = wrote[ts].saturating_sub(self.depth(ts, space[ts]));
             if gone <= self.gone[ts] {
@@ -157,7 +174,7 @@ impl Fetch {
     }
 
     pub fn locked(&self) -> bool {
-        self.n >= LOCK && self.width < LOCK_S
+        self.n >= LOCK && self.width < LOCK_S || self.n == OBS && self.width < LOCK_SLOW_S
     }
 
     /// When the modem takes slot m.
@@ -215,7 +232,8 @@ impl Fetch {
             h = minf(h, o.2 + d);
         }
         self.ref_m = newest;
-        self.ref_t = (l + h) / 2.0;
+        // a poll gets to the modem at once, its reply may come late: near the start when they're far apart
+        self.ref_t = l + minf((h - l) / 2.0, LATE_S);
         self.width = absf(h - l);
         if self.start.is_none() && self.n == OBS {
             self.start = Some((self.ref_m, self.ref_t));
