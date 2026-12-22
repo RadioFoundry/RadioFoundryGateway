@@ -1,0 +1,1748 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
+# The web page's text in Español (docs/translating.md). An empty msgstr shows the English.
+msgid ""
+msgstr ""
+"Project-Id-Version: RadioFoundry Gateway\n"
+"Language: es\n"
+"X-Language-Name: Español\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Overview"
+msgstr "Resumen"
+
+msgid "Last heard"
+msgstr "Últimas llamadas"
+
+msgid "Radios"
+msgstr "Radios"
+
+msgid "Network"
+msgstr "Red"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Logs & maintenance"
+msgstr "Registro y mantenimiento"
+
+msgid "all calls"
+msgstr "todas las llamadas"
+
+msgid "Channels"
+msgstr "Canales"
+
+msgid "Spectrum"
+msgstr "Espectro"
+
+msgid "Clock"
+msgstr "Reloj"
+
+msgid "This board runs no radio or SDR."
+msgstr "Esta placa no tiene ninguna radio ni SDR en marcha."
+
+msgid "Wi-Fi networks"
+msgstr "Redes Wi-Fi"
+
+msgid "As resolved, and the SDR's tuner plan"
+msgstr "Ajustes ya resueltos y plan del sintonizador del SDR"
+
+msgid "Firmware update"
+msgstr "Actualización del firmware"
+
+msgid "SDR tests"
+msgstr "Pruebas del SDR"
+
+msgid "Log"
+msgstr "Registro"
+
+msgid "Tasks"
+msgstr "Tareas"
+
+msgid "Save and restart"
+msgstr "Guardar y reiniciar"
+
+msgid "Export"
+msgstr "Exportar"
+
+msgid "Import"
+msgstr "Importar"
+
+msgid "Reload"
+msgstr "Recargar"
+
+msgid "Refresh"
+msgstr "Actualizar"
+
+msgid "Upload"
+msgstr "Subir"
+
+msgid "Restart"
+msgstr "Reiniciar"
+
+msgid "Turn off"
+msgstr "Apagar"
+
+msgid "Run the self-test"
+msgstr "Ejecutar la autoprueba"
+
+msgid "Run the USB spike"
+msgstr "Ejecutar la prueba de USB"
+
+msgid "Load"
+msgstr "Cargar"
+
+msgid "every 5 s"
+msgstr "cada 5 s"
+
+msgid "as text"
+msgstr "como texto"
+
+msgid "All"
+msgstr "Todas"
+
+msgid "Active"
+msgstr "Activas"
+
+msgid "Zoom out (-)"
+msgstr "Alejar (-)"
+
+msgid "Zoom in (+)"
+msgstr "Acercar (+)"
+
+msgid "Zoom to fit: the whole span"
+msgstr "Ajustar: todo el rango"
+
+msgid "Cut out the wide spans with nothing received"
+msgstr "Recortar los tramos anchos en los que no se recibe nada"
+
+msgid "yes"
+msgstr "sí"
+
+msgid "no"
+msgstr "no"
+
+msgid "up"
+msgstr "conectado"
+
+msgid "down"
+msgstr "sin conexión"
+
+msgid "none"
+msgstr "ninguno"
+
+msgid "ok"
+msgstr "correcto"
+
+msgid "waiting"
+msgstr "en espera"
+
+msgid "not ready"
+msgstr "no está listo"
+
+msgid "on air"
+msgstr "en el aire"
+
+msgid "hearing"
+msgstr "recibiendo"
+
+msgid "ready"
+msgstr "listo"
+
+msgid "idle"
+msgstr "en reposo"
+
+msgid "not receiving"
+msgstr "sin recepción"
+
+msgid "calibrating"
+msgstr "calibrando"
+
+msgid "transmitting"
+msgstr "transmitiendo"
+
+msgid "receiving"
+msgstr "recibiendo"
+
+msgid "failed"
+msgstr "con error"
+
+msgid "not open"
+msgstr "sin abrir"
+
+msgid "starting"
+msgstr "iniciando"
+
+msgid "synchronized"
+msgstr "sincronizado"
+
+msgid "not synchronized"
+msgstr "sin sincronizar"
+
+msgid "sync state not known"
+msgstr "sincronización desconocida"
+
+msgid "not set"
+msgstr "sin ajustar"
+
+msgid "from a browser"
+msgstr "desde un navegador"
+
+msgid "keyed"
+msgstr "transmitiendo"
+
+msgid "busy"
+msgstr "ocupado"
+
+msgid " problems"
+msgstr " problemas"
+
+msgid " problem"
+msgstr " problema"
+
+msgid " warnings"
+msgstr " avisos"
+
+msgid " warning"
+msgstr " aviso"
+
+msgid "All good"
+msgstr "Todo bien"
+
+msgid "all good"
+msgstr "todo bien"
+
+msgid "Settings: "
+msgstr "Ajustes: "
+
+msgid " (running the defaults)"
+msgstr " (se usan los valores predeterminados)"
+
+msgid "Wi-Fi not connected"
+msgstr "Wi-Fi sin conexión"
+
+msgid " (setup access point on)"
+msgstr " (punto de acceso de configuración activo)"
+
+msgid "Clock not set"
+msgstr "Reloj sin ajustar"
+
+msgid "System clock not synchronized"
+msgstr "Reloj del sistema sin sincronizar"
+
+msgid "A core dump is saved (Logs & maintenance)"
+msgstr "Hay un volcado de memoria guardado (Registro y mantenimiento)"
+
+msgid "It crashed"
+msgstr "El programa falló"
+
+msgid "It stopped on its own"
+msgstr "El programa se detuvo solo"
+
+msgid " before this start (Logs & maintenance)"
+msgstr " antes de este inicio (Registro y mantenimiento)"
+
+msgid "Built from uncommitted source"
+msgstr "Compilado con cambios sin confirmar"
+
+msgid "radio not ready"
+msgstr "la radio no está lista"
+
+msgid "HBlink4 down"
+msgstr "HBlink4 sin conexión"
+
+msgid "MQTT down"
+msgstr "MQTT sin conexión"
+
+msgid "front end not open"
+msgstr "etapa de entrada sin abrir"
+
+msgid "port not open"
+msgstr "puerto sin abrir"
+
+msgid "not ready yet"
+msgstr "aún no está listo"
+
+msgid "Safe mode: the board crashed several times in a row soon after boot, so its radios are off. Fix the settings, then restart."
+msgstr "Modo seguro: la placa falló varias veces seguidas poco después de arrancar, así que sus radios están apagadas. Corrija los ajustes y reiníciela."
+
+msgid "Roamer "
+msgstr "Roamer "
+
+msgid "Repeater "
+msgstr "Repetidor "
+
+msgid "SFR repeater "
+msgstr "Repetidor SFR "
+
+msgid "Radio of "
+msgstr "Radio de "
+
+msgid "Modem "
+msgstr "Módem "
+
+msgid "SDR "
+msgstr "SDR "
+
+msgid " monitored channel"
+msgstr " canal(es) monitorizado(s)"
+
+msgid "s' HBlink4 peers"
+msgstr ": peers de HBlink4"
+
+msgid "'s HBlink4 peer"
+msgstr ": peer de HBlink4"
+
+msgid " down"
+msgstr " sin conexión"
+
+msgid " bursts dropped"
+msgstr " ráfagas descartadas"
+
+msgid " chunks dropped"
+msgstr " bloques descartados"
+
+msgid " chunks dropped (late)"
+msgstr " bloques descartados (con retraso)"
+
+msgid " overflows"
+msgstr " desbordamientos"
+
+msgid " ring overflows"
+msgstr " desbordamientos del búfer"
+
+msgid " sample errors"
+msgstr " errores de muestras"
+
+msgid " transmit errors"
+msgstr " errores de transmisión"
+
+msgid " MQTT posts dropped"
+msgstr " mensajes MQTT descartados"
+
+msgid " posts dropped"
+msgstr " mensajes descartados"
+
+msgid "DSP load "
+msgstr "Carga del DSP: "
+
+msgid " of "
+msgstr " de "
+
+msgid " HBlink4 peers up"
+msgstr " peers de HBlink4 conectados"
+
+msgid "Memory: "
+msgstr "Memoria: "
+
+msgid " allocation"
+msgstr " reserva"
+
+msgid " refused since boot (the last "
+msgstr " sin conceder desde el arranque (la última, de "
+
+msgid " bytes, in "
+msgstr " bytes, en "
+
+msgid "a task"
+msgstr "una tarea"
+
+msgid "Runs"
+msgstr "Ejecuta"
+
+msgid "Board "
+msgstr "Placa "
+
+msgid "Program "
+msgstr "Programa "
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Up"
+msgstr "Tiempo activo"
+
+msgid "Crash"
+msgstr "Fallo"
+
+msgid "Last exit"
+msgstr "Última salida"
+
+msgid "Build"
+msgstr "Compilación"
+
+msgid "Memory"
+msgstr "Memoria"
+
+msgid "Process"
+msgstr "Proceso"
+
+msgid "System"
+msgstr "Sistema"
+
+msgid " resident, "
+msgstr " residente, "
+
+msgid " peak"
+msgstr " máximo"
+
+msgid " available of "
+msgstr " disponibles de "
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "core "
+msgstr "núcleo "
+
+msgid "this program "
+msgstr "este programa "
+
+msgid "Battery"
+msgstr "Batería"
+
+msgid " (both on USB: whichever is plugged in runs)"
+msgstr " (ambos por USB: funciona el que esté conectado)"
+
+msgid " (last "
+msgstr " (último: "
+
+msgid "reset"
+msgstr "reinicio"
+
+msgid "start"
+msgstr "inicio"
+
+msgid "Built with"
+msgstr "Compilado con"
+
+msgid "Last reset"
+msgstr "Último reinicio"
+
+msgid "Last start"
+msgstr "Último inicio"
+
+msgid "Last"
+msgstr "Último"
+
+msgid "Its last line"
+msgstr "Su última línea"
+
+msgid "Erase the record"
+msgstr "Borrar el registro de salida"
+
+msgid "core dump saved"
+msgstr "volcado de memoria guardado"
+
+msgid "Cause"
+msgstr "Causa"
+
+msgid "), address "
+msgstr "), dirección "
+
+msgid "Backtrace"
+msgstr "Traza de llamadas"
+
+msgid "(corrupted)"
+msgstr "(dañada)"
+
+msgid "Size"
+msgstr "Tamaño"
+
+msgid "Erase the core dump"
+msgstr "Borrar el volcado de memoria"
+
+msgid "Self-test"
+msgstr "Autoprueba"
+
+msgid "not run"
+msgstr "no ejecutada"
+
+msgid "USB spike"
+msgstr "Prueba de USB"
+
+msgid "none recorded"
+msgstr "ninguna registrada"
+
+msgid "killed by "
+msgstr "terminado por "
+
+msgid "signal "
+msgstr "señal "
+
+msgid "exited with code "
+msgstr "terminó con el código "
+
+msgid "its log"
+msgstr "su registro"
+
+msgid "none saved"
+msgstr "ninguno guardado"
+
+msgid "core dump, bad: "
+msgstr "volcado de memoria no válido: "
+
+msgid " at "
+msgstr " a "
+
+msgid " (image "
+msgstr " (imagen "
+
+msgid "core dump"
+msgstr "volcado de memoria"
+
+msgid "Kind / protocol"
+msgstr "Tipo / protocolo"
+
+msgid "Channel"
+msgstr "Canal"
+
+msgid "Heard / sending"
+msgstr "Recibido / enviando"
+
+msgid "Modem requests"
+msgstr "Peticiones al módem"
+
+msgid " without a reply, "
+msgstr " sin respuesta, "
+
+msgid " refused"
+msgstr " rechazados"
+
+msgid "Bursts heard"
+msgstr "Ráfagas recibidas"
+
+msgid "Transceiver"
+msgstr "Transceptor"
+
+msgid " status polls missed, "
+msgstr " consultas de estado perdidas, "
+
+msgid " network bursts dropped"
+msgstr " ráfagas de red descartadas"
+
+msgid "slot 1 "
+msgstr "slot 1 "
+
+msgid ", slot 2 "
+msgstr ", slot 2 "
+
+msgid "Jitter buffer"
+msgstr "Búfer de jitter"
+
+msgid ", target "
+msgstr ", objetivo "
+
+msgid " ms, jitter "
+msgstr " ms, jitter "
+
+msgid " ms, late "
+msgstr " ms, retraso "
+
+msgid " to "
+msgstr " a "
+
+msgid " streams, "
+msgstr " transmisiones, "
+
+msgid " underruns, "
+msgstr " vaciados, "
+
+msgid " grown, "
+msgstr " ampliaciones, "
+
+msgid " shrunk"
+msgstr " reducciones"
+
+msgid "Split"
+msgstr "Split"
+
+msgid " epoch "
+msgstr " época "
+
+msgid " sent, "
+msgstr " enviadas, "
+
+msgid " received, "
+msgstr " recibidas, "
+
+msgid " dropped, "
+msgstr " descartadas, "
+
+msgid " failed"
+msgstr " fallidas"
+
+msgid "Monitoring"
+msgstr "Monitorización"
+
+msgid " MHz, "
+msgstr " MHz, "
+
+msgid " bursts"
+msgstr " ráfagas"
+
+msgid ", HBlink4 "
+msgstr ", HBlink4 "
+
+msgid "Heard"
+msgstr "Recibido"
+
+msgid "Sending"
+msgstr "Enviando"
+
+msgid "HBlink4 / MQTT"
+msgstr "HBlink4 / MQTT"
+
+msgid "port open, no answer"
+msgstr "puerto abierto, sin respuesta"
+
+msgid "not connected ("
+msgstr "sin conexión ("
+
+msgid " ("
+msgstr " ("
+
+msgid "), "
+msgstr "), "
+
+msgid " logins, "
+msgstr " inicios de sesión, "
+
+msgid " last at "
+msgstr " el último en "
+
+msgid ", quiet "
+msgstr ", sin tráfico "
+
+msgid ", retry in up to "
+msgstr ", reintento en un máximo de "
+
+msgid " s)"
+msgstr " s)"
+
+msgid " no peer: not on an HBlink network"
+msgstr " sin peer: no está en una red HBlink"
+
+msgid "SCTP "
+msgstr "SCTP "
+
+msgid ", RTT "
+msgstr ", RTT "
+
+msgid " ms, "
+msgstr " ms, "
+
+msgid " resent"
+msgstr " reenviadas"
+
+msgid " given up"
+msgstr " abandonadas"
+
+msgid " lost"
+msgstr " perdidas"
+
+msgid "Parrot"
+msgstr "Loro"
+
+msgid "IP gateway"
+msgstr "Pasarela IP"
+
+msgid "Trunked site"
+msgstr "Sitio troncalizado"
+
+msgid "TG "
+msgstr "TG "
+
+msgid "ID "
+msgstr "ID "
+
+msgid "Slot "
+msgstr "Slot "
+
+msgid " a call from the network"
+msgstr " una llamada de la red"
+
+msgid ", peer "
+msgstr ", peer "
+
+msgid "Frequencies"
+msgstr "Frecuencias"
+
+msgid "in "
+msgstr "entrada "
+
+msgid ", out "
+msgstr ", salida "
+
+msgid ", CC"
+msgstr ", CC"
+
+msgid "none: local only"
+msgstr "ninguna: solo local"
+
+msgid "Bursts"
+msgstr "Ráfagas"
+
+msgid " heard"
+msgstr " recibidas"
+
+msgid " sent"
+msgstr " enviadas"
+
+msgid " dropped"
+msgstr " descartadas"
+
+msgid "Answers"
+msgstr "Responde a"
+
+msgid "Call"
+msgstr "Llamada"
+
+msgid "Calls"
+msgstr "Llamadas"
+
+msgid " replayed, "
+msgstr " repetidas, "
+
+msgid " ignored"
+msgstr " ignoradas"
+
+msgid " cut short"
+msgstr " cortadas"
+
+msgid "set to "
+msgstr "ajustado a "
+
+msgid ", learning"
+msgstr ", aprendiendo"
+
+msgid ", learning off"
+msgstr ", aprendizaje desactivado"
+
+msgid ", learned "
+msgstr ", aprendido "
+
+msgid "sample clock"
+msgstr "reloj de muestreo"
+
+msgid " channels' AFC"
+msgstr " canales con AFC"
+
+msgid ", saved "
+msgstr ", guardado "
+
+msgid ", simulated "
+msgstr ", simulado "
+
+msgid "Learned at: "
+msgstr "Aprendido a: "
+
+msgid " C "
+msgstr " C "
+
+msgid "; expects "
+msgstr "; previsto: "
+
+msgid "Warming up"
+msgstr "Calentando"
+
+msgid ": nothing saved until the die"
+msgstr ": no se guarda nada hasta que la temperatura del chip"
+
+msgid " and the sample rate hold"
+msgstr " y la frecuencia de muestreo se mantengan"
+
+msgid " holds"
+msgstr " se mantenga"
+
+msgid " for 10 min. "
+msgstr " durante 10 min. "
+
+msgid "Sample clock: "
+msgstr "Reloj de muestreo: "
+
+msgid "waiting for the board's clock rate"
+msgstr "a la espera de la frecuencia del reloj de la placa"
+
+msgid "timing ("
+msgstr "midiendo ("
+
+msgid " over "
+msgstr " en "
+
+msgid " min"
+msgstr " min"
+
+msgid "(not yet trusted)"
+msgstr "(aún no es fiable)"
+
+msgid " restarts for lost samples"
+msgstr " reinicios por muestras perdidas"
+
+msgid "die "
+msgstr "chip a "
+
+msgid "under 10 min of readings"
+msgstr "menos de 10 min de lecturas"
+
+msgid "moved "
+msgstr "variación de "
+
+msgid " (more than "
+msgstr " (más de "
+
+msgid " C)"
+msgstr " C)"
+
+msgid ", held"
+msgstr ", estable"
+
+msgid "sample rate "
+msgstr "frecuencia de muestreo: "
+
+msgid "timed for "
+msgstr "medida durante "
+
+msgid " (fit started over "
+msgstr " (ajuste reiniciado "
+
+msgid " times)"
+msgstr " veces)"
+
+msgid " ppm"
+msgstr " ppm"
+
+msgid " on "
+msgstr " en "
+
+msgid "no clock"
+msgstr "sin reloj"
+
+msgid ", within "
+msgstr ", con un margen de "
+
+msgid " us"
+msgstr " us"
+
+msgid ", for "
+msgstr ", durante "
+
+msgid " s"
+msgstr " s"
+
+msgid "; the last slot "
+msgstr "; último slot: "
+
+msgid " us off before steering ("
+msgstr " us de desvío antes de corregir ("
+
+msgid " samples slipped or inserted)"
+msgstr " muestras omitidas o insertadas)"
+
+msgid "not plugged in"
+msgstr "sin conectar"
+
+msgid "Receiving"
+msgstr "Recibiendo"
+
+msgid " MHz"
+msgstr " MHz"
+
+msgid ", "
+msgstr ", "
+
+msgid " kS/s, gain "
+msgstr " kS/s, ganancia "
+
+msgid "tuner AGC"
+msgstr "AGC del sintonizador"
+
+msgid " dB"
+msgstr " dB"
+
+msgid " (AGC)"
+msgstr " (AGC)"
+
+msgid "calibrating (tuned to the TX LO)"
+msgstr "calibrando (sintonizado al LO de TX)"
+
+msgid "not yet measured"
+msgstr "aún sin medir"
+
+msgid " kS/s ("
+msgstr " kS/s ("
+
+msgid " errors, "
+msgstr " errores, "
+
+msgid " ms lost"
+msgstr " ms perdidos"
+
+msgid "Samples"
+msgstr "Muestras"
+
+msgid "Samples (simulated)"
+msgstr "Muestras (simuladas)"
+
+msgid "SPI samples"
+msgstr "Muestras SPI"
+
+msgid "USB samples"
+msgstr "Muestras USB"
+
+msgid "input"
+msgstr "entrada"
+
+msgid "channelizer"
+msgstr "canalizador"
+
+msgid "demods"
+msgstr "demoduladores"
+
+msgid "trackers"
+msgstr "seguidores"
+
+msgid " of core 1 (esp-dsp FFT "
+msgstr " del núcleo 1 (FFT de esp-dsp: "
+
+msgid ", FIR "
+msgstr ", FIR: "
+
+msgid "on"
+msgstr "sí"
+
+msgid "off"
+msgstr "no"
+
+msgid "Transmitting"
+msgstr "Transmitiendo"
+
+msgid " (LO "
+msgstr " (LO "
+
+msgid "), gain "
+msgstr "), ganancia "
+
+msgid " write errors"
+msgstr " errores de escritura"
+
+msgid " an RTL-SDR"
+msgstr " un RTL-SDR"
+
+msgid "Tuner ppm"
+msgstr "PPM del sintonizador"
+
+msgid "Slot timing"
+msgstr "Temporización de slots"
+
+msgid " in the window"
+msgstr " en la ventana"
+
+msgid " peers"
+msgstr " peers"
+
+msgid " MQTT / HBlink4"
+msgstr " MQTT / HBlink4"
+
+msgid "Id"
+msgstr "Id"
+
+msgid "Name"
+msgstr "Nombre"
+
+msgid "MHz"
+msgstr "MHz"
+
+msgid "In window"
+msgstr "En ventana"
+
+msgid "RSSI"
+msgstr "RSSI"
+
+msgid "AFC Hz"
+msgstr "AFC Hz"
+
+msgid "Idle"
+msgstr "En reposo"
+
+msgid " dBm"
+msgstr " dBm"
+
+msgid "Port"
+msgstr "Puerto"
+
+msgid "Role"
+msgstr "Función"
+
+msgid "State"
+msgstr "Estado"
+
+msgid "Links"
+msgstr "Enlaces"
+
+msgid "When"
+msgstr "Cuándo"
+
+msgid "From"
+msgstr "De"
+
+msgid "To"
+msgstr "A"
+
+msgid "Radio"
+msgstr "Radio"
+
+msgid "Length"
+msgstr "Duración"
+
+msgid "Signal"
+msgstr "Señal"
+
+msgid " active"
+msgstr " activas"
+
+msgid "No calls yet."
+msgstr "Aún no hay llamadas."
+
+msgid "% BER"
+msgstr "% BER"
+
+msgid "data"
+msgstr "datos"
+
+msgid " blocks"
+msgstr " bloques"
+
+msgid "late entry"
+msgstr "entrada tardía"
+
+msgid "emergency"
+msgstr "emergencia"
+
+msgid "encrypted"
+msgstr "cifrada"
+
+msgid "lost"
+msgstr "perdida"
+
+msgid " UTC"
+msgstr " UTC"
+
+msgid "● live"
+msgstr "● en directo"
+
+msgid " ago"
+msgstr " atrás"
+
+msgid "now"
+msgstr "ahora"
+
+msgid "not tuned"
+msgstr "sin sintonizar"
+
+msgid "RadioFoundry "
+msgstr "RadioFoundry "
+
+msgid " · RadioFoundry"
+msgstr " · RadioFoundry"
+
+msgid "no answer"
+msgstr "sin respuesta"
+
+msgid "up "
+msgstr "activo "
+
+msgid "clock not set"
+msgstr "reloj sin ajustar"
+
+msgid "From "
+msgstr "De "
+
+msgid "Read only here: "
+msgstr "Aquí solo lectura: "
+
+msgid "this program's command line"
+msgstr "la línea de comandos de este programa"
+
+msgid "Upload a new program (the bundle's rdofradio.gz, or rdofradio): it stops, and its supervisor puts the new one in place and starts it."
+msgstr "Suba un programa nuevo (el rdofradio.gz del paquete, o rdofradio). El programa actual se detiene y su supervisor instala el nuevo y lo inicia."
+
+msgid "Not in this build (FreeRTOS run-time stats are off)."
+msgstr "No está en esta compilación (las estadísticas de ejecución de FreeRTOS están desactivadas)."
+
+msgid "Turn the board off? Only its power key turns it on again."
+msgstr "¿Apagar la placa? Solo se vuelve a encender con su tecla de encendido."
+
+msgid "Restart the board?"
+msgstr "¿Reiniciar la placa?"
+
+msgid "Restart the program?"
+msgstr "¿Reiniciar el programa?"
+
+msgid "Erase the record of the last exit?"
+msgstr "¿Borrar el registro de la última salida?"
+
+msgid "Erase the saved core dump?"
+msgstr "¿Borrar el volcado de memoria guardado?"
+
+msgid "uploading "
+msgstr "subiendo "
+
+msgid ")..."
+msgstr ")..."
+
+msgid "A row every "
+msgstr "Una fila cada "
+
+msgid " Hz a bin."
+msgstr " Hz por punto."
+
+msgid "Starting..."
+msgstr "Iniciando..."
+
+msgid " ms; each channel's own, "
+msgstr " ms; el rango propio de cada canal, "
+
+msgid " Zoom "
+msgstr " Zoom "
+
+msgid "x."
+msgstr "x."
+
+msgid "cut: "
+msgstr "recorte: "
+
+msgid " - "
+msgstr " - "
+
+msgid " MHz, nothing received"
+msgstr " MHz, no se recibe nada"
+
+msgid " dBFS"
+msgstr " dBFS"
+
+msgid " (past the channel filter)"
+msgstr " (fuera del filtro del canal)"
+
+msgid "not planned"
+msgstr "sin planificar"
+
+msgid "plan fits"
+msgstr "el plan cabe"
+
+msgid "plan short"
+msgstr "el plan no cabe"
+
+msgid "Internal"
+msgstr "Interna"
+
+msgid " free, "
+msgstr " libres, "
+
+msgid " in one piece"
+msgstr " en un solo bloque"
+
+msgid "DMA"
+msgstr "DMA"
+
+msgid "PSRAM"
+msgstr "PSRAM"
+
+msgid "Margin"
+msgstr "Margen"
+
+msgid " kept for Wi-Fi and lwIP"
+msgstr " reservados para Wi-Fi y lwIP"
+
+msgid " (strict)"
+msgstr " (estricto)"
+
+msgid " spare"
+msgstr " de sobra"
+
+msgid " short"
+msgstr " de menos"
+
+msgid "Planned"
+msgstr "Planificada"
+
+msgid " internal held, "
+msgstr " internos reservados, "
+
+msgid " budgeted, "
+msgstr " presupuestados, "
+
+msgid "Outside the plan"
+msgstr "Fuera del plan"
+
+msgid " (of "
+msgstr " (de "
+
+msgid " free at the plan: budgets, Wi-Fi, lwIP, the rest)"
+msgstr " libres al planificar: presupuestos, Wi-Fi, lwIP y el resto)"
+
+msgid "Claim"
+msgstr "Reserva"
+
+msgid "Bytes"
+msgstr "Bytes"
+
+msgid "In"
+msgstr "En"
+
+msgid "How"
+msgstr "Cómo"
+
+msgid " claims"
+msgstr ": reservas"
+
+msgid " handed over)"
+msgstr " entregados)"
+
+msgid " (not taken)"
+msgstr " (no usada)"
+
+msgid "planned"
+msgstr "planificada"
+
+msgid "refused"
+msgstr "rechazada"
+
+msgid "held"
+msgstr "reservada"
+
+msgid "alloc"
+msgstr "asignada"
+
+msgid "system clock, "
+msgstr "reloj del sistema, "
+
+msgid "Estimated error"
+msgstr "Error estimado"
+
+msgid "Maximum error"
+msgstr "Error máximo"
+
+msgid "Offset"
+msgstr "Desvío"
+
+msgid "Frequency"
+msgstr "Frecuencia"
+
+msgid "The operating system sets this clock (its NTP client); this page only reads it."
+msgstr "El sistema operativo ajusta este reloj (con su cliente NTP); esta página solo lo lee."
+
+msgid "S"
+msgstr "S"
+
+msgid "Server"
+msgstr "Servidor"
+
+msgid "Stratum"
+msgstr "Estrato"
+
+msgid "Refid"
+msgstr "Refid"
+
+msgid "Reach"
+msgstr "Alcance"
+
+msgid "Last rx"
+msgstr "Última rx"
+
+msgid "Delay"
+msgstr "Retardo"
+
+msgid "Jitter"
+msgstr "Jitter"
+
+msgid "Root dist"
+msgstr "Dist. raíz"
+
+msgid "NP"
+msgstr "NP"
+
+msgid "NTP servers (space separated, up to 6; pool.ntp.org counts 3)"
+msgstr "Servidores NTP (separados por espacios, hasta 6; pool.ntp.org cuenta como 3)"
+
+msgid "Poll (s)"
+msgstr "Sondeo (s)"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Set from this browser"
+msgstr "Ajustar con este navegador"
+
+msgid "References"
+msgstr "Referencias"
+
+msgid "Time (UTC)"
+msgstr "Hora (UTC)"
+
+msgid "Source"
+msgstr "Fuente"
+
+msgid "Result"
+msgstr "Resultado"
+
+msgid "Residual"
+msgstr "Residuo"
+
+msgid "In fit"
+msgstr "En el ajuste"
+
+msgid "Rate"
+msgstr "Tasa"
+
+msgid "Die"
+msgstr "Chip"
+
+msgid "Reference"
+msgstr "Referencia"
+
+msgid "Since last reference"
+msgstr "Desde la última referencia"
+
+msgid "Slewing"
+msgstr "Corrección en curso"
+
+msgid "Last offset"
+msgstr "Último desvío"
+
+msgid "RMS offset"
+msgstr "Desvío RMS"
+
+msgid "Skew"
+msgstr "Incertidumbre"
+
+msgid "Holdover, 1 h"
+msgstr "Sin referencia, 1 h"
+
+msgid "Stored frequency"
+msgstr "Frecuencia guardada"
+
+msgid "References / span"
+msgstr "Referencias / intervalo"
+
+msgid "Poll interval"
+msgstr "Intervalo de sondeo"
+
+msgid "Root delay"
+msgstr "Retardo raíz"
+
+msgid "Root dispersion"
+msgstr "Dispersión raíz"
+
+msgid "Polls / no majority"
+msgstr "Sondeos / sin mayoría"
+
+msgid "Outliers ignored"
+msgstr "Valores atípicos ignorados"
+
+msgid "Die temperature"
+msgstr "Temperatura del chip"
+
+msgid "Temperature correction"
+msgstr "Corrección por temperatura"
+
+msgid "Learned at"
+msgstr "Aprendido a"
+
+msgid "slow"
+msgstr "lento"
+
+msgid "fast"
+msgstr "rápido"
+
+msgid "none yet"
+msgstr "ninguno todavía"
+
+msgid "no pulses"
+msgstr "sin pulsos"
+
+msgid "NTP (no server selected)"
+msgstr "NTP (ningún servidor seleccionado)"
+
+msgid "GNSS pulse per second"
+msgstr "Pulso por segundo de GNSS"
+
+msgid "GNSS NMEA time (no pulse)"
+msgstr "Hora NMEA de GNSS (sin pulso)"
+
+msgid "browser clock"
+msgstr "reloj del navegador"
+
+msgid "No NTP servers yet (no network, or none set)"
+msgstr "Aún no hay servidores NTP (sin red o sin configurar)"
+
+msgid "No references yet"
+msgstr "Aún no hay referencias"
+
+msgid "unresolved"
+msgstr "sin resolver"
+
+msgid "Added"
+msgstr "Añadida"
+
+msgid "Deleted"
+msgstr "Eliminada"
+
+msgid "Moved"
+msgstr "Movida"
+
+msgid "Scanning..."
+msgstr "Buscando..."
+
+msgid "Failed: "
+msgstr "Error: "
+
+msgid "Not applied: the clock follows NTP"
+msgstr "No se aplicó: el reloj sigue a NTP"
+
+msgid "Set from this browser (±"
+msgstr "Ajustado con este navegador (±"
+
+msgid " ms)"
+msgstr " ms)"
+
+msgid "Residuals show once the rate is fitted (about 10 min of references)"
+msgstr "Los residuos aparecen cuando se ha ajustado la tasa (unos 10 min de referencias)"
+
+msgid " + "
+msgstr " + "
+
+msgid " more"
+msgstr " más"
+
+msgid " pulses, last "
+msgstr " pulsos, último: "
+
+msgid " ago; "
+msgstr " atrás; "
+
+msgid " out of step, "
+msgstr " fuera de ritmo, "
+
+msgid " unnumbered"
+msgstr " sin numerar"
+
+msgid " numbered by GNSS"
+msgstr " numerados por GNSS"
+
+msgid "last "
+msgstr "último: "
+
+msgid " ms after the pulse"
+msgstr " ms después del pulso"
+
+msgid " references"
+msgstr " referencias"
+
+msgid "(min "
+msgstr "(mín. "
+
+msgid " outlier "
+msgstr " valor atípico "
+
+msgid "Saved"
+msgstr "Guardado"
+
+msgid "Priority"
+msgstr "Prioridad"
+
+msgid "Password"
+msgstr "Contraseña"
+
+msgid "Network name"
+msgstr "Nombre de la red"
+
+msgid "hidden"
+msgstr "oculta"
+
+msgid "Add"
+msgstr "Añadir"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Delete"
+msgstr "Eliminar"
+
+msgid "Connected"
+msgstr "Conectado"
+
+msgid "to "
+msgstr "a "
+
+msgid "Not connected"
+msgstr "Sin conexión"
+
+msgid "Setup access point "
+msgstr "Punto de acceso de configuración "
+
+msgid " is on ("
+msgstr " activo ("
+
+msgid "(hidden)"
+msgstr "(oculta)"
+
+msgid "set"
+msgstr "definida"
+
+msgid "open"
+msgstr "abierta"
+
+msgid "No networks yet: add one below"
+msgstr "Aún no hay redes: añada una abajo"
+
+msgid "in the list"
+msgstr "en la lista"
+
+msgid "Nothing in sight"
+msgstr "Ninguna red a la vista"
+
+msgid "No scan yet"
+msgstr "Aún no se ha buscado"
+
+msgid "ago"
+msgstr "atrás"
+
+msgid "lost: "
+msgstr "perdida: "
+
+msgid "None"
+msgstr "Ninguno"
+
+msgid "set (blank keeps it)"
+msgstr "definida (en blanco se conserva)"
+
+msgid "open (blank)"
+msgstr "abierta (en blanco)"
+
+msgid "Delete "
+msgstr "Eliminar "
+
+msgid "Security"
+msgstr "Seguridad"
+
+msgid "What"
+msgstr "Qué"
+
+msgid "In sight and recent failures"
+msgstr "A la vista y fallos recientes"
+
+msgid "Scan"
+msgstr "Buscar"
+
+msgid "not seen"
+msgstr "no vista"
+
+msgid "to"
+msgstr "a"
+
+msgid "channel"
+msgstr "canal"
+
+msgid " is on (http://192.168.4.1/)"
+msgstr " activo (http://192.168.4.1/)"
+
+msgid "secured"
+msgstr "protegida"
+
+msgid " peers registered"
+msgstr " peers registrados"
+
+msgid "Waiting"
+msgstr "Esperando"
+
+msgid "for "
+msgstr "por "
+
+msgid " to be plugged in"
+msgstr " (sin conectar)"
+
+msgid "the radio"
+msgstr "la radio"
+
+msgid "an RTL-SDR"
+msgstr "un RTL-SDR"
+
+msgid "Free"
+msgstr "Libre"
+
+msgid "Memory free"
+msgstr "Memoria libre"
+
+msgid "Process memory"
+msgstr "Memoria del proceso"
+
+msgid "Budget"
+msgstr "Presupuesto"
+
+msgid "Device"
+msgstr "Dispositivo"
+
+msgid "More fields"
+msgstr "Más campos"
+
+msgid "Modem"
+msgstr "Módem"
+
+msgid "system clock"
+msgstr "reloj del sistema"
+
+msgid "no peer: not on an HBlink network"
+msgstr "sin peer: no está en una red HBlink"
+
+msgid " received"
+msgstr " recibidas"
+
+msgid "sending"
+msgstr "enviando"
+
+msgid "Repeater"
+msgstr "Repetidor"
+
+msgid " C"
+msgstr " C"
+
+msgid " C, "
+msgstr " C, "
+
+msgid " PSRAM"
+msgstr " PSRAM"
+
+msgid " internal, "
+msgstr " interna, "
+
+msgid " resent, "
+msgstr " reenviadas, "
+
+msgid " ignored, "
+msgstr " ignoradas, "
+
+msgid " given up, "
+msgstr " abandonadas, "
+
+msgid " refused)"
+msgstr " rechazadas)"
+
+msgid ", listening"
+msgstr ", a la escucha"
+
+msgid ", scanning"
+msgstr ", escaneando"
+
+msgid ")"
+msgstr ")"
+
+msgid "; "
+msgstr "; "
+
+msgid ", MQTT "
+msgstr ", MQTT "
+
+msgid ", SCTP "
+msgstr ", SCTP "
+
+msgid " (RTT "
+msgstr " (RTT "
+
+msgid "(both on USB: whichever is plugged in runs)"
+msgstr "(ambos por USB: funciona el que esté conectado)"
+
+msgid "(setup access point on)"
+msgstr "(punto de acceso de configuración activo)"
+
+msgid "(not taken)"
+msgstr "(no usada)"
+
+msgid "Board"
+msgstr "Placa"
+
+msgid "Program"
+msgstr "Programa"
+
+msgid "Slot"
+msgstr "Slot"
+
+msgid "DSP load"
+msgstr "Carga del DSP"
+
+msgid " dB, "
+msgstr " dB, "
+
+msgid "RF: heard on the air (SDR, radio or repeater). NET: from the network, sent out over RF."
+msgstr "RF: oído en el aire (SDR, radio o repetidor). NET: de la red, emitido por RF."
+
+msgid "Each task's core, priority and share of a core since the last load."
+msgstr "Núcleo, prioridad y uso de un núcleo de cada tarea desde la última carga."
+
+msgid "Upload an app image (.bin): the board writes it to the other slot and restarts into it."
+msgstr "Suba una imagen de la aplicación (.bin). La placa la escribe en la otra partición y reinicia con ella."
+
+msgid "The self-test runs a built-in 0.6 s recording through the SDR receiver and checks it against the expected output (no dongle needed). The USB spike measures how much of the RTL-SDR's stream Full Speed USB delivers at 288, 250 and 240 kS/s (the dongle must be in). Both restart the board; the results show here and in the log."
+msgstr "La autoprueba pasa una grabación integrada de 0,6 s por el receptor SDR y la compara con el resultado esperado (no hace falta ningún receptor USB). La prueba de USB mide qué parte del flujo del RTL-SDR entrega el USB Full Speed a 288, 250 y 240 kS/s (el receptor USB debe estar conectado). Ambas reinician la placa; los resultados aparecen aquí y en el registro."
+
+msgid "The tuner's span (or, where only channels are received, each channel's own), averaged over each row; the bands are the channels. dBFS at the configured gain. Scroll or pinch to zoom, drag to pan, double-click for the whole span; keys - + zoom, [ ] pan. Wide spans with nothing received are cut out (torn edges, the width hidden written between; the break button turns that off); each channel shows 12 kHz either side, dimmed past its filter's cutoff, and channels that close make one strip."
+msgstr "El rango del sintonizador (o el de cada canal, si solo se reciben canales), promediado en cada fila; las bandas son los canales. dBFS con la ganancia configurada. Desplácese o pellizque para ampliar, arrastre para mover y haga doble clic para ver todo el rango; teclas: - + amplían y [ ] mueven. Los tramos anchos en los que no se recibe nada se recortan (con bordes rasgados y el ancho oculto escrito entre ellos; el botón de recorte lo desactiva). Cada canal muestra 12 kHz a cada lado, atenuados más allá del corte de su filtro, y los canales próximos forman una sola franja."
+
+msgid "A box config in JSON, version 3: name, id, callsign, location, defaults, devices, frequencies, apps, networks and policies. Every unit it makes runs: a repeater app, an SFR or DCDM frequency, a device that transmits on simplex frequencies, an SDR that hears; two units that transmit and one SDR at most. On a modem: type, port {uart, tx, rx} or {usb, serial, usb_port} (to tell two on a hub apart), hears and transmits. On the SDR: driver, rx {rate, gain_db}, usb {transfers, transfer_kb}, dsp_cores (1 or 2); an RTL-SDR's rate is 288000 or 240000 on a board. At the top: oled {sda, scl}; web_hosts, more names this page answers to besides its address and local names (\"gw.example.org\"). A modem on USB and an SDR both run: whichever is plugged in runs, unless \"usb_hub\": true. Comments are fine. It's checked before it's saved. The Wi-Fi networks and the NTP servers show as wifi {networks} and ntp {servers, poll_s}: passwords never leave the board, so a network without a \"password\" keeps the one it has (add \"password\" to set one)."
+msgstr "Una configuración en JSON, versión 3: name, id, callsign, location, defaults, devices, frequencies, apps, networks y policies. Funcionan todas las unidades que define: una aplicación de repetidor, una frecuencia SFR o DCDM, un dispositivo que transmite en frecuencias símplex, un SDR que recibe; como máximo, dos unidades que transmitan y un SDR. En un módem: type, port {uart, tx, rx} o {usb, serial, usb_port} (para distinguir dos en un hub), hears y transmits. En el SDR: driver, rx {rate, gain_db}, usb {transfers, transfer_kb}, dsp_cores (1 o 2); en una placa, el rate de un RTL-SDR es 288000 o 240000. En el nivel superior: oled {sda, scl}; web_hosts, más nombres a los que responde esta página además de su dirección y sus nombres locales (\"gw.example.org\"). Un módem por USB y un SDR: funciona el que esté conectado, salvo con \"usb_hub\": true. Se admiten comentarios. La configuración se comprueba antes de guardarse. Las redes Wi-Fi y los servidores NTP aparecen como wifi {networks} y ntp {servers, poll_s}: las contraseñas nunca salen de la placa, así que una red sin \"password\" conserva la que tiene (añada \"password\" para definir una)."
+
+msgid "status"
+msgstr "estado"
+
+msgid "settings as resolved"
+msgstr "ajustes ya resueltos"
+
+msgid "log"
+msgstr "registro"
+
+msgid "export"
+msgstr "exportar"
+
+msgid "last heard"
+msgstr "últimas llamadas"
+
+msgid "live"
+msgstr "en directo"
+
+msgid " s ago"
+msgstr " s atrás"
+
+msgid "Settings: a box config in JSON, version 3: every unit it makes runs (see docs/spec/fw/config-v3.md)."
+msgstr "Ajustes: una configuración en JSON, versión 3, en la que funcionan todas las unidades que define (véase docs/spec/fw/config-v3.md)."
+
+msgid "RadioFoundry Gateway"
+msgstr "RadioFoundry Gateway"
+
+msgid "RF"
+msgstr "RF"
+
+msgid "NET"
+msgstr "NET"
+
+msgid " ms"
+msgstr " ms"
+
+msgid "MQTT / HBlink4"
+msgstr "MQTT / HBlink4"
+
+msgid "* selected, + combined, x falseticker (outside the majority), ~ delay spike (skipped this poll), ? no usable reply, - unresolved or a duplicate address. Offset: last sample minus this clock (+ = behind). Reach: the last 8 polls, octal."
+msgstr "* seleccionado, + combinado, x descartado (fuera de la mayoría), ~ pico de retardo (omitido en este sondeo), ? sin respuesta útil, - sin resolver o dirección duplicada. Desvío: última muestra menos este reloj (+ = atrasado). Alcance: los últimos 8 sondeos, en octal."
+
+msgid "GNSS PPS"
+msgstr "PPS de GNSS"
+
+msgid "GNSS NMEA"
+msgstr "NMEA de GNSS"
+
+msgid "The board joins the highest priority network in sight (the stronger signal among equals) and falls back down the list. Moving a network renumbers the priorities in the new order. A blank password keeps the stored one when editing, and means an open network when adding."
+msgstr "La placa se conecta a la red a la vista con mayor prioridad (entre iguales, la de señal más fuerte) y, si falla, sigue bajando por la lista. Al mover una red, las prioridades se renumeran en el nuevo orden. Al editar, una contraseña en blanco conserva la guardada; al añadir, indica una red abierta."
