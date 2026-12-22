@@ -134,6 +134,7 @@ What runs:
 | `rdof_radio_utc_tests`, `pluto_bundle`, `pluto_usb_serial_tests` | rdofradio's UTC slot timing; the Pluto bundle's `run.sh` and `install.sh` (needs `xz`); `run.sh` giving a USB radio to the generic usb-serial driver |
 | `rdof_memplan_tests`, `rdof_parrot_tests`, `rdof_mssim_tests`, `rdof_lastheard_tests`, `rdof_pffft_tests` | the memory plan, the parrot, the confirmed-data responder, Last heard, pffft against the built-in FFT |
 | `js_netclock`, `js_wifilist` | the page scripts parse (Node) |
+| `rdof_i18n_tests`, `rdof_weblang_js_tests`, `rdof_weblang_packs_tests`, `rdof_weblang_en_tests` | the page's languages: `tools/i18n.py` on good and bad catalogs and the repo's own (Python); the picker and the packs' script as built (Node); a server with packs, and one in English only |
 | `netclock`, `netclock_posix`, `wifilist`, `gnss`, `tinysctp_*`, `lr2021*` | the components' own ([components/](../components/)) |
 
 With libiio, three more check rdofradio's refusals before it opens a device (`rdofradio_listen_refuses_tx`,
@@ -370,6 +371,7 @@ transmitter). One image, one settings document, one page.
 | `CONFIG_RDOF_MQTT`, `_RAW`, `_TLS` | y, y, n (y in `16mb`) | esp-mqtt; raw bursts on `.../raw`; TLS with the CA bundle |
 | `CONFIG_MQTT_PROTOCOL_5` (esp-mqtt's) | y | MQTT 5 and topic aliases, falling back to 3.1.1 |
 | `CONFIG_RDOF_WEB_FULL` | y | the full page; off: a settings form only. Both carry the Wi-Fi and clock sections |
+| `CONFIG_RDOF_WEB_LANGS` | `all` | the page's languages besides English: `all`, `none` or codes (`"zh es"`), from the catalogs in `esp_idf/main/web/lang` ([translating.md](translating.md)). Each is a gzipped pack in flash, no RAM |
 | `CONFIG_RDOF_OTA` | y | image upload from the page; needs two OTA slots |
 | `CONFIG_RDOF_SOFTAP` | y | the setup access point |
 | `CONFIG_RDOF_GNSS_EN_GPIO`, `_LEVEL` | -1 (48, 0 in `w12`) | a GNSS receiver's power switch; its PPS goes to netclock (`CONFIG_NETCLOCK_PPS_GPIO`, 41 in `w12`) |
@@ -1595,6 +1597,8 @@ a host tool ([hostweb/README.md](../hostweb/README.md)). Build with `-DRDOF_HOST
 - The API is the firmware's code (`rdof/webapi.h`): `/api/status`, `/api/lastheard`, `/api/log`, with the hooks
   `/api/config`, `/api/resolved`, `/api/restart` and `/api/ota`; `501 not on this platform` for the rest.
 - The status's `caps` say what the server has, and the page hides the rest.
+- `-DRDOF_WEB_LANGS=` picks the page's languages besides English: `all` (the default), `none` or codes
+  ([translating.md](translating.md)). A build with one needs Python 3.
 - A POST (or any method but GET, HEAD and OPTIONS) whose `Origin` isn't the server's own host answers 403, as on
   the board; requests without an `Origin` are unchanged.
 
@@ -1614,7 +1618,8 @@ once less than an erase block (64 KB) is free past them (2026-11-29: an image th
 A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make room, the Pluto build leaves out the
 no-RF test simulators (`--sim-sdr`, `--sim-ext`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them) and the bench's
 measure op (`RDOF_PLUTO_MEAS`). It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
-(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
+(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off. The page is in English only:
+`RDOF_PLUTO_LANGS="zh"` adds a language ([translating.md](translating.md)).
 
 **Run** from `/tmp` (RAM):
 

@@ -20,6 +20,8 @@ build/rel/rdofradio ... --web 8080          # http://127.0.0.1:8080/
 - `/`, `/netclock.js`, `/wifilist.js`: the firmware's own files (`esp_idf/main/web/index.html` and the two
   components' scripts), embedded at build time by `embed.cmake`, not copied. The page loads the two scripts only
   when the status says the server has them, so here it doesn't.
+- `/lang/<code>.js`: a language pack of the page, sent gzipped, for each language of the build's `RDOF_WEB_LANGS`
+  (`all` by default; `none`: English only, no picker). [translating.md](../docs/translating.md).
 - The shared routes (`rdof_webapi_handle`):
   - `GET /api/status` (below).
   - `GET /api/lastheard` and `GET /api/log`: the last heard list and a 64 KB log ring.
@@ -109,7 +111,7 @@ without `caps` is firmware with everything. Here:
 `RDOF_HOST_WEB=ON` links `rdof_hostweb` into `rdofradio` and defines `RDOF_HOST_WEB` for it (`sdr/cli/tools.cmake`),
 which turns on `--web [ADDR:]PORT`.
 
-`rdof_hostweb_tests` always builds and runs under ctest. To try the page with no radio:
+`rdof_hostweb_tests` always builds and runs under ctest, as do `rdof_weblang_*_tests` (the language packs). To try the page with no radio:
 
 ```sh
 cmake -S host-tests -B build/web -DRDOF_HOST_WEB=ON && cmake --build build/web
