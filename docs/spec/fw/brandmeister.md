@@ -270,7 +270,7 @@ Tests:
   with the results written here. For the first build, in order: rdofradio as one simplex hotspot (a spare 9-digit
   hotspot ID) with the bench's radios (parrot 9990, a TG, a private call, an SMS to 262993); then two simplex
   logins at once; then a W12; then a repeater (a duplex login: slots `3`, its RX and TX).
-- **DMO slot bit (2026-12-07):** an ESP32-S3 simplex hotspot on port 62030. With uplink forced to slot 2, SelfCare
+- **DMO slot bit:** an ESP32-S3 simplex hotspot on port 62030. With uplink forced to slot 2, SelfCare
   static TG 91 on slot 0 had downlink, but keyed talkgroups filed as dynamics on slot 1/2 with no usable auto-static.
   Clearing the DL5DI slot bit made keyed TGs auto-static on slot 0 and brought network audio back.
 
