@@ -8810,18 +8810,25 @@ static void mm_tracker_init(void)
 }
 
 /* The modem idle and its transmitter off before it's tuned. Another run may have left it keyed (this one's restart, a
- * crash), and SET_FREQ while keyed leaves it sending nothing, with every reply as if it did (tier3-hat.md H15). */
+ * crash). A quick restart left it sending nothing, with every reply as if it did: likely SET_FREQ while keyed, not
+ * proven (tier3-hat.md H15). */
 #define MM_UNKEY_S 2.0
 static bool mm_unkey(void)
 {
-    const double end = now_s() + MM_UNKEY_S;
+    const double t0 = now_s(), end = t0 + MM_UNKEY_S;
+    bool keyed = false;
     rdof_mmdvm_status_t st = {0};
     bool known = false;
     rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE); /* refused by one not set up yet: it isn't keyed */
     while (!stop && !P.gone && now_s() < end) {
         known = rdof_modem_status(&R.client, &st) || known;
-        if (known && !st.transmitting)
+        if (known && !st.transmitting) {
+            if (keyed)
+                fprintf(stderr, "modem: it was still keyed, off the air %.0f ms after it was set idle\n",
+                        (now_s() - t0) * 1e3);
             return true;
+        }
+        keyed = keyed || known;
         p_sleep(NULL, 10);
     }
     snprintf(R.client.error, sizeof R.client.error, known ? "it stays keyed" : "no status reply");
