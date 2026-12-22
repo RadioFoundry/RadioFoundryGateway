@@ -361,6 +361,12 @@ and a third, per timeslot since the last report (each window starts over):
 - `TSn aired -4..+4: a b c d e, its own N, write to air A-B ms; AT 0/1 N/M; depth 0..3+ a b c d (space S-T); ...;
   short LC cycles N as written, N a cycle late, N Null, N else; N alike`
 
+and what a radio had to decode, against its own count of CSBKs (`a receiver` lines only with one open):
+
+- `sent TS1 N CSBKs (N Alohas), N bad, N idle, N else; TS2 ...`, `a receiver decoded TS1 ...` in the same form, and
+  `a receiver hears it X Hz off (A to B), deviation D Hz (A to B), L dBFS, N sync bit errors in N bursts`. The offset is
+  on the receiver's crystal as corrected.
+
 "aired" counts the matched bursts two slot pairs or more early, a pair early, on their slot, a pair late, two or more
 late; "depth" the status polls by queue depth, with the raw free space; the short LC cycles are joined from the
 receiver's CACH rows and checked against the one written for that cycle; "alike" counts matches among alike bursts

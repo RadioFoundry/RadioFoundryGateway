@@ -56,6 +56,10 @@ for l in log log2 log3; do
     grep "carrier 1 (modem): [0-9]* written, .* grids" "$D/$l" | sed 's/.*(modem): //' | awk -v l=$l '
         { n = 1; w = $1; ok = $3; off = $7 + $9 + $11; g = $17; print l ": " $0 }
         END { if (!n || w < 400 || ok + 12 < w || off > w / 100) { print "FAIL: " l ": bursts not on their slots"; exit 1 } }' || fail=1
+    # every CSBK sent on the TSCC decodes off the air
+    grep -A1 "(modem): sent TS1" "$D/$l" | awk -v l=$l '
+        /sent TS1/ { s = $7 } /decoded TS1/ { n++; if ($9 + 4 < s || $13 > 0 || s < 50) bad = 1 }
+        END { if (!n || bad) { print "FAIL: " l ": CSBKs sent and decoded differ"; exit 1 } }' || fail=1
     # the modem's real air time against the status's
     grep "a receiver heard" "$D/$l" | awk -v l=$l '
         { for (i = 1; i <= NF; i++) { if ($i == "heard") n += $(i + 1); if ($i == "ours:") o += $(i + 1);

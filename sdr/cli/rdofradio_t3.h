@@ -138,7 +138,7 @@ void rdofradio_t3_hat_sim_stop(void);
 bool rdofradio_t3_on(void);
 /* A burst the receiver heard on its channel c: carrier 1's inbound (the modem places it), carrier 2's (the split's
  * RX half), else nothing. */
-void rdofradio_t3_heard(int c, const rdof_sdr_burst_t *b);
+void rdofradio_t3_heard(int c, const rdof_sdr_burst_t *b, double cfo_hz); /* cfo_hz: its carrier off channel c */
 /* The main loop's: messages in, timers, the link. */
 void rdofradio_t3_poll(void);
 /* The main loop's, after carrier 1's pull (rdof_sdrmodem_pull_iq of the modem given to start, n samples from pos into

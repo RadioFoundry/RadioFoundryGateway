@@ -5274,7 +5274,8 @@ static void on_burst(void *ctx, int c, const rdof_sdr_burst_t *b, double t)
 {
 #ifdef RDOF_TIER3
     if (rdofradio_t3_on()) /* carrier 1's inbound (the TSCC's), carrier 2's */
-        rdofradio_t3_heard(c, b);
+        rdofradio_t3_heard(c, b, rdof_sdr_rx_correction_at(&R.rx, c, b->position + RDOF_AFC_AT) + b->freq_offset_hz -
+                                     xtal_base_hz(c));
 #endif
     pthread_mutex_lock(&BT.mu);
     if (BT.active && c == BT.heard_ch)
