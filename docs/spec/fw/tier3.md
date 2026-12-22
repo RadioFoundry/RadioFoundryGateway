@@ -1632,7 +1632,7 @@ dropped, setups answered, activations, unlinks, and the talkgroups on each slot.
 
 Not built: packet data and short data through the master; ALS; a radio's late entry onto a slot whose talkgroup is
 already keyed. Tests: `host-tests/e2e_t3_bm.sh` (two sites on fakebm; the rules keep TG 2 and 9 off it),
-`e2e_t3_bm_mqtt.sh` (both networks), `e2e_t3_hat_bm.sh` (the duplex hotspot example).
+`e2e_t3_bm_mqtt.sh` (both networks), `e2e_t3_hat_bm.sh` (the duplex hotspot example, no SDR).
 
 **On the real master (2026-11-20, master 3102, a hotspot login with no static talkgroups, one simulated radio on a
 real radio ID, no RF).** The header-and-terminator key-up activates a dynamic talkgroup: TG 91's traffic came down
@@ -1848,9 +1848,9 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
 - The trunk's slot k is the UTC slot number, floor(UTC ms / 30). Carrier A's modem slots are moved onto it by an even
   offset taken at the first slot the modem asks for (again if its slots restart), so the modem's TS1 is LCN 0. The
   carriers aren't slot-synchronized (`site_sync` 0: the payload warm-up).
-- `--tier3 FILE` with `--mmdvm PORT`: a one-carrier site out of a stock duplex MMDVM modem, an SDR receiver hearing
-  its out and in; the trunk's slots follow the modem's own clock, placed by when each burst is written (inside the
-  lead windows that set each CACH's AT), the modem keyed once by a write and held by `GET_STATUS` every 250 ms
+- `--tier3 FILE` with `--mmdvm PORT`: a one-carrier site out of a stock duplex MMDVM modem, alone or with an
+  SDR receiver hearing its out and in; the trunk's slots follow the modem's own clock, placed by when each burst is written (inside the
+  lead windows that set each CACH's AT), the modem keyed once by a write and held by `GET_STATUS`
   ([tier3-hat.md](tier3-hat.md)).
 - Carrier B, the first build's second carrier, is a split TX half on its radio's port (`rdof/sdr/t3split.h`,
   `rust/src/t3split.rs`): one split of `rdof_sdrsplits` with the SDR's receiver as its RX half. Before the receiver
@@ -2197,7 +2197,8 @@ Hardware setups:
 | Setup | Sim | Hardware |
 |---|---|---|
 | The SDR site | yes | yes |
-| A stock duplex modem as a one-carrier site (tier3-hat.md) | yes | yes, with limits: the radio decodes 1.4 TSCC blocks a second there (8 on the SDR site) and sends each registration twice |
+| A stock duplex modem as a one-carrier site, an SDR receiving (tier3-hat.md) | yes | yes, with limits: the radio decodes 1.4 TSCC blocks a second there (8 on the SDR site) and sends each registration twice |
+| A stock duplex modem alone, no SDR (tier3-hat.md 3.7) | yes, end to end | no |
 | Two split TX halves for the two carriers, the SDR receiving | yes, end to end | no |
 | One split TX half and one split RX half, no SDR | yes, end to end | no |
 | Standby controller (6.2) | yes: two controllers on a local broker through a crash and a hung broker | no |
@@ -2219,5 +2220,5 @@ availability check before a short data download or poll (3.15).
 - mqtt-net's keys still use the old name: `info`'s `trunk` object, a path's `"trunk": true`, `status`'s `trunk`.
   They are shared with the network services.
 - On the modem site a radio decodes few TSCC blocks and sends each registration twice (13.2).
-- Not on air yet: carrier B on a split radio, the all-split and two-radio sites, three or four SDR carriers, kill,
-  full-duplex calls, the standby controller; the MD-380's rate 3/4 trellis start state.
+- Not on air yet: a duplex modem with no SDR, carrier B on a split radio, the all-split and two-radio
+  sites, three or four SDR carriers, kill, full-duplex calls, the standby controller; the MD-380's rate 3/4 trellis start state.

@@ -4,8 +4,9 @@
 # No RF: a one-carrier Tier III site on a stock duplex MMDVM modem alone, no SDR (tier3-hat.md 3.7), the modem
 # simulated (--mmdvm sim-hat: 3.6 ppm fast). The slot grid comes from its GET_STATUS, and what the air MSs send reaches
 # the site only as the modem's own reports. Three runs at once: registration, a group and an individual call on TS2; the
-# composite TSCC (tier3.md 3.19), a second call on TS1; and late entry on that lent slot (as e2e_t3_late.sh). Where the simulated modem really sent each
-# burst is checked against where its status said (the "a receiver heard" lines): all on their slots.
+# composite TSCC (tier3.md 3.19), a second call on TS1; and late entry on that lent slot (as e2e_t3_late.sh). Where
+# the simulated modem really sent each burst is checked against where its status said (the "a receiver heard" lines):
+# all on their slots.
 #
 #   sh host-tests/e2e_t3_hat_alone.sh <dir with rdofradio>
 set -u
