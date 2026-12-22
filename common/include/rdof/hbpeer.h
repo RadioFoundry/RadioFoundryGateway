@@ -120,9 +120,9 @@ bool rdof_hb_peer_tick(rdof_hb_peer_t *p, double now, rdof_hbp_event_t *ev);
 size_t rdof_hb_peer_packet(const rdof_hb_peer_t *p, uint8_t out[RDOF_HB_OUT_MAX]);
 /* RPTCL (a login, on shutdown) into out; 0 without a login. */
 size_t rdof_hb_peer_close_packet(const rdof_hb_peer_t *p, uint8_t out[RDOF_HB_CLOSE_MAX]);
-/* What goes up for d (*n bytes): d itself, or a DMRD copied into tmp (and *n set): from a simplex login (slots '4'
-   in its config) with its slot set to 2, the slot a simplex hotspot's calls use both ways on BrandMeister; from a
-   dl5di login in that dialect's 53 bytes. */
+/* What goes up for d (*n bytes): d itself, or a DMRD copied into tmp (and *n set). A simplex login (slots '4'):
+   dl5di clears the slot bit (BrandMeister DMO / SelfCare slot 0); otherwise forces slot 2 (HBlink-style). A dl5di
+   login is also rewritten to that dialect's 53-byte DMRD. */
 const uint8_t *rdof_hb_peer_up(const rdof_hb_peer_t *p, const uint8_t *d, size_t *n, uint8_t tmp[RDOF_HB_OUT_MAX]);
 /* What the gateway takes for a packet from the master (after rdof_hb_peer_received said RDOF_HBP_PACKET): d itself,
    or, from a dl5di login, its DMRD as 55 bytes in tmp (*n set; BER and RSSI 0) with a stream ID of our own when the

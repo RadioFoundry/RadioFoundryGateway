@@ -265,8 +265,13 @@ const uint8_t *rdof_hb_peer_up(const rdof_hb_peer_t *p, const uint8_t *d, size_t
     if (!simplex && !p->dl5di)
         return d;
     memcpy(tmp, d, *n);
-    if (simplex)
-        tmp[15] |= 0x80;
+    if (simplex) {
+        /* DL5DI DMO: slot bit unset (BrandMeister wiki). HBlink masters: slot 2. */
+        if (p->dl5di)
+            tmp[15] &= (uint8_t)~0x80;
+        else
+            tmp[15] |= 0x80;
+    }
     if (p->dl5di) {
         tmp[15] = rdof_dmrd_flags_to_dl5di(tmp[15]);
         *n = RDOF_DMRD_DL5DI_LEN; /* no BER, RSSI */
