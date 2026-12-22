@@ -8810,8 +8810,7 @@ static void mm_tracker_init(void)
 }
 
 /* The modem idle and its transmitter off before it's tuned. Another run may have left it keyed (this one's restart, a
- * crash). A quick restart left it sending nothing, with every reply as if it did: likely SET_FREQ while keyed, not
- * proven (tier3-hat.md H15). */
+ * crash), and set up while keyed it sends nothing, with every reply as if it did (tier3-hat.md H15). */
 #define MM_UNKEY_S 2.0
 static bool mm_unkey(void)
 {

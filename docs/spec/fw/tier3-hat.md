@@ -123,15 +123,16 @@ receiver's own latency.
   the rest one pair early (the queue stayed a burst deeper). Written only once the clock is past key-up + 0.75 s
   and 80 ms ahead of the slot (`OB_LEAD48`), every burst aired in its slot: 7 of 7 runs, 36-54 call bursts each, on
   TS1 and TS2, each record's time within 1 ms of the burst heard.
-- **H15, a quick restart.** A site restarted with no pause was off the air, 6 of 6 runs on two builds, while its status
-  replies showed it keyed and taking every burst on time. Started 1 s or more after the stop, it was on the air each
-  time (5 of 5). The slot clock read 190 to 204 ppm fast in the 3 silent runs that lasted 69 s or more. The other 3
-  lasted 22 to 35 s, too short for a report to have a figure (it reads +0.00 for the first 60 s). A later silent run
-  read 112 to 128 ppm; runs on the air read -5 to 17. No silent run with a right clock has been seen.
+- **H15 (2026-12-22), set up while keyed.** `SET_FREQ`, `SET_CONFIG` and `SET_MODE` sent while the modem is still keyed
+  from another run leave it with nothing on the air, while its status replies show it keyed and taking every burst on
+  time. 18 starts of a build without the wait in 3.7, in mixed order: set up 0.12 to 0.70 s after the old run's end,
+  with the old carrier still up, 6 of 6 were silent; set up 1.18 s or more after it, with the carrier gone, 12 of 12
+  were on the air. The old carrier dropped about 1.1 s after the run's end, as the watchdog would have it (E1). Before
+  that, 6 of 6 restarts with no pause were silent on two builds, and 5 of 5 with 1 s or more were on the air.
 
-  Read again: the likely cause, not proven, is that the modem was tuned while still keyed from the run before. In the
-  later silent run 2.13 s went by between the old run's end and the set-up, longer than the watchdog is expected to
-  take (E1, not measured), so that may not be all of it.
+  The slot clock was the only difference in the reports: 92 to 204 ppm fast in every silent run long enough to
+  tell, -5 to 17 on the air. A report reads +0.00 for the first 60 s, as no figure is known yet. No silent run with a
+  right clock has been seen. Which of the three commands does it isn't known.
 
 ### 2.2 Expected
 
@@ -319,11 +320,12 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   that stays keyed is an error. A clean stop leaves it unkeyed. Checked on the simulated modem only.
 - **A transmitter that isn't running** (H15) can show only in the slot clock: over 60 ppm off by more than the bounds
   leave open. It is measured against the host's clock and against one nothing slews, and the nearer counts, as either
-  can be off by itself. Setting the modem up again ends the calls going on, so it takes two such measurements in a row,
-  with no reading in both: about 1 minute at 204 ppm and 2 to 3 at 112 on the simulated modem (7 and 20 on a serial
-  adapter that hands over bytes every 16 ms). The site says so at each, and sets the modem up again at most twice in a row. One that isn't
-  running with its slot clock right would go unnoticed: the status replies say keyed and every burst is taken on time.
-  Nor can a transmitter that runs into a broken amplifier or antenna be told from the modem's replies.
+  can be off by itself. Setting the modem up again ends the calls going on, so it takes two such measurements in a
+  row, with no reading in both: about 1 minute at 204 ppm, 2 to 3 at 112 and 4 at 92 on the simulated modem (7, 20 and
+  32 on a serial adapter that hands over bytes every 16 ms). The site says so at each, and sets the modem up again at
+  most twice in a row. One that isn't running with its slot clock right would go unnoticed: the status replies say
+  keyed and every burst is taken on time. Nor can a transmitter that runs into a broken amplifier or antenna be told
+  from the modem's replies.
 - **A modem that fails.** No status for 1.5 s counts as unkeyed. Not keyed for 4 s (it started over, or its
   settings are gone), the site sets it up again and places its slots anew, and a call going on then ends. A modem whose
   port goes away ends `rdofradio` with an error; its service starts it again.

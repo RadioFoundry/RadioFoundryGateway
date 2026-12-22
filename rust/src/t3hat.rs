@@ -2920,14 +2920,14 @@ mod tests {
     fn alone_a_dead_transmitter_shows_in_the_clock() {
         // the least and the most a silent modem's clock was off (H15), and one on the air as far off as any was
         for (seed, tick) in [(1, 0.0), (2, 0.0), (4, 0.0), (5, 0.0), (3, 0.016)] {
-            for (ppm, dead) in [(3.6, false), (17.0, false), (112.0, true), (204.0, true)] {
+            for (ppm, dead) in [(3.6, false), (17.0, false), (92.0, true), (112.0, true), (204.0, true)] {
                 let mut b = Alone::new(3.6, seed);
                 b.tick = tick;
                 b.s.set_dead(dead);
                 b.s.set_ppm(ppm);
                 // a slow adapter's wide bounds take many minutes to tell it
                 let (mut w, mut told) = (Vec::new(), 0);
-                for t in 1..=if tick > 0.0 { 2400 } else { 300 } {
+                for t in 1..=if tick > 0.0 { 4800 } else { 600 } {
                     b.run(1.0, &|_| 0);
                     match b.h.watch() {
                         Watch::Unknown => {}
