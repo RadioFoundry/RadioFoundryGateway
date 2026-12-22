@@ -54,9 +54,19 @@ END {
 # (the sim's slot positions rounded to whole samples: a few tenths of a ppm in 16 s)
 grep -q "grids, .*its clock +3\.[3-9][0-9] ppm$" "$D/log" || { echo "FAIL: the modem's clock (3.6 ppm fast) not measured"; fail=1; }
 grep -q "AT busy 0 of [1-9]" "$D/log" || { echo "FAIL: an AT busy after a just-in-time write"; fail=1; }
-# one key-up held all run by the status polls (the watchdog never fired), no Null short LC while written
-grep -q "sim-hat: 1 key-ups, 1 unkeys, 0 watchdog drops, 0 short LC cycles Null" "$D/log" ||
+# one key-up held all run by the status polls (the watchdog never fired)
+grep -q "sim-hat: 1 key-ups, 1 unkeys, 0 watchdog drops," "$D/log" ||
     { echo "FAIL: the modem's key not held (one key-up, one unkey as it ends, no watchdog drop)"; grep "sim-hat:" "$D/log"; fail=1; }
+# No Null short LC while written, but for a slot the host was too late for: with nothing queued as a cycle starts, the
+# modem sends the Null one (tier3-hat.md E5). At most one a skipped slot, and 4 skipped of about 520: more isn't a
+# busy machine.
+sed -n 's/.*sim-hat: .* drops, \([0-9]*\) short LC cycles Null.*/null \1/p; s/.*(modem): .* \([0-9]*\) skipped, .* grids.*/skipped \1/p' "$D/log" |
+    awk '{ v[$1] = $2; n[$1]++ }
+END {
+    if (n["null"] != 1 || n["skipped"] != 1) { print "FAIL: no totals of Null cycles and skipped slots"; exit 1 }
+    if (v["skipped"] > 4) { print "FAIL: " v["skipped"] " slots skipped"; exit 1 }
+    if (v["null"] > v["skipped"]) { print "FAIL: " v["null"] " Null short LC cycles, " v["skipped"] " slots skipped"; exit 1 }
+}' || fail=1
 # (2 flushed: both queues emptied as it places, whatever a run before left in them)
 grep -q "status [1-9][0-9]* (0 IDLE, 0 unkeyed, 0 overflow), its queues 1 / 1 deep at most; 2 flushed, 0 NAKed" "$D/log" ||
     { echo "FAIL: the modem's status"; fail=1; }
