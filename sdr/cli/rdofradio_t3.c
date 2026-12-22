@@ -2131,7 +2131,8 @@ static struct {
     int off_lines;             /* those lines since the last report (at most HAT_OFF_LINES) */
     hat_tally_t sent[2], got[2]; /* per timeslot since the last report: what was written, what the receiver decoded */
     struct {
-        uint32_t n, sync_errors;
+        uint32_t n, sync_errors, errored; /* bursts, their sync's bit errors, the bursts with any */
+        double last_err;                  /* when the last of those was heard */
         double cfo, cfo_min, cfo_max, dev, dev_min, dev_max, dbfs; /* sums, and the ranges */
     } rf;                      /* the carrier as the receiver hears it, since the last report */
 } H = {.out_chan = -1, .in_chan = -1, .state = -1};
@@ -2197,9 +2198,13 @@ static void hat_report_content(void)
     }
     if (H.rf.n) {
         const double n = H.rf.n;
+        char last[48] = "";
+        if (H.rf.errored && H.key_t > 0)
+            snprintf(last, sizeof last, ", the last %.1f s after keying", H.rf.last_err - H.key_t);
         tsay("carrier 1 (modem): a receiver hears it %+.0f Hz off (%+.0f to %+.0f), deviation %.0f Hz (%.0f to %.0f), "
-             "%.1f dBFS, %u sync bit errors in %u bursts", H.rf.cfo / n, H.rf.cfo_min, H.rf.cfo_max, H.rf.dev / n,
-             H.rf.dev_min, H.rf.dev_max, H.rf.dbfs / n, H.rf.sync_errors, H.rf.n);
+             "%.1f dBFS, %u sync bit errors in %u of %u bursts%s",
+             H.rf.cfo / n, H.rf.cfo_min, H.rf.cfo_max, H.rf.dev / n,
+             H.rf.dev_min, H.rf.dev_max, H.rf.dbfs / n, H.rf.sync_errors, H.rf.errored, H.rf.n, last);
     }
     memset(H.sent, 0, sizeof H.sent);
     memset(H.got, 0, sizeof H.got);
@@ -2504,6 +2509,8 @@ static void hat_rx(int c, const rdof_sdr_burst_t *b, double cfo_hz)
             H.rf.dev_max = H.rf.n ? fmax(H.rf.dev_max, b->deviation_hz) : b->deviation_hz;
             H.rf.cfo += cfo_hz, H.rf.dev += b->deviation_hz, H.rf.dbfs += b->b.power_dbfs;
             H.rf.sync_errors += (uint32_t)b->b.sync_errors;
+            if (b->b.sync_errors)
+                H.rf.errored++, H.rf.last_err = DEV.now();
             H.rf.n++;
         }
         pthread_mutex_unlock(&T.mu);

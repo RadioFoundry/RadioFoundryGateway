@@ -287,18 +287,22 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   timeslot, as in 3.4. A burst taken outside its slot's bounds three times in a row, or an unkeyed status, starts a
   new grid.
 - **A timeslot airing a pair early** (H13) can't be told from the queues. A fill puts it back, so after every flush,
-  the placing's too, the timeslot's next slot is left unwritten for the modem to fill.
+  the placing's too, the timeslot's next slot is left unwritten for the modem to fill: 2 skipped in the first report of
+  each key-up.
 - **The inbound.** The modem's `DMR_DATA1/2` (E8) is the site's inbound. Its trunk slot is the last one of its tag's
   timeslot whose burst can have ended by the report's time, from 10 ms before to 50 ms after
   the end. A report over 20 ms after the end counts as late in the report line: its tag is in doubt.
 - **The short LC.** Where the modem's 4-CACH cycle starts isn't known (E5), so the short LC is written every 4th slot
-  and a cycle can carry the one before: up to 3 slots (90 ms) late. A radio reads its fields right; the slot counter
-  in C_SYS_Parms' short LC can be up to 3 slots behind, which matters to power save (tier3.md 3.11).
+  and a cycle can carry the one before: up to 3 slots (90 ms) late, or, written at the AT-busy lead, a
+  slot early. A radio reads its fields right; the slot counter in C_SYS_Parms' short LC can be up to 3 slots behind,
+  which matters to power save (tier3.md 3.11).
 - **The AT** in the report is worked out from what was queued, not heard.
 
 With a receiver open all the same (a bench) but no `sdr` in the site's settings, the site still runs on the modem
 alone, and what the receiver hears of the carrier only checks it: `a receiver heard N of ours: N off the slot the
-status said, the rest A to B ms from it`. `--hat-mark` makes that check sure for idle bursts.
+status said, the rest A to B ms from it`, and the short LC cycles heard against those written. With
+no receiver open none are read back: 0 cycles there isn't a missing short LC. `--hat-mark` makes the check sure for
+idle bursts.
 
 What's to measure on air: that check, the inbound's range after its end and its late count, the modem's answer to
 170 polls a second over hours (no overflow, no IDLE), and a radio registering and calling with the receiver unplugged.
@@ -364,8 +368,8 @@ and a third, per timeslot since the last report (each window starts over):
 and what a radio had to decode, against its own count of CSBKs (`a receiver` lines only with one open):
 
 - `sent TS1 N CSBKs (N Alohas), N bad, N idle, N else; TS2 ...`, `a receiver decoded TS1 ...` in the same form, and
-  `a receiver hears it X Hz off (A to B), deviation D Hz (A to B), L dBFS, N sync bit errors in N bursts`. The offset is
-  on the receiver's crystal as corrected.
+  `a receiver hears it X Hz off (A to B), deviation D Hz (A to B), L dBFS, N sync bit errors in N of N bursts, the
+  last S s after keying`. The offset is on the receiver's crystal as corrected.
 
 "aired" counts the matched bursts two slot pairs or more early, a pair early, on their slot, a pair late, two or more
 late; "depth" the status polls by queue depth, with the raw free space; the short LC cycles are joined from the

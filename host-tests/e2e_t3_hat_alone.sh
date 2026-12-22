@@ -61,6 +61,11 @@ for l in log log2 log3; do
     grep -A1 "(modem): sent TS1" "$D/$l" | awk -v l=$l '
         /sent TS1/ { s = $7 } /decoded TS1/ { n++; if ($9 + 4 < s || $13 > 0 || s < 50) bad = 1 }
         END { if (!n || bad) { print "FAIL: " l ": CSBKs sent and decoded differ"; exit 1 } }' || fail=1
+    # the short LC off the air: every cycle as written, but for the first ones after the key-up
+    grep "short LC cycles" "$D/$l" | grep "aired" | awk -v l=$l '{
+        for (i = 1; i <= NF; i++) if ($i == "cycles") { on = $(i + 1); late = $(i + 4); null = $(i + 8); other = $(i + 10) }
+        print l ": short LC cycles: " on " as written, " late + 0 " late, " null + 0 " Null, " other + 0 " else"
+        if (on < 50 || late + null + other > 3) { print "FAIL: " l ": the short LC"; exit 1 } }' || fail=1
     # the modem's real air time against the status's
     grep "a receiver heard" "$D/$l" | awk -v l=$l '
         { for (i = 1; i <= NF; i++) { if ($i == "heard") n += $(i + 1); if ($i == "ours:") o += $(i + 1);

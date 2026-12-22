@@ -365,10 +365,15 @@ impl Hat {
         if !self.placed {
             return;
         }
-        let k = m + self.d;
+        let mut k = m + self.d;
+        if self.alone {
+            k -= k.rem_euclid(4); // written for k % 4 == 0; the modem's cycle carries it from up to 3 slots later
+        }
         let find = |kk: i64| (0..SLCQ).find(|&i| self.slc_k[i] == kk);
         let (now, before) = (find(k), find(k - 4));
-        if now.is_some_and(|i| self.slc_v[i] == *s9) {
+        // alone, written at the AT-busy lead it can make a cycle that starts a slot before its own
+        let early = self.alone && find(k + 4).is_some_and(|i| self.slc_v[i] == *s9);
+        if early || now.is_some_and(|i| self.slc_v[i] == *s9) {
             self.st.slc_on += 1;
         } else if before.is_some_and(|i| self.slc_v[i] == *s9) {
             self.st.slc_late += 1;
@@ -543,8 +548,7 @@ impl Hat {
             return None;
         }
         if self.alone {
-            self.check(pos48, slot, burst);
-            return None;
+            return self.check(pos48, slot, burst).map(|k| k - self.d);
         }
         // one key-up holds for the run: a gap in what's heard is the receiver's, and the grid carries over it
         if !self.grid || pos48 - self.last_pos > RESTART_GAP48 || pos48 < self.last_pos - RESTART_GAP48 {
@@ -599,29 +603,32 @@ impl Hat {
     }
 
     /// The site running on the modem alone and a receiver there all the same (a bench): a burst it heard against where
-    /// the modem's status said that one airs. A check of the clock, nothing placed from it.
-    fn check(&mut self, pos48: i64, slot: c_int, burst: &[u8; BURST]) {
+    /// the modem's status said that one airs. A check of the clock, nothing placed from it. Its trunk slot, when it is
+    /// on it.
+    fn check(&mut self, pos48: i64, slot: c_int, burst: &[u8; BURST]) -> Option<i64> {
         if !self.off_ok || !self.placed {
-            return;
+            return None;
         }
         let t = self.off + pos48 as f64 / 48000.0;
-        let mut best = f64::INFINITY;
+        let (mut best, mut k) = (f64::INFINITY, 0);
         for a in self.gone.iter().filter(|a| (a.k & 1) + 1 == i64::from(slot)) {
             let e = t - a.t;
             if absf(e) < absf(best) && absf(e) < 0.3 && bit_distance(&a.burst, burst) <= MATCH_BITS {
                 best = e;
+                k = a.k;
             }
         }
         if best == f64::INFINITY {
-            return;
+            return None;
         }
         self.st.chk_n += 1;
         if absf(best) > SLOT_S / 2.0 {
             self.st.chk_off += 1;
-            return;
+            return None;
         }
         self.st.chk_min = minf(self.st.chk_min, best);
         self.st.chk_max = maxf(self.st.chk_max, best);
+        Some(k)
     }
 
     fn match_heard(&mut self, m: i64, slot: c_int, at: c_int, burst: &[u8; BURST]) {
