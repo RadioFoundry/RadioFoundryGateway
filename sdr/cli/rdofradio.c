@@ -167,6 +167,12 @@
 #ifdef RDOF_TIER3
 #include "rdofradio_t3.h"
 #endif
+/* the bench's site op: a specialized one, in the tier3 build with the full measure op */
+#if defined(RDOF_TIER3) && RDOF_MEAS_FULL
+#define RDOF_BENCH_SITE 1
+#else
+#define RDOF_BENCH_SITE 0
+#endif
 #include "rdofradio_dev.h"
 #ifndef RDOF_SIM
 /* Built without the simulators (RDOF_SIM off, a Pluto's flash build): --sim-sdr and its options are refused. */
@@ -201,7 +207,6 @@ static int no_sim(char *err, size_t cap)
 #ifdef RDOF_NETCLOCK
 #include "netclock_posix.h"
 #endif
-#ifdef RDOF_MQTT
 #include "rdof/bits.h"
 #include "rdof/ipgw.h"
 #include "rdof/ipgwtx.h"
@@ -211,6 +216,7 @@ static int no_sim(char *err, size_t cap)
 #include "rdof/rawburst.h"
 #include "rdof/sdr/status.h"
 #include "rdof/status.h"
+#ifdef RDOF_MQTT
 #include "rdofradio_mqtt.h"
 #endif
 #ifndef RDOF_VERSION
@@ -367,7 +373,9 @@ static rdofradio_cfg_t rcfg;
 /* --tier3 FILE with --mmdvm: a trunked site's carrier on the modem (rdofradio_t3_start_hat), its settings beside
  * --config's (the receiver's channels, the networks, the bench) */
 static const char *t3_path;
+#ifdef RDOF_TIER3
 static rdofradio_cfg_t t3cfg;
+#endif
 static double hat_lead_ms[2] = {132, 161}; /* the middle of the AT idle and AT busy windows (tier3-hat.md H9, H10) */
 static bool hat_mark;                      /* --hat-mark: the host's idle bursts told apart on air */
 static double hat_sweep_ms[5];             /* --hat-sweep FROM,TO,STEP,SECONDS[,KEEP] */
@@ -1158,7 +1166,9 @@ static struct {
 } BR = {.mu = PTHREAD_MUTEX_INITIALIZER};
 #if RDOF_RUST
 static uint8_t parrot_store[128 * 1024]; /* about 100 s of YSF (123 bytes a 100 ms frame), 3 min of D-STAR */
+#if RDOF_MEAS_FULL
 static uint8_t air_in[sizeof parrot_store - 4096]; /* the air job's frames as the client sent them */
+#endif
 #endif
 
 static double wall_s(void);
@@ -1704,8 +1714,10 @@ static void clock_start(void)
             set_os_clock ? ", setting the OS clock" : "");
 }
 
+#ifdef RDOF_TIER3
 /* the slot grid waits for netclock's first fix when netclock sets the OS clock (rdofradio_utc.h) */
 static bool clock_ready(void) { return netclock_posix_synced(); }
+#endif
 
 static void clock_stop(void)
 {
@@ -4266,7 +4278,7 @@ static void bl_rpt_close(void *ctx)
     pthread_mutex_unlock(&BR.mu);
 }
 
-#if RDOF_RUST
+#if RDOF_RUST && RDOF_MEAS_FULL /* the tx op's fsk4 air: a specialized bench op */
 static int air_mode_of(const char *air)
 {
     return !strcmp(air, "ysf") ? RDOF_MODE_YSF : !strcmp(air, "p25") ? RDOF_MODE_P25
@@ -4389,11 +4401,13 @@ static bool bench_rpt_poll(double now)
             bool ok = rdof_modem_start(&R.client, 1) &&
                       rdof_radio_tune_mode(&R.radio, cfg.rx_hz, cfg.tx_hz, cfg.mode, 0, bench_level(cfg.power));
             int frames = 0;
+#if RDOF_MEAS_FULL
             if (ok && air) { /* the client's frames from now (checked by bl_air_open) */
                 frames = rdof_mrelay_load(&BR.relay, air_in, BR.air_n, BR.air_plays - 1, now);
                 if (frames < 0)
                     ok = false, snprintf(R.client.error, sizeof R.client.error, "the frames didn't load");
             }
+#endif
             pthread_mutex_lock(&BR.mu);
             BR.ready = ok, BR.failed = !ok;
             if (!ok)
@@ -4790,6 +4804,36 @@ static double site_now(void)
     return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
+/* The site's settings from req and the --config file; NULL with why. The caller frees it. */
+static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, char *why, size_t cap)
+{
+#if !RDOF_BENCH_SITE
+    (void)req, (void)rlen, (void)st;
+    snprintf(why, cap, "this build has no site op (RDOF_TIER3 and RDOF_MEAS full)");
+    return NULL;
+#else
+    size_t blen = 0;
+    char *base = config_path ? read_file(config_path, &blen) : NULL;
+    if (!base) {
+        snprintf(why, cap, "%s: %s", config_path ? config_path : "--config", config_path ? strerror(errno) : "none");
+        return NULL;
+    }
+    const size_t wcap = blen + rlen + (256u << 10), ocap = 64u << 10;
+    void *work = malloc(wcap);
+    char *out = malloc(ocap);
+    if (!work || !out || !rdof_benchsite_config(base, blen, req, rlen, work, wcap, out, ocap, st, why, cap)) {
+        if (!work || !out)
+            snprintf(why, cap, "no memory");
+        free(out);
+        out = NULL;
+    }
+    free(work);
+    free(base);
+    return out;
+#endif
+}
+
+#if RDOF_BENCH_SITE
 /* The site file's name: one per bench port, so the run the supervisor starts after a crash finds it. */
 static void site_path(char *out, size_t cap)
 {
@@ -4816,29 +4860,6 @@ static void site_jstr(const char *t, char *out, size_t cap)
     }
     out[k++] = '"';
     out[k] = 0;
-}
-
-/* The site's settings from req and the --config file; NULL with why. The caller frees it. */
-static char *site_settings(const char *req, size_t rlen, rdof_benchsite_t *st, char *why, size_t cap)
-{
-    size_t blen = 0;
-    char *base = config_path ? read_file(config_path, &blen) : NULL;
-    if (!base) {
-        snprintf(why, cap, "%s: %s", config_path ? config_path : "--config", config_path ? strerror(errno) : "none");
-        return NULL;
-    }
-    const size_t wcap = blen + rlen + (256u << 10), ocap = 64u << 10;
-    void *work = malloc(wcap);
-    char *out = malloc(ocap);
-    if (!work || !out || !rdof_benchsite_config(base, blen, req, rlen, work, wcap, out, ocap, st, why, cap)) {
-        if (!work || !out)
-            snprintf(why, cap, "no memory");
-        free(out);
-        out = NULL;
-    }
-    free(work);
-    free(base);
-    return out;
 }
 
 static bool bl_site(void *ctx, const char *action, const char *req, size_t len, char *out, size_t cap,
@@ -4946,6 +4967,7 @@ static bool bl_site(void *ctx, const char *action, const char *req, size_t len, 
              st.ncar, st.air_ms, 8);
     return true;
 }
+#endif
 
 /* The main loop's, each turn: stop for the site the bench asked for, or at the site's end. */
 static void site_turn(void)
@@ -4987,11 +5009,13 @@ static char *site_load(char *text, size_t *len)
     }
     unlink(end);
     free(text);
+#if RDOF_BENCH_SITE
     n = strlen(nl + 1);
     void *w = malloc(n + (256u << 10));
     SITE.ambe = w ? malloc(n / 2 + 1) : NULL;
     SITE.ambe_n = SITE.ambe ? rdof_benchsite_ambe(nl + 1, n, w, n + (256u << 10), SITE.ambe, n / 2 + 1) : 0;
     free(w);
+#endif
     free(f);
     SITE.on = true;
     SITE.until = until;
@@ -5128,8 +5152,10 @@ static void bench_start(void)
            (bl_cannot) */
         p.rpt_modes = (1u << RDOF_MODE_P25) | (1u << RDOF_MODE_NXDN) | (1u << RDOF_MODE_DSTAR) | (1u << RDOF_MODE_YSF);
         /* and the tx op's fsk4 as those airs' whole frames, which the modem shapes itself (bl_air_open) */
+#if RDOF_MEAS_FULL
         p.airs = "ysf,p25,nxdn", p.air_check = bl_air_check, p.air_open = bl_air_open;
         p.sig_state = bl_air_state, p.sig_close = bl_rpt_close;
+#endif
 #endif
     }
     if (!dev) /* the modem alone: no window, no I/Q, no tune; the receive ops say "the receiver isn't running" */
@@ -5146,7 +5172,7 @@ static void bench_start(void)
         p.meas_start = bl_meas_start, p.meas_go = bl_meas_go, p.meas_poll = bl_meas_poll, p.meas_read = bl_meas_read,
         p.meas_stop = bl_meas_stop, p.meas_end = bl_meas_end, p.meas_analyses = bl_meas_analyses;
 #endif
-#ifdef RDOF_TIER3
+#if RDOF_BENCH_SITE
     if (SITE.ok) /* a test site in place of the settings' own: the device's loop, with --config */
         p.site = bl_site;
 #endif
@@ -5221,6 +5247,7 @@ static void rx_time_base(double now)
     else if (MC.on && isfinite(MC.floor))
         R.rx.t0 = wall_s() - now + MC.t0 + MC.floor / R.rate;
 }
+#ifdef RDOF_TIER3
 static int64_t main_now48(void)
 {
     if (!MC.on)
@@ -5228,7 +5255,6 @@ static int64_t main_now48(void)
     const double floor = isfinite(MC.floor) ? MC.floor : MC.win_min;
     return (int64_t)(((now_s() - MC.t0) * R.rate - floor) * 48000.0 / R.rate);
 }
-#ifdef RDOF_TIER3
 static int trunk_channel(uint32_t hz) { return channel_of(hz); }
 /* A trunked site's carriers on the SDR: hz's place from the TX LO, which stays put. The reach is io_tune's (0.4 of
  * the stream's rate, less 12.5 kHz); with the interpolator a sixth of its rate at most, where the CIC's first image
@@ -10543,7 +10569,18 @@ static int run(int argc, char **argv)
             }
         }
         if (R.full) {
-            if (R.recal && R.cal == 0 && !hot && !keyed && !R.m.in_call[0] && !R.m.in_call[1] && !atomic_load(&RAW.fill)) {
+            /* a bench job has the transmitter, and may move the LOs: the pulse would go out with its samples, or
+               out of its port, and go unheard. Calibrate once the repeater has it back */
+            if (RP.on && R.cal) {
+                dev->set_rx_freq(dev, R.rx.center_hz);
+                fx_cal(false);
+                if (R.cal == 2)
+                    R.onset = -1;
+                R.cal = 0, R.recal = true;
+                say("calibration: a bench job has the transmitter; again after it\n");
+            }
+            if (R.recal && R.cal == 0 && !RP.on && !hot && !keyed && !R.m.in_call[0] && !R.m.in_call[1] &&
+                !atomic_load(&RAW.fill)) {
                 if (dev->set_rx_freq(dev, tx_lo) == 0) {
                     R.recal = false;
                     R.cal = 1, R.cal_at = total + (long long)(rate * 0.3);

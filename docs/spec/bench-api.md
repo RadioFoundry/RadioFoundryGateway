@@ -1176,7 +1176,7 @@ A W12 sends a key-up longer than 1.35 s in runs, and each seam between them cost
 A W12 loses about the first 30 ms of each keying (measured 2026-11-16 on a Pluto: the carrier showed 28-30 ms into a
 40-50 ms `lead_s`), so a burst whose sync is at its start needs `lead_s` 0.04 or more there.
 
-On an MMDVM modem (rdofradio `--mmdvm`), `fsk4` takes `air`: `ysf`, `p25` or `nxdn` (`signal_modes.tx_air`), and
+On an MMDVM modem (rdofradio `--mmdvm`, built with `RDOF_MEAS` `full`), `fsk4` takes `air`: `ysf`, `p25` or `nxdn` (`signal_modes.tx_air`), and
 `hex` is whole frames of that air back to back, sync included. The modem shapes, deviates and times them itself, as
 its own YSF, P25 or NXDN mode sends them:
 
@@ -1292,7 +1292,7 @@ a voice channel (P25, DMR Tier III) from one SDR, the voice keying when the gran
   then sits between two channels. Nothing in
   reach clear: the span's center, as before. A lone `p25` channel counts as a span too (its channel's width).
 
-P25 (`p25`, transmit only; Rust builds on a transmitter that sends I/Q, as a Pluto) is one channel of a P25
+P25 (`p25`, transmit only; Rust builds with `RDOF_MEAS` `full`, section 14.12, on a transmitter that sends I/Q, as a Pluto) is one channel of a P25
 trunked site, built by the gateway from the public TIA-102 documents: `chan` `"cc"`, a Phase 1 control channel
 (C4FM, triple-TSBK OSPs); `"fdma"`, a Phase 1 voice channel (C4FM: HDU, LDU1/LDU2, TDULC, keyed only for a call);
 `"tdma"`, a Phase 2 voice channel (H-DQPSK, 2 slots, always keyed: MAC_PTT, MAC_ACTIVE on the SACCH, 4V/2V voice,
@@ -1926,7 +1926,9 @@ Refused: a plan this can't read, or a field out of range (`bad_request`, naming 
 Closing the connection stops the plan after the capture in progress; the receiver goes back as it was.
 
 The build: `RDOF_MEAS` (CMake; `full` by default) picks the analyses. `full` has them all (Rust feature `meas_full`).
-`basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). The
+`basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). `full`
+also has the specialized ops, which a test bench needs and a user's gateway doesn't: the `p25` signal mode (section
+14.6), `fsk4`'s `air` on a modem and the `site` op (section 14.13). The
 analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pluto's image takes `RDOF_PLUTO_MEAS`
 (`tools/pluto/build.sh`, `off` by default): `basic` adds 12 KB of xz and `full` 19 KB. With the simulators out
 (2026-11-30), a `basic` image fits the 605 KiB the Pluto's flash holds, with 2 KB to spare; a `full` one is 5 KB past
@@ -1937,7 +1939,8 @@ it (a full image there left 68 KB free, and the next write failed), so it runs f
 
 A test needs a site to talk to: a DMR Tier III site with one carrier (a composite TSCC) or several, with simulated
 MSs on the air beside the radio under test. The `site` op runs one in place of the gateway's settings, so a test never
-edits them. rdofradio only, started with `--config` (a board, or rdofradio without it, answers `unsupported`).
+edits them. rdofradio only, built with `RDOF_TIER3` and `RDOF_MEAS` `full` and started with `--config` (a board, or
+rdofradio without them, answers `unsupported`).
 
 ```json
 {"op":"site","action":"start","carriers":[{"out":438.75,"in":438.25,"chan":1,"tscc":true},

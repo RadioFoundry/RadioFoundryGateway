@@ -3840,6 +3840,7 @@ typedef struct {
     char air[8];
 } airtx_t;
 
+#if RDOF_MEAS_FULL
 static void air_free(void *tx)
 {
     airtx_t *a = tx;
@@ -3856,6 +3857,7 @@ static size_t air_report(void *tx, char *out, size_t cap)
 }
 
 static const rdof_sig_mode_t air_mode = {.name = "fsk4", .tx_free = air_free, .tx_report = air_report};
+#endif
 
 /* A channel cut from the wideband history: mixed down, a Hamming-windowed sinc low-pass, decimated to about
  * 48 kS/s (the trigger's, on its own). Inputs are mixed a block at a time into z, then filtered at the outputs
@@ -4109,6 +4111,7 @@ static void stx_input(rdof_bl_t *bl, conn_t *c, const uint8_t *b, size_t n)
     }
 }
 
+#if RDOF_MEAS_FULL /* a specialized bench op: the build with the full measure op */
 static int hexval(char h)
 {
     return h >= '0' && h <= '9'   ? h - '0'
@@ -4229,6 +4232,7 @@ static void op_tx_air(rdof_bl_t *bl, conn_t *c, int root, double now)
     if (c->expect_s <= 0)
         c->expect_s = t->seconds + 3.0;
 }
+#endif
 
 /* {"op":"tx","mode":M,"freq":MHz,"power":0-255, the mode's parameters}: the stream follows the line. */
 static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
@@ -4236,10 +4240,12 @@ static void op_tx(rdof_bl_t *bl, conn_t *c, int root, double now)
     c->tx_wait = true; /* read nothing of the stream while a retune holds the request (stx_room) */
     if (!req_session(bl, c, root, false))
         return;
+#if RDOF_MEAS_FULL
     if (bl->p.air_open && (jstrv(bl, root, "air") || !bl->p.sig_open)) {
         op_tx_air(bl, c, root, now);
         return;
     }
+#endif
     if (!bl->p.sig_open) {
         fail(bl, c, "unsupported", "%s", cannot(bl, "signal_tx") ? cannot(bl, "signal_tx") : "this bench transmits no signal modes");
         return;

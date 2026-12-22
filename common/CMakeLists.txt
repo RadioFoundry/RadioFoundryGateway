@@ -140,7 +140,8 @@ else()
         # goes in the same library; a second Rust static library in one program would bring a second core and panic
         # handler. With the C modules (RDOF_RUST off) there is no Tier III site.
         option(RDOF_TIER3 "The Tier III site (rust's tier3 feature) in the Rust library" ON)
-        # RDOF_MEAS: the bench's measure op (rust's meas features): full, basic (power, fm, cal) or off
+        # RDOF_MEAS: the bench's measure op (rust's meas features): full, basic (power, fm, cal) or off. Full also has
+        # the bench's specialized ops (the p25 mode; the site op, with RDOF_TIER3)
         set(RDOF_MEAS "full" CACHE STRING "The bench's measure op: full, basic or off")
         set_property(CACHE RDOF_MEAS PROPERTY STRINGS full basic off)
         set(rdof_rust_feats)
@@ -166,6 +167,9 @@ else()
         endif()
         if(RDOF_MEAS STREQUAL "full" OR RDOF_MEAS STREQUAL "basic")
             target_compile_definitions(rdof_common PUBLIC RDOF_MEAS=1)
+        endif()
+        if(RDOF_MEAS STREQUAL "full") # the bench's specialized ops too: the p25 mode, the site op
+            target_compile_definitions(rdof_common PUBLIC RDOF_MEAS_FULL=1)
         endif()
         # The Rust calls back into this library (the FEC, RadioFoundry's codes): the two link as a cycle.
         target_link_libraries(rdof_common PUBLIC rdof_rust)
