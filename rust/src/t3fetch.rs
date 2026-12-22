@@ -30,7 +30,7 @@ const NEAR_AFTER_S: f64 = 0.008; // to this long after
 const OFF_S: f64 = 15.0; // and roughly from this long
 const PPM_S: f64 = 60.0; // the clock's error is told over at least this long
 const START_S: f64 = 5.0;
-const DEAD_PPM: f64 = 60.0; // on the air -5 to 17, silent 92 to 204 (tier3-hat.md H15)
+const DEAD_PPM: f64 = 60.0; // on the air -5 to 22, silent 92 to 204 (tier3-hat.md H15)
 const PAIR_S: f64 = 0.0002; // two host clocks read further apart than this aren't one moment
 
 /// Bursts of one timeslot taken between two replies: serials after .0 up to .1, between the times lo and hi.

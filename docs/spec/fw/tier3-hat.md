@@ -128,10 +128,12 @@ receiver's own latency.
   time. 18 starts of a build without the wait in 3.7, in mixed order: set up 0.12 to 0.70 s after the old run's end,
   with the old carrier still up, 6 of 6 were silent; set up 1.18 s or more after it, with the carrier gone, 12 of 12
   were on the air. The old carrier dropped about 1.1 s after the run's end, as the watchdog would have it (E1). Before
-  that, 6 of 6 restarts with no pause were silent on two builds, and 5 of 5 with 1 s or more were on the air.
+  that, 6 of 6 restarts with no pause were silent on two builds, and 5 of 5 with 1 s or more were on the air. With the
+  wait in 3.7, 13 of 13 were on the air 0.25 to 0.83 s after the old run's end: each found the modem still keyed, and
+  its transmitter was off 116 to 118 ms after it was set idle.
 
   The slot clock was the only difference in the reports: 92 to 204 ppm fast in every silent run long enough to
-  tell, -5 to 17 on the air. A report reads +0.00 for the first 60 s, as no figure is known yet. No silent run with a
+  tell, -5 to 22 on the air. A report reads +0.00 for the first 60 s, as no figure is known yet. No silent run with a
   right clock has been seen. Which of the three commands does it isn't known.
 
 ### 2.2 Expected
@@ -317,7 +319,7 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   bounds up to 36 ms apart: the last 32 of them still overlap in under 20 ms, and the clock is read from the overlap's
   start, as the poll goes out at once and only its reply is late.
 - **Before it's tuned** the modem is set idle and its status read until the transmitter is off, up to 2 s (H15); one
-  that stays keyed is an error. A clean stop leaves it unkeyed. Checked on the simulated modem only.
+  that stays keyed is an error. A clean stop leaves it unkeyed.
 - **A transmitter that isn't running** (H15) can show only in the slot clock: over 60 ppm off by more than the bounds
   leave open. It is measured against the host's clock and against one nothing slews, and the nearer counts, as either
   can be off by itself. Setting the modem up again ends the calls going on, so it takes two such measurements in a

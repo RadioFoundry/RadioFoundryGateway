@@ -2920,7 +2920,7 @@ mod tests {
     fn alone_a_dead_transmitter_shows_in_the_clock() {
         // the least and the most a silent modem's clock was off (H15), and one on the air as far off as any was
         for (seed, tick) in [(1, 0.0), (2, 0.0), (4, 0.0), (5, 0.0), (3, 0.016)] {
-            for (ppm, dead) in [(3.6, false), (17.0, false), (92.0, true), (112.0, true), (204.0, true)] {
+            for (ppm, dead) in [(3.6, false), (23.0, false), (92.0, true), (112.0, true), (204.0, true)] {
                 let mut b = Alone::new(3.6, seed);
                 b.tick = tick;
                 b.s.set_dead(dead);
