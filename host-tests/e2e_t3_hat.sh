@@ -55,8 +55,8 @@ END {
 grep -q "grids, .*its clock +3\.[3-9][0-9] ppm$" "$D/log" || { echo "FAIL: the modem's clock (3.6 ppm fast) not measured"; fail=1; }
 grep -q "AT busy 0 of [1-9]" "$D/log" || { echo "FAIL: an AT busy after a just-in-time write"; fail=1; }
 # one key-up held all run by the status polls (the watchdog never fired), no Null short LC while written
-grep -q "sim-hat: 1 key-ups, 0 unkeys, 0 watchdog drops, 0 short LC cycles Null" "$D/log" ||
-    { echo "FAIL: the modem's key not held (one key-up, no unkey, no watchdog drop)"; grep "sim-hat:" "$D/log"; fail=1; }
+grep -q "sim-hat: 1 key-ups, 1 unkeys, 0 watchdog drops, 0 short LC cycles Null" "$D/log" ||
+    { echo "FAIL: the modem's key not held (one key-up, one unkey as it ends, no watchdog drop)"; grep "sim-hat:" "$D/log"; fail=1; }
 # (2 flushed: both queues emptied as it places, whatever a run before left in them)
 grep -q "status [1-9][0-9]* (0 IDLE, 0 unkeyed, 0 overflow), its queues 1 / 1 deep at most; 2 flushed, 0 NAKed" "$D/log" ||
     { echo "FAIL: the modem's status"; fail=1; }
@@ -92,7 +92,7 @@ check2 "air MS 1000004: payload, registered on ch 0; .* heard 1000003 -> 1000004
 check2 "composite TSCC: the control channel again" "the TSCC back"
 check2 "air MS 1000003: idle, registered on ch 0; calls 1 done" "1000003's call done"
 check2 "air MS 1000001: idle, registered on ch 0; calls 1 done" "1000001's call done"
-grep -q "sim-hat: 1 key-ups, 0 unkeys, 0 watchdog drops" "$D/log2" || { echo "FAIL: composite: the key not held"; fail=1; }
+grep -q "sim-hat: 1 key-ups, 1 unkeys, 0 watchdog drops" "$D/log2" || { echo "FAIL: composite: the key not held"; fail=1; }
 grep "carrier 1 (modem): [0-9]* written, .* grids" "$D/log2" | sed 's/.*(modem): //' |
     awk '{ if ($7 + $9 + $11 > 0) { print "FAIL: composite: late " $7 ", early " $9 ", lost " $11; exit 1 } }' || fail=1
 grep -o "as the controller's [0-9]* of [0-9]*" "$D/log2" | awk '$4 != $6 || $6 < 100 { bad = 1 } END { exit bad }' ||

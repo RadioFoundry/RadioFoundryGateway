@@ -123,6 +123,10 @@ receiver's own latency.
   the rest one pair early (the queue stayed a burst deeper). Written only once the clock is past key-up + 0.75 s
   and 80 ms ahead of the slot (`OB_LEAD48`), every burst aired in its slot: 7 of 7 runs, 36-54 call bursts each, on
   TS1 and TS2, each record's time within 1 ms of the burst heard.
+- **H15, tuned while keyed.** A site started a few ms after another run of it stopped, the modem's transmitter not off
+  yet: nothing on the air until it was set up again, 3 of 3 runs, while its status replies showed it keyed and taking
+  every burst on time. Started 1 s or more after the stop, it was on the air each time. The slot clock was the only
+  difference in the reports: 190 to 210 ppm off with nothing sent, under 10 ppm on the air.
 
 ### 2.2 Expected
 
@@ -303,6 +307,12 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   dropped and the polls start again 20 ms later. A USB serial adapter that hands bytes over every 16 ms makes the
   bounds up to 36 ms apart: the last 32 of them still overlap in under 20 ms, and the clock is read from the overlap's
   start, as the poll goes out at once and only its reply is late.
+- **Before it's tuned** the modem is set idle and its status read until the transmitter is off, up to 2 s (H15); one
+  that stays keyed is an error. A clean stop leaves it unkeyed.
+- **A transmitter that isn't running** (H15) shows only in the slot clock: over 100 ppm off by more than the bounds
+  leave open, told after about a minute and a half (minutes on a slow serial adapter), with the host's own clock
+  adjustments taken out. The site says so and sets the modem up again, twice at most. A transmitter that runs into a
+  broken amplifier or antenna can't be told from the modem's replies.
 - **A modem that fails.** No status for 1.5 s counts as unkeyed. Not keyed for 4 s (it started over, or its
   settings are gone), the site sets it up again and places its slots anew, and a call going on then ends. A modem whose
   port goes away ends `rdofradio` with an error; its service starts it again.
@@ -337,7 +347,9 @@ effect when its last byte is in at 115200 baud.
 
 For the tests it can also start over (`restart()`: off the air, bursts and modes refused until a `SET_CONFIG`;
 assumed), change its clock's error as it runs, and have its replies lost, late or handed over in batches.
-`RDOF_SIM_HAT="restart=S"`, `"mute=S-S"` or `"gone=S"` does the first, silences it or closes its port that long
+`SET_FREQ` while keyed leaves it with nothing on the air and its clock 200 ppm off, until a `SET_FREQ` with the
+transmitter off (H15; what clears it is assumed). `RDOF_SIM_HAT="keyed=0"` starts it as another run left it,
+`"dead=S"` stops its transmitter alone; `"restart=S"`, `"mute=S-S"` or `"gone=S"` does the first, silences it or closes its port that long
 after `sim-hat` starts.
 
 Not simulated: a bit error on the serial line, a timeslot airing a pair early (H13), how long a real modem takes to
@@ -422,12 +434,13 @@ Both are for measuring, not left on.
   still inside the sleeping radio's own wake frame.
 - `host-tests/e2e_t3_hat_faults.sh` (ctest `rdofradio_e2e_t3_hat_faults`): the modem started over, silent for 5 s, and
   its port gone, each in the middle of a group call; the next call goes through, or `rdofradio` ends with an error.
+  Left keyed by another run, and its transmitter not running: on the air again.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
   each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.
 - `host-tests/e2e_t3_hat.sh` (ctest `rdofradio_e2e_t3_hat`): `rdofradio --mmdvm sim-hat --tier3` with two MSs
   beside the air (`--air-ms`): both register, a group call and an individual call; every burst written on its slot,
-  none late or lost, the AT as the controller's, the modem's clock measured; one key-up held all run (no unkey, no
+  none late or lost, the AT as the controller's, the modem's clock measured; one key-up held all run (no unkey until it ends, no
   watchdog drop, no Null short LC cycle), the status with no IDLE and queues 1 / 1 deep, the placing's two flushes,
   the per-timeslot line with every burst on its slot and the short LC cycles as written, and the modem's own reports
   of the MSs' inbound all in the trunk's timeslot.

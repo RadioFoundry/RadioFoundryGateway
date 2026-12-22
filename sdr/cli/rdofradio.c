@@ -8809,6 +8809,25 @@ static void mm_tracker_init(void)
     rdof_tracker_add_sink(&MT, out);
 }
 
+/* The modem idle and its transmitter off before it's tuned. Another run may have left it keyed (this one's restart, a
+ * crash), and SET_FREQ while keyed leaves it sending nothing, with every reply as if it did (tier3-hat.md H15). */
+#define MM_UNKEY_S 2.0
+static bool mm_unkey(void)
+{
+    const double end = now_s() + MM_UNKEY_S;
+    rdof_mmdvm_status_t st = {0};
+    bool known = false;
+    rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE); /* refused by one not set up yet: it isn't keyed */
+    while (!stop && !P.gone && now_s() < end) {
+        known = rdof_modem_status(&R.client, &st) || known;
+        if (known && !st.transmitting)
+            return true;
+        p_sleep(NULL, 10);
+    }
+    snprintf(R.client.error, sizeof R.client.error, known ? "it stays keyed" : "no status reply");
+    return false;
+}
+
 #ifdef RDOF_TIER3
 /* --tier3: the site's carrier on the modem (rdofradio_t3_start_hat) */
 static bool hat_frame_out(const uint8_t *d, size_t n) { return mm_write(d, n); }
@@ -8820,7 +8839,7 @@ static int hat_channel(uint32_t hz) { return dev ? channel_of(hz) : -1; }
 static bool hat_modem_up(void)
 {
     const rdofradio_t3_cfg_t *t = &t3cfg.t;
-    return rdof_radio_tune_duplex(&R.radio, t->car[0].rx_hz, t->car[0].tx_hz, t->cfg.cc, 255);
+    return mm_unkey() && rdof_radio_tune_duplex(&R.radio, t->car[0].rx_hz, t->car[0].tx_hz, t->cfg.cc, 255);
 }
 
 /* what the port read, while the site has the modem: GET_STATUS replies to the site (the client drops them unasked);
@@ -8905,6 +8924,10 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
     R.client.on_nak = on_nak;
     R.client.cb_ctx = &R;
     if (!rdof_modem_start(&R.client, 3)) {
+        fprintf(stderr, "modem on %s: %s\n", port, R.client.error);
+        goto out;
+    }
+    if (!mm_unkey()) {
         fprintf(stderr, "modem on %s: %s\n", port, R.client.error);
         goto out;
     }
@@ -9043,8 +9066,10 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
     if (R.full && !hat_on)
         rdof_repeater_stop(&R.r);
     rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE); /* the modem idle: it doesn't key on its own */
-    for (int i = 0; i < 10; i++) /* the last frames out to the modem */
+    for (int i = 0; i < 15 && !P.gone; i++) { /* what it took plays out (110 ms), then it unkeys */
+        p_sleep(NULL, 10);
         mm_service();
+    }
     rc = lost_device ? 1 : 0;
 out:
     P.quit = true;

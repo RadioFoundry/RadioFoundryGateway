@@ -52,7 +52,7 @@ for l in log log2 log3; do
     check $l "carrier 1 on the modem alone" "the site runs with no receiver"
     check $l "its slot grid from its own status" "the grid from GET_STATUS"
     check $l "carrier 1 (modem): trunk slot [0-9]* is its slot" "the modem's slots placed on the trunk's"
-    check $l "sim-hat: 1 key-ups, 0 unkeys, 0 watchdog drops" "one key-up held all run"
+    check $l "sim-hat: 1 key-ups, 1 unkeys, 0 watchdog drops" "one key-up held all run, unkeyed as it ends"
     # (a loaded machine may skip a slot or be a slot late now and then; none may stay off its slot)
     grep "carrier 1 (modem): [0-9]* written, .* grids" "$D/$l" | sed 's/.*(modem): //' | awk -v l=$l '
         { n = 1; w = $1; ok = $3; off = $7 + $9 + $11; g = $17; print l ": " $0 }

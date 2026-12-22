@@ -1107,6 +1107,12 @@ impl Hat {
         self.event(EV_WRITE, ts as c_int + 1, k, k - self.d, [now, lead, air, 0.0]);
     }
 
+    /// With no receiver: the modem's slot clock against the host's and how far off that may be, ppm. A modem whose
+    /// transmitter isn't running (tuned while it was keyed) still takes its bursts, on a clock 200 ppm off.
+    pub fn clock_off(&self) -> Option<(f64, f64)> {
+        if self.alone && self.placed { self.f.clock_off() } else { None }
+    }
+
     pub fn stats(&self) -> Stats {
         self.st
     }
@@ -1128,6 +1134,7 @@ impl Hat {
 const SIM_FIFO_BYTES: usize = 1000; // each timeslot's queue; a burst takes 33
 const SIM_CAP_MAX: usize = SIM_FIFO_BYTES / BURST;
 const SIM_AIRQ: usize = 16;
+const SIM_DEAD_PPM: f64 = 200.0;
 const SIM_RXQ: usize = 8;
 const SIM_BYTE_S: f64 = 10.0 / 115200.0;
 const SIM_BIT_S: f64 = 1.0 / 9600.0;
@@ -1168,6 +1175,7 @@ pub struct Sim {
     ppm: f64,
     fetch: f64,
     cap: usize,
+    dead: bool,       // tuned while keyed: no RF, its slot clock 200 ppm off, until tuned with the transmitter off
     configured: bool, // false once restarted, until a SET_CONFIG: it refuses modes and bursts (assumed)
     dmr: bool,     // in DMR mode (else IDLE)
     dmr_t: f64,    // when it went to DMR
@@ -1221,6 +1229,7 @@ impl Sim {
             ppm,
             fetch,
             cap: if cap == 0 || cap > SIM_CAP_MAX { SIM_CAP_MAX } else { cap },
+            dead: false,
             configured: true,
             dmr: false,
             dmr_t: 0.0,
@@ -1285,6 +1294,22 @@ impl Sim {
         let t = self.slot_t(self.m_next);
         self.ppm = ppm;
         self.t0 = t - self.m_next as f64 * self.slot_len();
+    }
+
+    /// Its transmitter not running, all else as before (what SET_FREQ while keyed does).
+    pub fn set_dead(&mut self, dead: bool) {
+        if dead != self.dead {
+            self.dead = dead;
+            self.set_ppm(self.ppm + if dead { SIM_DEAD_PPM } else { -SIM_DEAD_PPM });
+        }
+    }
+
+    /// As another host left it a moment ago: in DMR, keyed.
+    pub fn left_keyed(&mut self, now: f64) {
+        self.dmr = true;
+        self.dmr_t = now;
+        self.status_t = now;
+        self.key(now, 0);
     }
 
     /// Started over (a power dip, a watchdog reset): off the air at once, its settings gone.
@@ -1364,6 +1389,10 @@ impl Sim {
             }
             0x02 => {
                 self.configured = true;
+                self.reply(ACK, &[cmd]);
+            }
+            0x04 => {
+                self.set_dead(self.keyed);
                 self.reply(ACK, &[cmd]);
             }
             0x03 | 0x18 | 0x1A if !self.configured => {
@@ -1530,8 +1559,10 @@ impl Sim {
             a.burst = IDLE_BURST;
             self.abort[ts] = false; // an idle fill clears a DMR_ABORT, nothing flushed
         }
-        self.air[(self.air_h + self.air_n) % SIM_AIRQ] = a;
-        self.air_n += 1;
+        if !self.dead {
+            self.air[(self.air_h + self.air_n) % SIM_AIRQ] = a;
+            self.air_n += 1;
+        }
         self.drain_end = a.t + SIM_BURST_S;
         self.m_next += 1;
         if self.m_next == self.slip.0 {
@@ -1829,6 +1860,24 @@ pub unsafe extern "C" fn rdof_t3hatsim_input(s: *mut Sim, now: f64, d: *const u8
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3hatsim_output(s: *mut Sim, out: *mut u8, cap: usize) -> usize {
     (*s).output(core::slice::from_raw_parts_mut(out, cap))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hat_clock_off(h: *const Hat, ppm: *mut f64, within: *mut f64) -> bool {
+    let Some((p, w)) = (*h).clock_off() else { return false };
+    *ppm = p;
+    *within = w;
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_left_keyed(s: *mut Sim, now: f64) {
+    (*s).left_keyed(now);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_dead(s: *mut Sim) {
+    (*s).set_dead(true);
 }
 
 #[no_mangle]
@@ -2800,6 +2849,25 @@ mod tests {
         for i in 0..240 {
             b.s.set_ppm(8.0 * (f64::from(i) * 0.05).sin());
             alone_steady(&mut b, 60.0, &format!("minute {i}"));
+        }
+    }
+
+    #[test]
+    fn alone_a_dead_transmitter_shows_in_the_clock() {
+        for (seed, tick) in [(1, 0.0), (2, 0.0), (3, 0.016)] {
+            for dead in [false, true] {
+                let mut b = Alone::new(3.6, seed);
+                b.tick = tick;
+                b.s.set_dead(dead);
+                let far = |b: &Alone| b.h.clock_off().is_some_and(|(p, w)| absf(p) - w > 100.0);
+                // a slow adapter's wide bounds take minutes to tell it, not one and a half
+                for _ in 0..if tick > 0.0 { 400 } else { 90 } {
+                    b.run(1.0, &|_| 0);
+                    assert!(dead || !far(&b), "seed {seed}: {:?} on the air", b.h.clock_off());
+                }
+                assert_eq!(far(&b), dead, "seed {seed}, {tick} s: {:?}", b.h.clock_off());
+                assert!(b.h.placed(), "nothing else shows it");
+            }
         }
     }
 

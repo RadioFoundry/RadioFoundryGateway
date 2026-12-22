@@ -89,6 +89,8 @@ void rdof_t3hat_init(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s);
 void rdof_t3hat_set_alone(rdof_t3hat_t *h);
 /* Whether to send GET_STATUS now; true counts it sent (every 250 ms; alone, up to every 2.5 ms around a fetch). */
 bool rdof_t3hat_poll(rdof_t3hat_t *h, double now);
+/* With no receiver: the modem's slot clock against now's, and how far off that may be (ppm); false: not known yet. */
+bool rdof_t3hat_clock_off(const rdof_t3hat_t *h, double *ppm, double *within);
 /* The leads, and the least lead a slot is still written with (less: skipped). */
 void rdof_t3hat_set_leads(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s, double min_lead_s);
 /* The lead for a slot whose write sets the AT of the CACH before the other timeslot's slot to at (0, 1). */
@@ -156,6 +158,10 @@ size_t rdof_t3hatsim_output(rdof_t3hatsim_t *s, uint8_t *out, size_t cap);
 void rdof_t3hatsim_hear(rdof_t3hatsim_t *s, double t_sync, uint8_t control, const uint8_t burst[33]);
 /* Its counts: key-ups, unkeys, watchdog drops while keyed, short LC cycles latched Null while written, NAKs. */
 void rdof_t3hatsim_counts(const rdof_t3hatsim_t *s, uint32_t out[5]);
+/* Left in DMR and keyed by another host a moment before now. */
+void rdof_t3hatsim_left_keyed(rdof_t3hatsim_t *s, double now);
+/* Its transmitter not running, as SET_FREQ while keyed leaves it: all replies as before, nothing on the air. */
+void rdof_t3hatsim_dead(rdof_t3hatsim_t *s);
 /* Started over: off the air at once, no bursts taken until it is set up again. */
 void rdof_t3hatsim_restart(rdof_t3hatsim_t *s);
 /* Its clock to now. */

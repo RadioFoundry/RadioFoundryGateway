@@ -27,6 +27,7 @@ const POLL_S: f64 = 0.0025; // between polls while a fetch is due
 const POLL_SLOW_S: f64 = 0.1; // and otherwise
 const NEAR_BEFORE_S: f64 = 0.006; // a fetch is due from this long before it
 const NEAR_AFTER_S: f64 = 0.008; // to this long after
+const OFF_S: f64 = 15.0; // and roughly from this long
 const PPM_S: f64 = 60.0; // the clock's error is told over at least this long
 
 /// Bursts of one timeslot taken between two replies: serials after .0 up to .1, between the times lo and hi.
@@ -249,6 +250,16 @@ impl Fetch {
             return None;
         }
         Some((n / s - 1.0) * 1e6)
+    }
+
+    /// The same as soon as it can be told, with how far off the bounds leave it (both ppm).
+    pub fn clock_off(&self) -> Option<(f64, f64)> {
+        let (m, t) = self.start?;
+        let s = self.ref_t - t;
+        if s < OFF_S || !self.locked() {
+            return None;
+        }
+        Some((((self.ref_m - m) as f64 * SLOT_S / s - 1.0) * 1e6, 2.0 * maxf(self.width, LATE_S) / s * 1e6))
     }
 
     pub fn slot(&self) -> (i64, f64) {
