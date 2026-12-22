@@ -3,6 +3,7 @@
 /*
  * The web page and its API (esp_http_server):
  *   GET  /                the page (gzipped, embedded)
+ *   GET  /lang/<code>.js  a language pack of the page (gzipped, embedded; CONFIG_RDOF_WEB_LANGS)
  *   GET  /api/status      what the board is doing (JSON): the board, then a "roamer" and an "sdr" object for
  *                         the radios it runs
  *   GET  /api/config      the settings: the box config JSON as stored plus wifi (no passwords) and ntp
@@ -54,6 +55,9 @@
 #include "netclock_http.h"
 #include "rdof/json.h"
 #include "rdof/webapi.h"
+#if RDOF_WEB_PACKS
+#include "rdof/webpacks.h"
+#endif
 #include "wifilist_http.h"
 #if CONFIG_RDOF_OTA
 #include "esp_ota_ops.h"
@@ -73,6 +77,22 @@ static esp_err_t get_page(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     return httpd_resp_send(req, (const char *)page_start, page_end - page_start);
 }
+
+#if RDOF_WEB_PACKS
+static esp_err_t get_lang(httpd_req_t *req)
+{
+    const size_t n = strcspn(req->uri, "?");
+    for (const rdof_web_pack_t *p = rdof_web_packs; p->path; p++) {
+        if (strlen(p->path) != n || memcmp(p->path, req->uri, n))
+            continue;
+        httpd_resp_set_type(req, "text/javascript; charset=utf-8");
+        httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+        return httpd_resp_send(req, (const char *)p->gz, (ssize_t)p->len);
+    }
+    return httpd_resp_send_404(req);
+}
+#endif
 
 static const char *reset_name(esp_reset_reason_t r)
 {
@@ -1233,6 +1253,9 @@ void web_start(void)
     }
     const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = get_page},
+#if RDOF_WEB_PACKS
+        {.uri = "/lang/*", .method = HTTP_GET, .handler = get_lang},
+#endif
         {.uri = "/api/prof", .method = HTTP_GET, .handler = get_prof},
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
         {.uri = "/api/tasks", .method = HTTP_GET, .handler = get_tasks},
