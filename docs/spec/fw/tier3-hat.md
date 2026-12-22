@@ -123,10 +123,15 @@ receiver's own latency.
   the rest one pair early (the queue stayed a burst deeper). Written only once the clock is past key-up + 0.75 s
   and 80 ms ahead of the slot (`OB_LEAD48`), every burst aired in its slot: 7 of 7 runs, 36-54 call bursts each, on
   TS1 and TS2, each record's time within 1 ms of the burst heard.
-- **H15, tuned while keyed.** A site started a few ms after another run of it stopped, the modem's transmitter not off
-  yet: nothing on the air until it was set up again, 3 of 3 runs, while its status replies showed it keyed and taking
-  every burst on time. Started 1 s or more after the stop, it was on the air each time. The slot clock was the only
-  difference in the reports: 190 to 210 ppm off with nothing sent, under 10 ppm on the air.
+- **H15, a quick restart.** A site restarted with no pause was off the air, 6 of 6 runs on two builds, while its status
+  replies showed it keyed and taking every burst on time. Started 1 s or more after the stop, it was on the air each
+  time (5 of 5). The slot clock read 190 to 204 ppm fast in the 3 silent runs that lasted 69 s or more. The other 3
+  lasted 22 to 35 s, too short for a report to have a figure (it reads +0.00 for the first 60 s). A later silent run
+  read 112 to 128 ppm; runs on the air read -5 to 17. No silent run with a right clock has been seen.
+
+  Read again: the likely cause, not proven, is that the modem was tuned while still keyed from the run before. In the
+  later silent run 2.13 s went by between the old run's end and the set-up, longer than the watchdog is expected to
+  take (E1, not measured), so that may not be all of it.
 
 ### 2.2 Expected
 
