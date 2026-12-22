@@ -529,8 +529,8 @@ code is the same (the TSCC's). The unit, named after the app, takes one of these
 - **On split radios.** Every carrier's `out` on its own split TX half (the TSCC's taking the CACH with each burst),
   and every `in` on the SDR, which sends nothing; or every `in` on a split RX half too, with no SDR. A radio is one
   carrier's TX or RX half.
-- **On a duplex MMDVM modem.** One carrier, its `out` on a modem that isn't a radio hotspot, and an SDR hearing its
-  `out` and `in` ([tier3-hat.md](tier3-hat.md)).
+- **On a duplex MMDVM modem.** One carrier, its `out` on a modem that isn't a radio hotspot. Its `in` is heard on an
+  SDR when one is listed (it hears the `out` too), else on the modem itself ([tier3-hat.md](tier3-hat.md)).
 
 ## 7. Networks
 

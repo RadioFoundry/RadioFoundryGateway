@@ -95,6 +95,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
  * watchdog), keys the modem by a write and writes each trunk slot's burst a lead before its air time (lead_idle_s, or
  * lead_busy_s where the burst should set the AT of the CACH before it busy) and the short LC before the slot whose
  * CACH starts the modem's cycle. What the receiver hears on the carrier's in is placed on the grid by its position.
+ * With no receiver the grid comes from the modem's status, polled more often, and the inbound from what it hears.
  * The modem is set up (duplex, DMR; no DMR_START) by the caller. */
 typedef struct {
     bool (*write)(const uint8_t *frame, size_t n); /* a whole frame to the modem, from the writer thread */
@@ -114,10 +115,15 @@ void rdofradio_t3_hat_pause(bool pause);
  * come off it (true), and back on, keyed on the grid again (false). */
 void rdofradio_t3_sdr_pause(bool pause);
 /* What the modem sends while the site has it, from the port's reader: a GET_STATUS reply's payload (the modem's
- * protocol), a NAK of a command, a burst it heard on the inbound (its timeslot tag; at now). */
-void rdofradio_t3_hat_status(int protocol, const uint8_t *p, size_t len);
+ * protocol; read at now), a NAK of a command, a burst it heard on the inbound (its timeslot tag, control byte, level or
+ * 0; read at now). */
+void rdofradio_t3_hat_status(int protocol, const uint8_t *p, size_t len, double now);
 void rdofradio_t3_hat_nak(uint8_t cmd, int err);
-void rdofradio_t3_hat_modem_rx(int slot, const uint8_t burst[33], double now);
+void rdofradio_t3_hat_modem_rx(int slot, uint8_t control, const uint8_t burst[33], int dbm, double now);
+/* The site runs on the modem alone: no receiver hears its carrier (none in its settings, or none open), so its slots
+ * come from the modem's status and its inbound from what the modem hears. The two calls above then come as the port
+ * is read, not from the main loop. */
+bool rdofradio_t3_hat_alone(void);
 /* An outbound burst of carrier 1 heard (without a receiver: the simulated modem's; slc9 the short LC of the cycle its
  * CACH is in, frag which of its 4 CACH). */
 void rdofradio_t3_hat_heard(int64_t pos48, int slot, int at, int lcss, const uint8_t burst[33], const uint8_t slc9[9],

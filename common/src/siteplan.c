@@ -577,11 +577,16 @@ static bool make_units(plan_t *p)
             for (int d = 0; d < s->ndev && rx < 0; d++)
                 if (d != tx && s->dev[d].kind != RDOF_DEV_SDR && hotspot(s, d) && rdof_site_dev_hears(s, d, cr->in))
                     rx = d;
+            /* one carrier on a duplex modem with no SDR: the modem hears its in too (tier3-hat.md 3.7) */
+            if (rx < 0 && tx >= 0 && ap->ncarrier == 1 && s->dev[tx].kind == RDOF_DEV_MODEM && !hotspot(s, tx) &&
+                rdof_site_dev_hears(s, tx, cr->in))
+                rx = tx;
             if (tx < 0)
                 return fail(p, "%s.carriers: no device transmits on %s", where, s->freq[cr->out].name);
             if (rx < 0)
-                return fail(p, "%s.carriers: no SDR hears %s (a trunked site hears its carriers on an SDR, or on a "
-                               "radio in hotspot mode as a split's RX half)", where, s->freq[cr->in].name);
+                return fail(p, "%s.carriers: no SDR hears %s (a trunked site hears its carriers on an SDR, on a radio "
+                               "in hotspot mode as a split's RX half, or its one carrier on its duplex MMDVM modem)",
+                            where, s->freq[cr->in].name);
             p->trx[k] = rx;
             p->ttx[k] = tx;
             done |= 1ull << cr->in | 1ull << cr->out;
@@ -685,7 +690,7 @@ static bool hotspot(const rdof_site_t *s, int d)
    carrier heard on that SDR; another carrier's out on an SDR or a radio as a split's TX half, one carrier a radio.
    Or every carrier's out on a radio as a split's TX half (the TSCC's taking the CACH with each burst), the SDR
    hearing them all and sending none. Or a site of one carrier on a duplex MMDVM modem (docs/spec/fw/tier3-hat.md),
-   an SDR hearing its out and in. */
+   alone or with an SDR hearing its out and in. */
 static bool check_trunk(plan_t *p, const rdof_unit_t *u, const char *where)
 {
     const rdof_site_t *s = &p->site;
@@ -697,9 +702,9 @@ static bool check_trunk(plan_t *p, const rdof_unit_t *u, const char *where)
         if (on_modem && ap->ncarrier > 1)
             return fail(p, "%s: the TSCC is on devices.%s, a modem: a site on a modem has one carrier", where,
                         tx->name);
-        if (on_modem && rx->kind != RDOF_DEV_SDR)
-            return fail(p, "%s: an SDR hears %s (the modem's slot grid from its out, its in placed on it)", where,
-                        in);
+        if (on_modem && rx->kind != RDOF_DEV_SDR && p->trx[0] != p->ttx[0])
+            return fail(p, "%s: %s is heard on devices.%s: a site on a modem hears it on that modem or on an SDR",
+                        where, in, rx->name);
         if (on_modem)
             continue;
         /* the TSCC on a split's TX half: every carrier is; its in on a split's RX half too: every carrier's is, two

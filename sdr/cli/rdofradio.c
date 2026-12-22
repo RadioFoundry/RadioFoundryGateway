@@ -383,7 +383,7 @@ static bool hat_on; /* the site has the modem */
 #ifdef RDOF_TIER3
 static bool hat_modem_up(void);
 static rdof_mmdvm_reader_t hat_rd; /* the port's frames while the site has the modem: its status replies */
-static void hat_frame_in(void *ctx, uint8_t cmd, const uint8_t *p, size_t len);
+static void hat_read(const uint8_t *b, size_t n, double t);
 #endif
 static bool t3_sdr2; /* a trunked site's carriers 2 to 4 sent by the SDR too: the TX LO mid-way between them, fixed */
 #ifdef RDOF_HOST_WEB
@@ -1186,8 +1186,8 @@ static void mm_heard(int slot, uint8_t control, const uint8_t *burst, int rssi);
 static void on_rx(void *ctx, int slot, uint8_t control, const uint8_t *burst, int rssi)
 {
 #ifdef RDOF_TIER3
-    if (hat_on) /* the trunked site's cross-check of the receiver's inbound slots */
-        rdofradio_t3_hat_modem_rx(slot, burst, now_s());
+    if (hat_on && !rdofradio_t3_hat_alone()) /* the trunked site's cross-check of the receiver's inbound slots */
+        rdofradio_t3_hat_modem_rx(slot, control, burst, 0, now_s());
 #endif
     if (in_wait) {
         if (heard_n < HEARD_Q) {
@@ -6556,6 +6556,10 @@ static void *port_reader(void *arg)
         }
         if (n == 0)
             continue;
+#ifdef RDOF_TIER3
+        if (p == &P && hat_on && rdofradio_t3_hat_alone()) /* its times are the site's slot clock: not the loop's */
+            hat_read(b, (size_t)n, t);
+#endif
         pthread_mutex_lock(&p->mu);
         if (p->head - p->tail < PORT_Q) {
             const int i = p->head++ % PORT_Q;
@@ -8736,8 +8740,8 @@ static void mm_service(void)
         if (!bench_modem_reply(b, (size_t)n)) {
             rdof_modem_feed(&R.client, b, (size_t)n);
 #ifdef RDOF_TIER3
-            if (hat_on)
-                rdof_mmdvm_reader_feed(&hat_rd, b, (size_t)n, hat_frame_in, NULL);
+            if (hat_on && !rdofradio_t3_hat_alone())
+                hat_read(b, (size_t)n, now_s());
 #endif
         }
     }
@@ -8775,6 +8779,10 @@ static void mm_heard(int slot, uint8_t control, const uint8_t *burst, int rssi)
         if (tf)
             cc = tcc;
     }
+#ifdef RDOF_TIER3
+    if (hat_on) /* on the site's carrier, not the box's own frequency */
+        f = t3cfg.t.car[0].rx_hz, cc = t3cfg.t.cfg.cc;
+#endif
     rdof_burst_t b;
     rdof_modem_burst(control, burst, rdof_radio_rssi(&R.radio, rssi, f, &dbm) ? (double)dbm : NAN, cc, slot, &b);
     MT.freq_hz = f;
@@ -8814,12 +8822,26 @@ static bool hat_modem_up(void)
     return rdof_radio_tune_duplex(&R.radio, t->car[0].rx_hz, t->car[0].tx_hz, t->cfg.cc, 255);
 }
 
-/* what the port read, while the site has the modem: GET_STATUS replies to the site (the client drops them unasked) */
+/* what the port read, while the site has the modem: GET_STATUS replies to the site (the client drops them unasked);
+ * with no receiver, what the modem heard too (each frame at the time its last byte was read) */
 static void hat_frame_in(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
 {
-    (void)ctx;
-    if (cmd == RDOF_MMDVM_GET_STATUS)
-        rdofradio_t3_hat_status(R.client.protocol, p, len);
+    const double t = *(const double *)ctx;
+    if (cmd == RDOF_MMDVM_GET_STATUS) {
+        rdofradio_t3_hat_status(R.client.protocol, p, len, t);
+    } else if ((cmd == RDOF_MMDVM_DMR_DATA1 || cmd == RDOF_MMDVM_DMR_DATA2) && len >= 1 + RDOF_BURST_BYTES &&
+               rdofradio_t3_hat_alone()) {
+        int dbm = 0;
+        const int rssi = len >= 3 + RDOF_BURST_BYTES ? p[1 + RDOF_BURST_BYTES] << 8 | p[2 + RDOF_BURST_BYTES] : 0;
+        if (!rdof_radio_rssi(&R.radio, rssi, t3cfg.t.car[0].rx_hz, &dbm))
+            dbm = 0;
+        rdofradio_t3_hat_modem_rx(cmd == RDOF_MMDVM_DMR_DATA1 ? 1 : 2, p[0], p + 1, dbm, t);
+    }
+}
+
+static void hat_read(const uint8_t *b, size_t n, double t)
+{
+    rdof_mmdvm_reader_feed(&hat_rd, b, n, hat_frame_in, &t);
 }
 
 static bool hat_start(char *err, size_t cap)

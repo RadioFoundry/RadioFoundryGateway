@@ -1,10 +1,11 @@
 # A Tier III site on a duplex MMDVM modem
 
 A trunked site ([tier3.md](tier3.md)) whose one carrier goes out of a stock duplex MMDVM modem (an MMDVM_HS dual
-HAT) instead of an SDR, with an SDR receiver (an RTL-SDR) beside it hearing the carrier's out and in. It serves
-as a second site where only one SDR can transmit. It has run on air as the second site of a two-site system
+HAT) instead of an SDR. It runs on the modem alone (3.7), or with an SDR receiver (an RTL-SDR) beside it hearing the
+carrier's out and in (3.1-3.6). With the receiver it has run on air as the second site of a two-site system
 ([tier3.md](tier3.md) 13.2), with limits: a radio decodes fewer of its TSCC blocks than the SDR site's and sends
-each registration twice. The logic is Rust (`rust/src/t3hat.rs`, C API `rdof/t3hat.h`), the device glue C
+each registration twice. On the modem alone it has run only on the simulated modem. The logic is Rust
+(`rust/src/t3hat.rs`, `t3fetch.rs`, C API `rdof/t3hat.h`), the device glue C
 (`sdr/cli/rdofradio_t3.c`, `rdofradio --tier3`).
 
 The stock firmware keeps its own slot clock and its own CACH, and plays the host's bursts from one queue per
@@ -16,11 +17,13 @@ what a firmware change would make exact.
 
 - `rdofradio DEVICE --allow-tx --mmdvm PORT --config HOST.json --tier3 SITE.json [--hat-lead IDLE_MS,BUSY_MS]`:
   `--config` is the gateway's own settings (the modem's offsets and levels, the receiver's channels, HBlink, MQTT, the
-  bench), `--tier3` a settings file with the `tier3` app and its one carrier. The site takes the modem; the gateway's
+  bench), `--tier3` a settings file with the `tier3` app and its one carrier. `DEVICE` is
+  optional (3.7). The site takes the modem; the gateway's
   own unit on it (a transceiver or repeater) doesn't start. The receiver gets channels on the carrier's out and in
   when `--config` doesn't have them. The leads are 132 and 161 ms by default (3.3, H10).
 - The site file: the carrier's out transmitted by a `modem` device (`mmdvm_hs` or `mmdvm`, not a radio hotspot),
-  its in heard by an `sdr` device. One carrier only (the TSCC; TS2 a payload channel, TS1 too while a composite TSCC
+  its in heard by an `sdr` device when one is listed, else by the modem (3.7). One
+  carrier only (the TSCC; TS2 a payload channel, TS1 too while a composite TSCC
   carries a call, tier3.md 3.19). Its MQTT network is its own (the site's node), beside the gateway's.
 - `--mmdvm sim-hat` (no SDR): the stock modem simulated (section 4), for the host tests.
 - The modem is set up duplex with only DMR enabled (`SET_CONFIG`, `SET_FREQ`, `SET_MODE` DMR) and no `DMR_START`:
@@ -252,7 +255,7 @@ and goes to the controller as the SDR site's does. The receiver stays the slot r
 time), its tag against the timeslot of that burst's trunk slot, and its time against the burst's end (a coarse
 check of the phase during calls). They also still go to the gateway's tracker, as before.
 
-### 3.6 Exact, approximate, not done
+### 3.6 Exact, approximate, not done, with a receiver
 
 | | On stock firmware |
 |---|---|
@@ -264,6 +267,41 @@ check of the phase during calls). They also still go to the gateway's tracker, a
 | The slot grid on UTC | no: the modem's clock runs free (3.6 ppm fast, H6); the trunk's slots follow it, not UTC. A second site on another clock is fine (mqtt-net doesn't need slot sync between sites) |
 | Inbound timing | approximate: placed by position (3.5), as the SDR site does; the modem's own reports a cross-check |
 | The modem's queue depth | from `GET_STATUS` every 250 ms |
+
+### 3.7 The modem alone
+
+With no `sdr` device in the site's settings, or none open that hears the carrier, the modem gives both things the
+receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
+
+- **The slot clock** (`t3fetch.rs`). `GET_STATUS` gives each timeslot queue's free space (E6), so how many of the
+  bursts written the modem has taken. A burst still queued in one reply and gone in the next was taken after the
+  first poll was sent (and after it was written) and before the second reply was read: bounds that hold however late
+  the host or the serial line runs. The modem takes a slot's burst 110 ms before it airs (H8), so each taken burst
+  bounds the same clock; the last 32 bounds, moved onto one slot, overlap in about 1 ms. The poll goes every 2.5 ms from
+  6 ms before a fetch is due to 8 ms after it, one at a time, and at least every 100 ms: about 170 a second, a fifth of
+  the serial line. Its reply is timed as the port's reader gets it. The bounds lean late by half the reply's time,
+  about 0.5 ms.
+- **Keying.** One idle burst keys the modem (3.3), then each timeslot gets another as its queue empties, for the
+  clock to be read from. The first 0.3 s of a key-up don't count (H12). The site places its slots within 2 s.
+- **Where each burst went.** The bounds say which slot's fetch took it. One taken a slot pair late flushes its
+  timeslot, as in 3.4. A burst taken outside its slot's bounds three times in a row, or an unkeyed status, starts a
+  new grid.
+- **A timeslot airing a pair early** (H13) can't be told from the queues. A fill puts it back, so after every flush,
+  the placing's too, the timeslot's next slot is left unwritten for the modem to fill.
+- **The inbound.** The modem's `DMR_DATA1/2` (E8) is the site's inbound. Its trunk slot is the last one of its tag's
+  timeslot whose burst can have ended by the report's time, from 10 ms before to 50 ms after
+  the end. A report over 20 ms after the end counts as late in the report line: its tag is in doubt.
+- **The short LC.** Where the modem's 4-CACH cycle starts isn't known (E5), so the short LC is written every 4th slot
+  and a cycle can carry the one before: up to 3 slots (90 ms) late. A radio reads its fields right; the slot counter
+  in C_SYS_Parms' short LC can be up to 3 slots behind, which matters to power save (tier3.md 3.11).
+- **The AT** in the report is worked out from what was queued, not heard.
+
+With a receiver open all the same (a bench) but no `sdr` in the site's settings, the site still runs on the modem
+alone, and what the receiver hears of the carrier only checks it: `a receiver heard N of ours: N off the slot the
+status said, the rest A to B ms from it`. `--hat-mark` makes that check sure for idle bursts.
+
+What's to measure on air: that check, the inbound's range after its end and its late count, the modem's answer to
+170 polls a second over hours (no overflow, no IDLE), and a radio registering and calling with the receiver unplugged.
 
 ## 4. The simulated modem
 
@@ -298,8 +336,7 @@ ALIGN, the UTC slot counter) and would be reused. Holding the key isn't among th
    ahead by any margin.
 2. **A per-slot tick, or a report of what aired.** An event per slot (the counter, the host's burst or the fill, the
    AT and LCSS of its CACH), and the counter on each inbound `DMR_DATA` (E8 has only a timeslot tag). The host then
-   needs no receiver of its own to find the grid or to place the inbound, and checks placement without hearing its
-   own carrier.
+   finds the grid and places the inbound exactly, with no fast polling (3.7), and knows the short LC's cycle.
 3. **The AT per slot from the host.** A bit with each scheduled burst, on 1's counter, that sets the AT of the CACH
    after it, instead of the queue rule (E4).
 4. **The short LC per cycle from the host.** `DMR_SHORTLC` with the counter of the cycle it starts (k % 4 == 0), on
@@ -348,6 +385,13 @@ Both are for measuring, not left on.
   The simulated modem alone: the key held while polled and dropped by the watchdog, a write keys it again; the
   20-slot hold after `DMR_START 1`; the fetch and AT edges; the short LC latch, the Null cycle and the count never
   reset; the 30-burst queue, its NAK, its free space and `DMR_ABORT`.
+  With no receiver (`alone_*`), the host waking late and reading late: every burst on its slot, the AT as wanted
+  and the clock within 3 ms at up to 50 ppm either way, the first slots of the key-up moved; stalls to 15 ms put
+  nothing off its slot, to 60 ms skip some and leave nothing late; a slot clock that moves is found again; the watchdog;
+  600 inbound bursts each placed on its slot.
+- `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
+  only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
+  each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.
 - `host-tests/e2e_t3_hat.sh` (ctest `rdofradio_e2e_t3_hat`): `rdofradio --mmdvm sim-hat --tier3` with two MSs
   beside the air (`--air-ms`): both register, a group call and an individual call; every burst written on its slot,
   none late or lost, the AT as the controller's, the modem's clock measured; one key-up held all run (no unkey, no

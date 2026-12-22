@@ -8,7 +8,7 @@ opens the HAT's serial port itself, so only one program can use the HAT at a tim
 | Simplex HAT (MMDVM_HS_Hat, ZUMspot) | a hotspot | `config/examples/standalone-mmdvm-simplex.json` |
 | Duplex HAT (MMDVM_HS_Dual_Hat) | a repeater | `config/examples/standalone-mmdvm-duplex.json` |
 | Either HAT + an RTL-SDR | the same, and the RTL-SDR hears the input: levels, BER, the spectrum and the bench's receive jobs | `standalone-mmdvm-rtl-simplex.json`, `standalone-mmdvm-rtl-duplex.json` |
-| Duplex HAT + an RTL-SDR | a one-carrier DMR Tier III trunked site | `ham-tier3-hotspot-box.json` with `ham-tier3-hotspot-brandmeister.json` (section 8) |
+| Duplex HAT, with or without an RTL-SDR | a one-carrier DMR Tier III trunked site | `ham-tier3-hotspot-box.json` with `ham-tier3-hotspot-brandmeister.json` (section 8) |
 
 Each also gets the web page (`--web`) and the bench API (`--bench`), and can log in to BrandMeister
 (`brandmeister-mmdvm-duplex.json`) or an HBlink4 master ([config-v3.md](spec/fw/config-v3.md) §7).
@@ -166,9 +166,9 @@ bench's frequencies: [reference.md](reference.md), "An MMDVM modem on a serial p
 
 ## 8. A Tier III site
 
-A duplex HAT and an RTL-SDR beside it run a one-carrier DMR Tier III trunked site
-([tier3-hat.md](spec/fw/tier3-hat.md)): the HAT transmits the carrier, and the RTL-SDR hears its out and its in, so
-keep the two within about 1 MHz. It takes two files:
+A duplex HAT runs a one-carrier DMR Tier III trunked site ([tier3-hat.md](spec/fw/tier3-hat.md)): it transmits the
+carrier and hears the radios. On the HAT alone the site has run on a simulated HAT only, not on air yet; on air it has
+run with an RTL-SDR beside it. It takes two files:
 
 - `--config`: the host's settings (the HAT, its calibration from section 5, the clock, the bench). Start from
   `config/examples/ham-tier3-hotspot-box.json`.
@@ -176,9 +176,13 @@ keep the two within about 1 MHz. It takes two files:
   what each key is for is in [config/examples/README.md](../config/examples/README.md).
 
 ```sh
-~/rfg/bin/rdofradio --soapy driver=rtlsdr -r 1536000 --gain 30 --ppm 0 --allow-tx --mmdvm /dev/ttyAMA0 \
-    --config ~/rfg/config.json --tier3 ~/rfg/site.json --web 0.0.0.0:8080
+~/rfg/bin/rdofradio --allow-tx --mmdvm /dev/ttyAMA0 --config ~/rfg/config.json --tier3 ~/rfg/site.json \
+    --web 0.0.0.0:8080
 ```
+
+An RTL-SDR beside the HAT can hear the carrier's out and in instead: list it in the site's `devices`
+(`{"name": "rtl", "kind": "sdr", "driver": "rtlsdr"}`), add `--soapy driver=rtlsdr -r 1536000 --gain 30 --ppm 0`, and keep
+the two frequencies within about 1 MHz.
 
 As a service (section 7), put `--tier3 /home/<you>/rfg/site.json` in `~/rfg/flags`, with the full path: `run.sh`
 doesn't expand `~`. The design and what's built: [tier3.md](spec/fw/tier3.md).

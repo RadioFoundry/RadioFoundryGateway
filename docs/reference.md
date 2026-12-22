@@ -1371,13 +1371,15 @@ Where the carriers go out:
   each RX-half burst's slot comes from its RX_META slot number or its label's parity. No web page or bench port in
   this mode yet.
 - **A stock duplex MMDVM modem** (one carrier): `--mmdvm PORT --config HOST.json --tier3 SITE.json
-  [--hat-lead IDLE_MS,BUSY_MS]`, an SDR receiver beside it hearing its out and in ([tier3-hat.md](spec/fw/tier3-hat.md),
-  `rdof/t3hat.h`). Each burst is written a lead before its slot on the modem's own slot clock as the receiver hears
-  it: by default 132 ms where the CACH's AT should say idle, 161 ms busy (the middles of the measured windows). The
-  modem is keyed once by a write and held by `GET_STATUS` every 250 ms. A report every 10 s has a line per timeslot.
+  [--hat-lead IDLE_MS,BUSY_MS]` ([tier3-hat.md](spec/fw/tier3-hat.md), `rdof/t3hat.h`). Each burst is written a lead
+  before its slot on the modem's own slot clock: by default 132 ms where the CACH's AT should say idle, 161 ms busy
+  (the middles of the measured windows). With an SDR in the site's settings and open, the receiver hears the carrier's
+  out (the slot clock) and in, and `GET_STATUS` every 250 ms holds the key. Without one the modem's own `GET_STATUS`,
+  polled up to every 2.5 ms, gives the slot clock, and its own reports the inbound (simulated only so far, not on
+  air). A report every 10 s has a line per timeslot.
   `--hat-sweep` and `--hat-mark` measure the windows; `--mmdvm sim-hat` simulates the modem.
 
-One and two carriers out of the SDR have run on a Pluto, and one carrier on a duplex MMDVM modem. Three and four
+One and two carriers out of the SDR have run on a Pluto, and one carrier on a duplex MMDVM modem with an SDR beside it. Three and four
 carriers, the all-split site and the site on radios have run only in the host tests.
 
 **Simulated MSs.** `--sim-air N` needs no device: N simulated MSs (IDs from `--sim-id`, default 1000001) register

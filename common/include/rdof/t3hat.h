@@ -15,6 +15,10 @@
  * written for it; a timeslot whose bursts air a slot late, or whose queue is deeper than the leads allow, is flushed
  * with DMR_ABORT before its next write (rdof_t3hat_abort).
  *
+ * With no receiver (rdof_t3hat_set_alone) the grid comes from the modem's own GET_STATUS: polled every few ms around
+ * each fetch (rdof_t3hat_poll), its queues' free space says when it took each burst, so its slot clock and which slot
+ * each burst airs on; and what it hears is placed by its report's time and timeslot (rdof_t3hat_modem_rx).
+ *
  * The simulated modem (rdof_t3hatsim) is the stock one as expected (tier3-hat.md section 4): its clock with a ppm
  * error, a queue per timeslot taken fetch_s before each slot's air time, the idle fill, the AT from the other
  * timeslot's queue, the short LC latched by its own never-reset count, its watchdog, DMR_START 1's 20-slot hold,
@@ -70,10 +74,21 @@ typedef struct {
     int space_min[2], space_max[2]; /* the status's free space as read */
     double ts_delay_min[2], ts_delay_max[2]; /* write to air of the bursts on their slot */
     uint32_t slc_on, slc_late, slc_null, slc_other; /* short LC cycles heard: as written, the cycle before's, Null, else */
+    /* no receiver (rdof_t3hat_set_alone): how far apart the bounds on the modem's slot clock are, s */
+    bool alone;
+    double clock_w;
+    /* and a receiver there all the same (a bench): bursts it heard, those over half a slot from where the modem's
+     * status said they air, and the others' time heard less that, s */
+    uint32_t chk_n, chk_off;
+    double chk_min, chk_max;
 } rdof_t3hat_stats_t;
 
 size_t rdof_t3hat_size(void);
 void rdof_t3hat_init(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s);
+/* No receiver beside the modem: the slot grid from its GET_STATUS, the inbound from its own reports. After init. */
+void rdof_t3hat_set_alone(rdof_t3hat_t *h);
+/* Whether to send GET_STATUS now; true counts it sent (every 250 ms; alone, up to every 2.5 ms around a fetch). */
+bool rdof_t3hat_poll(rdof_t3hat_t *h, double now);
 /* The leads, and the least lead a slot is still written with (less: skipped). */
 void rdof_t3hat_set_leads(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s, double min_lead_s);
 /* The lead for a slot whose write sets the AT of the CACH before the other timeslot's slot to at (0, 1). */
@@ -81,7 +96,8 @@ double rdof_t3hat_lead(const rdof_t3hat_t *h, int at);
 /* The receiver's 48 kS/s position now48 is the host's now, s (each turn of the loop that reads it). */
 void rdof_t3hat_clock(rdof_t3hat_t *h, double now, int64_t now48);
 /* An outbound burst the receiver heard: its position, timeslot (the CACH's TC), the CACH's AT and LCSS (-1 none read),
- * its 33 bytes. Returns its trunk slot (-1: not placed yet, or off the grid); *m its modem slot (may be NULL). */
+ * its 33 bytes. Returns its trunk slot (-1: not placed yet, or off the grid); *m its modem slot (may be NULL). Alone
+ * it's only a check of the clock (chk_*): -1. */
 int64_t rdof_t3hat_heard(rdof_t3hat_t *h, int64_t pos48, int slot, int at, int lcss, const uint8_t burst[33],
                          int64_t *m);
 /* The trunk slot an inbound burst at pos48 is under, -1 before the grid is placed. */
@@ -89,11 +105,12 @@ int64_t rdof_t3hat_inbound_k(const rdof_t3hat_t *h, int64_t pos48);
 /* An inbound burst the receiver placed under trunk slot k, for the modem's own report of it (rdof_t3hat_modem_rx). */
 void rdof_t3hat_inbound(rdof_t3hat_t *h, int64_t k, const uint8_t burst[33]);
 /* The modem's own DMR_DATA1/2 (slot its tag) at now: matched to an inbound burst placed, a cross-check of its
- * timeslot and a coarse one of the phase. Returns that burst's trunk slot, -1 none. */
+ * timeslot and a coarse one of the phase. Returns that burst's trunk slot, -1 none. Alone: the trunk slot it was
+ * under by its time and tag, -1 before the grid is placed. */
 int64_t rdof_t3hat_modem_rx(rdof_t3hat_t *h, double now, int slot, const uint8_t burst[33]);
-/* A GET_STATUS reply: the modem's state (2 DMR, 0 IDLE, -1 not known), its flags (bit 0 the transmitter on, 2 and 3
- * an overflow), each timeslot's free space (bursts; 28 empty). */
-void rdof_t3hat_status(rdof_t3hat_t *h, int state, int flags, int space1, int space2);
+/* A GET_STATUS reply read at now: the modem's state (2 DMR, 0 IDLE, -1 not known), its flags (bit 0 the transmitter
+ * on, 2 and 3 an overflow), each timeslot's free space (bursts; 28 empty). */
+void rdof_t3hat_status(rdof_t3hat_t *h, double now, int state, int flags, int space1, int space2);
 /* A write to timeslot slot NAKed (its queue full). */
 void rdof_t3hat_nak(rdof_t3hat_t *h, int slot);
 /* Start the stats' per-window detail (from e_n on, and depth_max) over. */
@@ -106,12 +123,14 @@ void rdof_t3hat_flush(rdof_t3hat_t *h);
  * cycle heard, its LCSS 1 CACH before modem slot m (null: the Null short LC), checked against it. */
 void rdof_t3hat_slc_wrote(rdof_t3hat_t *h, int64_t k, const uint8_t s9[9]);
 void rdof_t3hat_slc_heard(rdof_t3hat_t *h, int64_t m, const uint8_t s9[9], bool null);
-/* Whether to write an idle burst on TS1 now to key the modem (not placed, not keyed; at most every 0.5 s). */
-bool rdof_t3hat_keep(rdof_t3hat_t *h, double now);
+/* The timeslot (1, 2) to write an idle burst to now, 0 none: TS1 to key the modem (not placed, not keyed; at most every
+ * 0.5 s); alone, then each as its queue empties until the grid is known. */
+int rdof_t3hat_feed(rdof_t3hat_t *h, double now);
 /* The next trunk slot to write (k_min the first it may place on) and its air time; false while the grid isn't
  * known. Slots too late to make are skipped. */
 bool rdof_t3hat_next(rdof_t3hat_t *h, double now, int64_t k_min, int64_t *k, double *air);
-/* Whether the CACH before trunk slot k starts the modem's short LC cycle: DMR_SHORTLC goes before slot k's write. */
+/* Whether the CACH before trunk slot k starts the modem's short LC cycle: DMR_SHORTLC goes before slot k's write.
+ * Alone that isn't known: true every 4th slot. */
 bool rdof_t3hat_lc_start(const rdof_t3hat_t *h, int64_t k);
 /* Whether DMR_ABORT for slot k's timeslot goes just before its write (that timeslot ran behind); true once. */
 bool rdof_t3hat_abort(rdof_t3hat_t *h, int64_t k);

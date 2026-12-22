@@ -49,7 +49,7 @@ the open, a board and rdofradio each answer (`rdof_combos_tests`). A limit that 
 | a Pluto repeater and radios as transceivers | | no: one unit that transmits |
 | 2 or 3 SDRs | no: one SDR | no: one SDR |
 | an SDR with two carriers (a repeater and a transceiver, two repeaters) | no (§5) | no (§5) |
-| a trunked site (`tier3`) | no: host only | yes: one SDR, split radios, or a duplex modem and an SDR |
+| a trunked site (`tier3`) | no: host only | yes: one SDR, split radios, or a duplex modem (alone or with an SDR) |
 | an SDR that only receives (no unit transmits) | yes | `--listen`; refused from `--config` |
 | SFR or DCDM on a radio | yes | no: "duplex only" |
 
