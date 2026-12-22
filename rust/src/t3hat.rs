@@ -21,7 +21,7 @@
 //!
 //! No I/O, no allocation; the platform serializes the calls.
 
-use crate::t3fetch::{Fetch, TOL_S};
+use crate::t3fetch::{Fetch, Watch, TOL_S};
 use core::ffi::c_int;
 
 pub const BURST: usize = 33;
@@ -1119,10 +1119,19 @@ impl Hat {
         self.event(EV_WRITE, ts as c_int + 1, k, k - self.d, [now, lead, air, 0.0]);
     }
 
-    /// With no receiver: the modem's slot clock against the host's and how far off that may be, ppm. A modem whose
-    /// transmitter isn't running still takes its bursts, in some runs on a clock 200 ppm off (tier3-hat.md H15).
-    pub fn clock_off(&self) -> Option<(f64, f64)> {
-        if self.alone && self.placed { self.f.clock_off() } else { None }
+    /// With no receiver: whether the modem's transmitter is running, as its slot clock tells (t3fetch.rs). One that
+    /// isn't still takes its bursts, in some runs on a clock 200 ppm off (tier3-hat.md H15).
+    pub fn watch(&mut self) -> Watch {
+        if self.alone && self.placed {
+            self.f.watch()
+        } else {
+            Watch::Unknown
+        }
+    }
+
+    /// The host's clock (now's) read just before and just after one nothing slews: for watch.
+    pub fn host_clock(&mut self, before: f64, raw: f64, after: f64) {
+        self.f.host_clock(before, raw, after);
     }
 
     pub fn stats(&self) -> Stats {
@@ -1875,11 +1884,20 @@ pub unsafe extern "C" fn rdof_t3hatsim_output(s: *mut Sim, out: *mut u8, cap: us
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rdof_t3hat_clock_off(h: *const Hat, ppm: *mut f64, within: *mut f64) -> bool {
-    let Some((p, w)) = (*h).clock_off() else { return false };
+pub unsafe extern "C" fn rdof_t3hat_host_clock(h: *mut Hat, before: f64, raw: f64, after: f64) {
+    (*h).host_clock(before, raw, after);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hat_watch(h: *mut Hat, ppm: *mut f64) -> c_int {
+    let (r, p) = match (*h).watch() {
+        Watch::Unknown => (0, 0.0),
+        Watch::Fine => (1, 0.0),
+        Watch::Off(p) => (2, p),
+        Watch::Dead(p) => (3, p),
+    };
     *ppm = p;
-    *within = w;
-    true
+    r
 }
 
 #[no_mangle]
@@ -2556,6 +2574,8 @@ mod tests {
         err: (f64, f64), // air time less what it was thought, at the write
         off_t: f64,      // the last one off its slot
         slc: [u32; 5],   // short LC cycles by how many slots late they start; the last: older
+        slew: f64,       // how much the host's clock is slowed, ppm
+        raw_off: f64,    // its other clock stepped by this
         nulls: u32,      // Null cycles, their last CACH sent once the site had placed its slots
         rx: Vec<(i64, i64)>, // inbound: the slot it was under, the one it was placed under
         heard: Vec<(i64, [u8; BURST])>,
@@ -2591,6 +2611,8 @@ mod tests {
                 err: (f64::INFINITY, f64::NEG_INFINITY),
                 off_t: 0.0,
                 slc: [0; 5],
+                slew: 0.0,
+                raw_off: 0.0,
                 nulls: 0,
                 rx: Vec::new(),
                 heard: Vec::new(),
@@ -2683,6 +2705,7 @@ mod tests {
                     i += len;
                 }
             }
+            self.h.host_clock(t, t * (1.0 + self.slew * 1e-6) + self.raw_off, t);
             if self.h.poll(t) {
                 self.polls += 1;
                 send(&mut self.s, t, 0x01, &[]);
@@ -2895,19 +2918,94 @@ mod tests {
 
     #[test]
     fn alone_a_dead_transmitter_shows_in_the_clock() {
-        for (seed, tick) in [(1, 0.0), (2, 0.0), (3, 0.016)] {
-            for dead in [false, true] {
+        // the least and the most a silent modem's clock was off (H15), and one on the air as far off as any was
+        for (seed, tick) in [(1, 0.0), (2, 0.0), (4, 0.0), (5, 0.0), (3, 0.016)] {
+            for (ppm, dead) in [(3.6, false), (17.0, false), (112.0, true), (204.0, true)] {
                 let mut b = Alone::new(3.6, seed);
                 b.tick = tick;
                 b.s.set_dead(dead);
-                let far = |b: &Alone| b.h.clock_off().is_some_and(|(p, w)| absf(p) - w > 100.0);
-                // a slow adapter's wide bounds take minutes to tell it, not one and a half
-                for _ in 0..if tick > 0.0 { 400 } else { 90 } {
+                b.s.set_ppm(ppm);
+                // a slow adapter's wide bounds take many minutes to tell it
+                let (mut w, mut told) = (Vec::new(), 0);
+                for t in 1..=if tick > 0.0 { 2400 } else { 300 } {
                     b.run(1.0, &|_| 0);
-                    assert!(dead || !far(&b), "seed {seed}: {:?} on the air", b.h.clock_off());
+                    match b.h.watch() {
+                        Watch::Unknown => {}
+                        x => w.push(x),
+                    }
+                    if told == 0 && matches!(w.last(), Some(Watch::Dead(_))) {
+                        told = t;
+                    }
                 }
-                assert_eq!(far(&b), dead, "seed {seed}, {tick} s: {:?}", b.h.clock_off());
+                let at = format!("seed {seed}, {tick} s, {ppm} ppm: told at {told} s, {:?}", w.first());
+                println!("{at}");
+                if dead {
+                    let off = |x: &Watch| matches!(x, Watch::Off(_) | Watch::Dead(_));
+                    assert!(told > 0 && w.iter().all(off) && matches!(w[0], Watch::Off(_)), "{at}");
+                } else {
+                    assert!(!w.is_empty() && w.iter().all(|x| *x == Watch::Fine), "{at}");
+                }
                 assert!(b.h.placed(), "nothing else shows it");
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_host_held_up_never_looks_like_a_dead_transmitter() {
+        // held up for so long between reading its two clocks, once a second from then on
+        for (seed, held) in [0.001, 0.004, 0.016, 0.06].into_iter().enumerate() {
+            for from in [1.0, 14.0, 50.0] {
+                // its own clock slewed, or the other one's crystal far off
+                for (ppm, slew) in [(3.6, 0.0), (-296.4, -300.0), (303.6, 300.0), (3.6, -90.0), (3.6, 90.0)] {
+                    let mut b = Alone::new(ppm, seed as u32);
+                    b.slew = slew;
+                    b.stall = (0.01, 0.03);
+                    let mut fine = 0;
+                    for _ in 0..120 {
+                        b.run(1.0, &|_| 0);
+                        if b.now > from {
+                            b.h.host_clock(b.now, (b.now + held) * (1.0 + slew * 1e-6), b.now + held);
+                        }
+                        let w = b.h.watch();
+                        assert!(matches!(w, Watch::Unknown | Watch::Fine), "{held} s from {from}, slew {slew}: {w:?}");
+                        fine += u32::from(w == Watch::Fine);
+                    }
+                    assert!(fine > 0, "{held} s from {from}, slew {slew}: fine {fine}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alone_one_odd_measurement_ends_nothing() {
+        // its clock off for one measurement, right again before the next
+        for seed in 0..4 {
+            let mut b = Alone::new(204.0, seed);
+            let mut t = 0;
+            while !matches!(b.h.watch(), Watch::Off(_)) {
+                b.run(1.0, &|_| 0);
+                t += 1;
+                assert!(t < 60, "seed {seed}: not seen");
+            }
+            b.s.set_ppm(3.6);
+            let mut fine = 0;
+            for _ in 0..200 {
+                b.run(1.0, &|_| 0);
+                let w = b.h.watch();
+                assert!(matches!(w, Watch::Unknown | Watch::Fine), "seed {seed}: {w:?}");
+                fine += u32::from(w == Watch::Fine);
+            }
+            assert!(fine > 0, "seed {seed}");
+        }
+        // one of the host's clocks stepped: the other still says it is right
+        for step in [-0.05, 0.05] {
+            let mut b = Alone::new(3.6, 1);
+            b.run(20.0, &|_| 0);
+            b.raw_off = step;
+            for _ in 0..200 {
+                b.run(1.0, &|_| 0);
+                let w = b.h.watch();
+                assert!(matches!(w, Watch::Unknown | Watch::Fine), "{step}: {w:?}");
             }
         }
     }

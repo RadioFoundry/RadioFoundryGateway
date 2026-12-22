@@ -89,8 +89,13 @@ void rdof_t3hat_init(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s);
 void rdof_t3hat_set_alone(rdof_t3hat_t *h);
 /* Whether to send GET_STATUS now; true counts it sent (every 250 ms; alone, up to every 2.5 ms around a fetch). */
 bool rdof_t3hat_poll(rdof_t3hat_t *h, double now);
-/* With no receiver: the modem's slot clock against now's, and how far off that may be (ppm); false: not known yet. */
-bool rdof_t3hat_clock_off(const rdof_t3hat_t *h, double *ppm, double *within);
+/* With no receiver: now's clock read just before and just after one nothing slews, every so often. A pair read far
+ * apart is dropped. */
+void rdof_t3hat_host_clock(rdof_t3hat_t *h, double before, double raw, double after);
+/* With no receiver: whether the modem's transmitter is running, as its slot clock tells (the slewing of now's taken
+ * out): 0 not known yet; 1 its clock is right; 2 it is *ppm off, more than any TCXO, and is measured again from here;
+ * 3 so the second time too: it isn't transmitting. */
+int rdof_t3hat_watch(rdof_t3hat_t *h, double *ppm);
 /* The leads, and the least lead a slot is still written with (less: skipped). */
 void rdof_t3hat_set_leads(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s, double min_lead_s);
 /* The lead for a slot whose write sets the AT of the CACH before the other timeslot's slot to at (0, 1). */

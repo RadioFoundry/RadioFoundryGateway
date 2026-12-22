@@ -2098,7 +2098,6 @@ static void splits_poll(double now)
 
 #define HAT_OFF_LINES 8 /* lines on a timeslot's bursts moving off or back on their slot, per report at most */
 #define HAT_REPORT_S 10.0
-#define HAT_DEAD_PPM 100.0 /* on the air under 10, in some silent runs 193 to 204 (tier3-hat.md H15) */
 #define HAT_DEAD_TRIES 2
 #define HAT_DOWN_S 4.0 /* a site places its slots within 2 s of a key-up; its watchdog's drop is keyed again by a write */
 typedef struct {
@@ -2123,7 +2122,6 @@ static struct {
     double key_t;              /* the last write to key it */
     double up_t;               /* its status last said keyed, or it was last set up */
     bool said_down;
-    double mono0, raw0; /* when it was set up: DEV.now's clock and one nothing slews */
     int dead_n;         /* set up again for a clock off, one after another */
     int64_t cy_m;              /* the short LC cycle being heard: its LCSS 1 CACH's modem slot, its rows so far */
     int cy_n;
@@ -2682,9 +2680,29 @@ void rdofradio_t3_sdr_pause(bool pause)
     tsay("carrier 1: %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
 }
 
+static double mono_s(void);
+static double hat_sim_fault(const char *what, double *to);
+
+/* RDOF_SIM_HAT "held=MS-S": from S on, the host held up this long before a read of raw_s, once a second */
+static void hat_sim_held(void)
+{
+    static double t0, last;
+    double from = 0;
+    const double ms = hat_sim_fault("held=", &from), now = mono_s();
+    if (t0 == 0)
+        t0 = last = now;
+    if (!isfinite(ms) || now - t0 < from || now - last < 1.0)
+        return;
+    last = now;
+    const struct timespec ts = {0, (long)(ms * 1e6)};
+    nanosleep(&ts, NULL);
+}
+
 /* A clock the host doesn't slew. */
 static double raw_s(void)
 {
+    if (HS.on)
+        hat_sim_held();
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
@@ -2700,8 +2718,7 @@ void rdofradio_t3_hat_pause(bool pause)
         rdof_t3hat_reset(H.h);
         H.slc_sent = false;
         H.state = -1;
-        H.up_t = H.mono0 = DEV.now();
-        H.raw0 = raw_s();
+        H.up_t = DEV.now();
         tsay("carrier 1 (modem): %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
     }
     pthread_mutex_unlock(&T.mu);
@@ -2711,20 +2728,23 @@ bool rdofradio_t3_hat_down(double now)
 {
     if (!H.on)
         return false;
+    const double before = DEV.now(), raw = raw_s(), after = DEV.now();
     pthread_mutex_lock(&T.mu);
-    double ppm, within;
+    double ppm;
     const bool unkeyed = now - H.up_t > HAT_DOWN_S;
     /* bursts taken on a clock no TCXO has: its transmitter isn't running, though its replies all say it is */
     bool dead = false;
-    if (!H.paused && !unkeyed && rdof_t3hat_clock_off(H.h, &ppm, &within)) {
-        ppm -= ((raw_s() - H.raw0) / (now - H.mono0) - 1.0) * 1e6; /* a host clock being slewed */
-        const double off = fabs(ppm) - within;
-        if (off > HAT_DEAD_PPM && H.dead_n <= HAT_DEAD_TRIES) {
+    rdof_t3hat_host_clock(H.h, before, raw, after);
+    if (!H.paused && !unkeyed) {
+        const int w = rdof_t3hat_watch(H.h, &ppm);
+        if (w == 1) {
+            H.dead_n = 0;
+        } else if (w == 2) {
+            tsay("carrier 1 (modem): its slot clock is %+.0f ppm off: measuring it again", ppm);
+        } else if (w == 3 && H.dead_n <= HAT_DEAD_TRIES) {
             dead = H.dead_n++ < HAT_DEAD_TRIES;
             tsay("carrier 1 (modem): its slot clock is %+.0f ppm off: it is likely not transmitting%s", ppm,
                  dead ? ": setting it up again" : "; setting it up again didn't help: restart the modem");
-        } else if (within < HAT_DEAD_PPM / 2 && fabs(ppm) + within < HAT_DEAD_PPM) {
-            H.dead_n = 0;
         }
     }
     const bool down = !H.paused && (unkeyed || dead);
@@ -2745,8 +2765,7 @@ void rdofradio_t3_hat_again(bool ok)
 {
     pthread_mutex_lock(&T.mu);
     H.paused = false;
-    H.up_t = H.mono0 = DEV.now();
-    H.raw0 = raw_s();
+    H.up_t = DEV.now();
     if (ok)
         tsay("carrier 1 (modem): set up again");
     pthread_mutex_unlock(&T.mu);
@@ -2791,8 +2810,7 @@ bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t 
     H.quit = false;
     H.paused = false;
     H.next_report = DEV.now() + HAT_REPORT_S;
-    H.up_t = H.mono0 = DEV.now();
-    H.raw0 = raw_s();
+    H.up_t = DEV.now();
     if (H.alone)
         rdof_t3unit_slc_late(T.u, 4); /* up to 3 slots, tier3-hat.md 3.7; 4 keeps the timeslot */
     H.on = true;
@@ -2862,7 +2880,8 @@ static double mono_s(void)
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-/* RDOF_SIM_HAT, for tests: "keyed=0,dead=S,restart=S,mute=S-S,gone=S" (keyed: as another host left it), what goes wrong with it how long after it starts */
+/* RDOF_SIM_HAT, for tests: "keyed=0,dead=S,restart=S,mute=S-S,gone=S,held=MS-S"
+ * (keyed: as another host left it), what goes wrong with it how long after it starts */
 static double hat_sim_fault(const char *what, double *to)
 {
     const char *e = getenv("RDOF_SIM_HAT"), *p = e ? strstr(e, what) : NULL;

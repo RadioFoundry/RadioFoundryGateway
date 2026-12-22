@@ -311,11 +311,14 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   bounds up to 36 ms apart: the last 32 of them still overlap in under 20 ms, and the clock is read from the overlap's
   start, as the poll goes out at once and only its reply is late.
 - **Before it's tuned** the modem is set idle and its status read until the transmitter is off, up to 2 s (H15); one
-  that stays keyed is an error. A clean stop leaves it unkeyed.
-- **A transmitter that isn't running** (H15) shows only in the slot clock: over 100 ppm off by more than the bounds
-  leave open, told after about a minute and a half (minutes on a slow serial adapter), with the host's own clock
-  adjustments taken out. The site says so and sets the modem up again, twice at most. A transmitter that runs into a
-  broken amplifier or antenna can't be told from the modem's replies.
+  that stays keyed is an error. A clean stop leaves it unkeyed. Checked on the simulated modem only.
+- **A transmitter that isn't running** (H15) can show only in the slot clock: over 60 ppm off by more than the bounds
+  leave open. It is measured against the host's clock and against one nothing slews, and the nearer counts, as either
+  can be off by itself. Setting the modem up again ends the calls going on, so it takes two such measurements in a row,
+  with no reading in both: about 1 minute at 204 ppm and 2 to 3 at 112 on the simulated modem (7 and 20 on a serial
+  adapter that hands over bytes every 16 ms). The site says so at each, and sets the modem up again at most twice in a row. One that isn't
+  running with its slot clock right would go unnoticed: the status replies say keyed and every burst is taken on time.
+  Nor can a transmitter that runs into a broken amplifier or antenna be told from the modem's replies.
 - **A modem that fails.** No status for 1.5 s counts as unkeyed. Not keyed for 4 s (it started over, or its
   settings are gone), the site sets it up again and places its slots anew, and a call going on then ends. A modem whose
   port goes away ends `rdofradio` with an error; its service starts it again.
@@ -352,8 +355,9 @@ For the tests it can also start over (`restart()`: off the air, bursts and modes
 assumed), change its clock's error as it runs, and have its replies lost, late or handed over in batches.
 `SET_FREQ` while keyed leaves it with nothing on the air and its clock 200 ppm off, until a `SET_FREQ` with the
 transmitter off (H15; what clears it is assumed). `RDOF_SIM_HAT="keyed=0"` starts it as another run left it,
-`"dead=S"` stops its transmitter alone; `"restart=S"`, `"mute=S-S"` or `"gone=S"` does the first, silences it or closes its port that long
-after `sim-hat` starts.
+`"dead=S"` stops its transmitter alone, `"restart=S"`, `"mute=S-S"` or `"gone=S"` does the first, silences it or closes
+its port, each that long after `sim-hat` starts. `"held=MS-S"` holds the host up between reading its two clocks, once a
+second from S on.
 
 Not simulated: a bit error on the serial line, a timeslot airing a pair early (H13), how long a real modem takes to
 start over, and the radio side: frequency error, deviation, a weak or colliding inbound burst.
@@ -438,7 +442,8 @@ Both are for measuring, not left on.
   whatever slots a stalled host skips, no cycle carries a short LC over 3 slots old, and one is Null only where 3.7 says.
 - `host-tests/e2e_t3_hat_faults.sh` (ctest `rdofradio_e2e_t3_hat_faults`): the modem started over, silent for 5 s, and
   its port gone, each in the middle of a group call; the next call goes through, or `rdofradio` ends with an error.
-  Left keyed by another run, and its transmitter not running: on the air again.
+  Left keyed by another run, and its transmitter not running: on the air again. The host held up between reading its
+  two clocks: a site on the air is left alone.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
   each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.

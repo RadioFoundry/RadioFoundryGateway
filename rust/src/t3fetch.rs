@@ -29,6 +29,9 @@ const NEAR_BEFORE_S: f64 = 0.006; // a fetch is due from this long before it
 const NEAR_AFTER_S: f64 = 0.008; // to this long after
 const OFF_S: f64 = 15.0; // and roughly from this long
 const PPM_S: f64 = 60.0; // the clock's error is told over at least this long
+const START_S: f64 = 5.0;
+const DEAD_PPM: f64 = 60.0; // on the air -5 to 17, silent 112 to 204 (tier3-hat.md H15)
+const PAIR_S: f64 = 0.0002; // two host clocks read further apart than this aren't one moment
 
 /// Bursts of one timeslot taken between two replies: serials after .0 up to .1, between the times lo and hi.
 #[derive(Clone, Copy, Default)]
@@ -37,6 +40,45 @@ pub struct Taken {
     pub to: u32,
     pub lo: f64,
     pub hi: f64,
+}
+
+/// The host's clock against one nothing slews, from readings of both: a slewed host makes the modem's clock look off.
+#[derive(Clone, Copy)]
+struct Slew {
+    start: Option<(f64, f64)>,
+    last: (f64, f64),
+}
+
+impl Slew {
+    const NONE: Slew = Slew { start: None, last: (0.0, 0.0) };
+
+    /// The host's clock read before and after the other. The host held up in between: dropped, as 16 ms over 15 s would
+    /// read as 1000 ppm.
+    fn sample(&mut self, before: f64, raw: f64, after: f64) {
+        if after - before > PAIR_S {
+            return;
+        }
+        self.last = ((before + after) / 2.0, raw);
+        self.start.get_or_insert(self.last);
+    }
+
+    fn ppm(&self) -> Option<f64> {
+        let (t, raw) = self.start?;
+        let s = self.last.0 - t;
+        if s < OFF_S {
+            return None;
+        }
+        Some(((self.last.1 - raw) / s - 1.0) * 1e6)
+    }
+}
+
+/// What the modem's slot clock says of its transmitter.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Watch {
+    Unknown,
+    Fine,
+    Off(f64),  // further off than any TCXO, ppm: measured again from here
+    Dead(f64), // and so the second time: it isn't running
 }
 
 pub struct Fetch {
@@ -59,7 +101,11 @@ pub struct Fetch {
     ref_m: i64,
     ref_t: f64, // when the modem takes slot ref_m
     width: f64, // the overlap's
+    since: usize, // bounds since the measurement of its error began
     start: Option<(i64, f64)>,
+    start_w: f64, // the overlap's width then
+    slew: Slew,
+    off: f64, // how far off the measurement before this one had it, 0 not
 }
 
 impl Fetch {
@@ -81,7 +127,11 @@ impl Fetch {
             ref_m: 0,
             ref_t: 0.0,
             width: f64::INFINITY,
+            since: 0,
             start: None,
+            start_w: 0.0,
+            slew: Slew::NONE,
+            off: 0.0,
         }
     }
 
@@ -97,7 +147,15 @@ impl Fetch {
         self.n = 0;
         self.i = 0;
         self.width = f64::INFINITY;
+        self.since = 0;
         self.start = None;
+        self.slew = Slew::NONE;
+        self.off = 0.0;
+    }
+
+    /// The host's clock read before and after one nothing slews, now and then: for watch.
+    pub fn host_clock(&mut self, before: f64, raw: f64, after: f64) {
+        self.slew.sample(before, raw, after);
     }
 
     /// Whether to send GET_STATUS now; true counts it sent. near: a fetch is due about now, or the clock isn't known.
@@ -225,6 +283,7 @@ impl Fetch {
         self.obs[self.i] = (m, lo, hi);
         self.i = (self.i + 1) % OBS;
         self.n = (self.n + 1).min(OBS);
+        self.since = (self.since + 1).min(OBS);
         let newest = self.obs[..self.n].iter().fold(m, |a, o| a.max(o.0));
         let (mut l, mut h) = (f64::NEG_INFINITY, f64::INFINITY);
         for o in &self.obs[..self.n] {
@@ -236,8 +295,11 @@ impl Fetch {
         // a poll gets to the modem at once, its reply may come late: near the start when they're far apart
         self.ref_t = l + minf((h - l) / 2.0, LATE_S);
         self.width = absf(h - l);
-        if self.start.is_none() && self.n == OBS {
+        // from where the bounds are closest in the first few seconds: a key-up's are wide for a while
+        let better = |s: (i64, f64)| self.ref_t - s.1 < START_S && self.width < self.start_w;
+        if self.since == OBS && self.start.is_none_or(better) {
             self.start = Some((self.ref_m, self.ref_t));
+            self.start_w = self.width;
         }
         true
     }
@@ -252,14 +314,46 @@ impl Fetch {
         Some((n / s - 1.0) * 1e6)
     }
 
-    /// The same as soon as it can be told, with how far off the bounds leave it (both ppm).
+    /// The same as soon as it can be told, against the host's clock or the one nothing slews, whichever it is nearer,
+    /// with how far off the bounds leave it (both ppm).
     pub fn clock_off(&self) -> Option<(f64, f64)> {
         let (m, t) = self.start?;
         let s = self.ref_t - t;
         if s < OFF_S || !self.locked() {
             return None;
         }
-        Some((((self.ref_m - m) as f64 * SLOT_S / s - 1.0) * 1e6, 2.0 * maxf(self.width, LATE_S) / s * 1e6))
+        // against either of the host's clocks: one may be slewed, the other as far off as its crystal
+        let host = ((self.ref_m - m) as f64 * SLOT_S / s - 1.0) * 1e6;
+        let raw = host - self.slew.ppm()?;
+        let ppm = if host * raw < 0.0 {
+            0.0
+        } else if absf(host) < absf(raw) {
+            host
+        } else {
+            raw
+        };
+        Some((ppm, (maxf(self.start_w, LATE_S) + maxf(self.width, LATE_S)) / s * 1e6))
+    }
+
+    /// Whether the modem's transmitter is running, as far as its slot clock tells. Setting it up again ends the calls
+    /// going on, so it takes two measurements in a row that share no reading, off the same way.
+    pub fn watch(&mut self) -> Watch {
+        let Some((ppm, within)) = self.clock_off() else { return Watch::Unknown };
+        if absf(ppm) - within > DEAD_PPM {
+            if self.off * ppm > 0.0 {
+                return Watch::Dead(ppm);
+            }
+            self.off = ppm;
+            self.start = None;
+            self.slew = Slew::NONE;
+            self.since = 0;
+            return Watch::Off(ppm);
+        }
+        if absf(ppm) + within < DEAD_PPM {
+            self.off = 0.0;
+            return Watch::Fine;
+        }
+        Watch::Unknown
     }
 
     pub fn slot(&self) -> (i64, f64) {

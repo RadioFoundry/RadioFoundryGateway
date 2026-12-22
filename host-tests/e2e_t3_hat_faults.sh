@@ -5,7 +5,8 @@
 # call (RDOF_SIM_HAT). It starts over with its settings gone, or answers nothing for 5 s: the site sets it up again,
 # places its slots again and the next call goes through. Its port goes away: rdofradio ends with an error, for its
 # service to start it again. Another run left it keyed: it is on the air all the same. Its transmitter isn't running
-# (only its slot clock shows it): the site sets it up again.
+# (only its slot clock shows it): the site sets it up again. The host held up between reading its two clocks, for 4, 16
+# or 60 ms, early or late: a site on the air is left alone.
 #
 #   sh host-tests/e2e_t3_hat_faults.sh <dir with rdofradio>
 set -u
@@ -39,6 +40,9 @@ run gone=8 gone &
 run keyed=0 keyed &
 SECS=75
 run dead=0.5 dead &
+run held=4-1 held4 &
+run held=16-1 held16 &
+run held=60-40 held60 &
 wait
 fail=0
 check() {
@@ -65,7 +69,11 @@ for l in keyed dead; do
         { for (i = 1; i <= NF; i++) if ($i == "heard") n = $(i + 1) }
         END { print l ": " n + 0 " heard"; if (n < 200) { print "FAIL: " l ": not on the air"; exit 1 } }' || fail=1
 done
+for l in held4 held16 held60; do
+    check $l "sim-hat: 1 key-ups, 1 unkeys" "one key-up held all run"
+    grep "ppm off:" "$D/$l" && { echo "FAIL: $l: a site on the air taken for a silent one"; fail=1; }
+done
 check gone "modem: the port went away" "the lost port said"
 check gone "rdofradio exited 1" "it ends with an error"
 [ $fail = 0 ] && echo "a modem that fails under a site: all passed" ||
-    { for l in restart mute gone keyed dead; do echo "== $l"; grep "air MS\|modem\|sim-hat\|exited" "$D/$l" | tail -50; done; exit 1; }
+    { for l in restart mute gone keyed dead held4 held16 held60; do echo "== $l"; grep "air MS\|modem\|sim-hat\|exited" "$D/$l" | tail -50; done; exit 1; }
