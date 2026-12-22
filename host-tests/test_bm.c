@@ -310,7 +310,7 @@ static void test_login(void)
     rdof_hb_peer_link_up(&p);
     run(&p, 3, 4);
     CHECK(p.up && M.logins == 3);
-    /* a simplex login ('4'): DMRD goes up on slot 2; anything else as it is */
+    /* a simplex login ('4') on HBlink's dialect: DMRD goes up on slot 2; anything else as it is */
     uint8_t tmp[RDOF_HB_OUT_MAX];
     dmrd[15] = 0x01; /* slot 1, a group call, voice B */
     size_t un = sizeof dmrd;
@@ -544,15 +544,19 @@ static void test_dl5di(void)
     CHECK(!memcmp(r + 226, "RadioFoundry Gateway hotspot", 28) && r[265] == ' ');
     CHECK(!memcmp(r + 266, "radiofoundry_gateway simplex", 28) && r[305] == ' ');
 
-    /* DMRD up: 53 bytes, the flags in the specification's order (a simplex login: slot 2) */
+    /* DMRD up: 53 bytes, the flags in the specification's order (DMO: slot bit unset → SelfCare slot 0) */
     uint8_t dmrd[RDOF_DMRD_LEN], tmp[RDOF_HB_OUT_MAX], dn[RDOF_DMRD_LEN];
     for (size_t i = 0; i < sizeof dmrd; i++)
         dmrd[i] = (uint8_t)i;
     memcpy(dmrd, "DMRD", 4);
-    dmrd[15] = 0x61; /* slot 1, private, data sync, voice header */
+    dmrd[15] = 0xe1; /* slot 2 set on the way in; DMO clears it before the dialect convert */
     size_t n = sizeof dmrd;
     const uint8_t *up = rdof_hb_peer_up(&p, dmrd, &n, tmp);
-    CHECK(up == tmp && n == RDOF_DMRD_DL5DI_LEN && tmp[15] == 0x1b && !memcmp(tmp + 16, dmrd + 16, 37));
+    CHECK(up == tmp && n == RDOF_DMRD_DL5DI_LEN && tmp[15] == 0x1a && !memcmp(tmp + 16, dmrd + 16, 37));
+    dmrd[15] = 0x61; /* already unset: stays unset */
+    n = sizeof dmrd;
+    up = rdof_hb_peer_up(&p, dmrd, &n, tmp);
+    CHECK(up == tmp && n == RDOF_DMRD_DL5DI_LEN && tmp[15] == 0x1a);
     CHECK(rdof_dmrd_flags_to_dl5di(0xe2) == 0x2b && rdof_dmrd_flags_to_dl5di(0xd0) == 0x07 &&
           rdof_dmrd_flags_to_dl5di(0x83) == 0x31);
     for (int f = 0; f < 256; f++)
