@@ -359,6 +359,8 @@ C_ACKU with the standard header (LB 1, PF 0, FID 0) whose CRC is right. The site
   with one the modem doesn't report. No other board has been tested.
 - Wrong contents: none in 9 million noise payloads, 30 in 6 million requests of two radios at once (the usual decoder:
   14 and 5).
+- With both radios trimmed to within about 50 Hz of the right frequency, that board still damaged 91 of 1,003 requests
+  and answers and never reported 17. The site repaired 87 of the 91, so 2% were lost.
 - The weights are that board's. The cure is still a radio on frequency: section 6's `damaged` and `repaired` counts.
 - It takes about 4 million instructions at most, once per control slot (60 ms), outside the site's lock.
 

@@ -109,7 +109,8 @@ Edit `~/rfg/config.json` (`//` comments are fine):
     the opposite amount. If the carrier is 300 Hz high, lower `tx_offset_hz` by 300. A Tier III site with an RTL-SDR
     prints the error every 10 s: `a receiver hears it +300 Hz off`. It includes the receiver's error, so set `--ppm`
     first.
-  - **Receive**: start with `rx_offset_hz` the same as `tx_offset_hz`. Both come from the same crystal.
+  - **Receive**: start with `rx_offset_hz` the same as `tx_offset_hz`. Both come from the same crystal. A Tier III site
+    on the HAT alone needs it more exact: see section 8.
 
   The start-up line shows the offsets in use: `TX 438.7500 MHz (offset -175 Hz)`.
 - `bench.tx`: where bench jobs may transmit. The examples allow every US amateur band at the HAT's least power.
@@ -195,6 +196,31 @@ RadioFoundry. It takes two files:
 ~/rfg/bin/rdofradio --allow-tx --mmdvm /dev/ttyAMA0 --config ~/rfg/config.json --tier3 ~/rfg/site.json \
     --web 0.0.0.0:8080
 ```
+
+**On a HAT alone, set the receive offset with care.** The site hears requests only through the HAT, and each request is
+one short burst, which a HAT hears badly when the radio is off its frequency. The radio then has to ask again, so calls
+start late, and some are refused. A radio that works well on a repeater can still be too far off for a HAT.
+
+| The radio's distance from the HAT's receive frequency, in the 70 cm band | What to expect |
+|---|---|
+| up to about 150 Hz (0.3 ppm) | good |
+| about 270 Hz | clearly more errors |
+| 350 Hz or more | many requests damaged |
+
+These limits were measured with one HAT. Yours may differ. The site repairs many damaged requests, and its log counts
+them every 10 seconds:
+
+```
+dropped on the control slot: 2 damaged, 0 of another color code, 0 with no sync; 9 more repaired
+```
+
+Some are normal: with the offset right, the measured HAT still damaged about 1 request in 10, and the site repaired
+nearly all of them. If many more than that are repaired, or `damaged` keeps going up:
+
+1. Set `rx_offset_hz` in the `--config` file for a radio that you know is on frequency. Raise it if the radio is high,
+   and lower it if the radio is low.
+2. Then adjust the frequency trim of any radio that is still off. One HAT setting can't suit two radios that are far
+   apart.
 
 An RTL-SDR beside the HAT can hear the carrier's out and in instead: list it in the site's `devices`
 (`{"name": "rtl", "kind": "sdr", "driver": "rtlsdr"}`), add `--soapy driver=rtlsdr -r 1536000 --gain 30 --ppm 0`, and keep
