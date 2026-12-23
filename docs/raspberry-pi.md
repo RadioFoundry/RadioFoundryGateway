@@ -97,6 +97,24 @@ Edit `~/rfg/config.json` (`//` comments are fine):
   {"name": "hat", "kind": "modem", "type": "mmdvm_hs", "port": {"path": "/dev/ttyAMA0"},
    "mmdvm": {"rx_offset_hz": -150, "tx_offset_hz": -175, "rx_level": 100, "tx_level": 50, "tx_delay_ms": 100}}
   ```
+
+  These offsets are one HAT's. Use your own.
+
+  **If you have no calibrated MMDVM.ini**, or its offsets are 0 because nobody set them, find the offsets before you
+  rely on the HAT. Each HAT's crystal has its own error, and the default of 0 can be several hundred hertz off: 1 ppm
+  is 440 Hz at 440 MHz. The HAT can't measure this itself, so its log looks normal. A radio may miss bursts, drop
+  calls or hear nothing, even close by, and the HAT may not hear the radio.
+
+  - **With a receiver whose own error you know** (section 3): measure the HAT's carrier and change `tx_offset_hz` by
+    the opposite amount. If the carrier is 300 Hz high, lower `tx_offset_hz` by 300. A Tier III site with an RTL-SDR
+    prints the error every 10 s: `a receiver hears it +300 Hz off`. It includes the receiver's error, so set `--ppm`
+    first.
+  - **With only a radio**: change `tx_offset_hz` in steps of 100 Hz and restart `rdofradio` after each. Note the lowest
+    and the highest value at which the radio hears the HAT well, and use the middle.
+  - **Receive**: start with `rx_offset_hz` the same as `tx_offset_hz`, then find its middle the same way, with the radio
+    transmitting.
+
+  The start-up line shows the offsets in use: `TX 438.7500 MHz (offset -175 Hz)`.
 - `bench.tx`: where bench jobs may transmit. The examples allow every US amateur band at the HAT's least power.
   Narrow it to your frequencies (`"freqs_hz": [438500000]`) and set `"rf_level"`. Remove `bench` to allow none.
 - With an RTL-SDR: the repeater's `in` and `out` are both heard only if they fit in the SDR's window (`-r` wide,
@@ -171,7 +189,8 @@ carrier and hears the radios. On the HAT alone the site has run on a simulated H
 run with an RTL-SDR beside it. It takes two files:
 
 - `--config`: the host's settings (the HAT, its calibration from section 5, the clock, the bench). Start from
-  `config/examples/ham-tier3-hotspot-box.json`.
+  `config/examples/ham-tier3-hotspot-box.json`. The HAT's `mmdvm` block goes in this file. In the `--tier3` file it
+  isn't used, and `rdofradio` warns about it.
 - `--tier3`: the site, with its BrandMeister login. Start from `config/examples/ham-tier3-hotspot-brandmeister.json`;
   what each key is for is in [config/examples/README.md](../config/examples/README.md).
 

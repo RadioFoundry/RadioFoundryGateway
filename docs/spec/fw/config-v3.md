@@ -255,7 +255,7 @@ device to a frequency) is a network option (§7.1), not a role.
 | `tx_delay_ms` | int | 100 | |
 | `rx_level`, `tx_level`, `cwid_level` | number | 50 | |
 | `rx_dc_offset`, `tx_dc_offset`, `dmr_delay` | int | 0 | |
-| `rx_offset_hz`, `tx_offset_hz` | int | 0 | |
+| `rx_offset_hz`, `tx_offset_hz` | int | 0 | added to the frequency the modem is tuned to, for its crystal's error. A `--tier3` site's modem takes the whole `mmdvm` block from the `--config` file |
 | `headers`, `terminators` | int | the kind's (hotspot 1 / 1, else 8 / 3) | |
 | `tuner` | `"modem"`, `"fixed"` or `{type, freq, settle_ms}` | the kind's | `rigctld` and `command` are refused (a host's) |
 | `rssi` | `[[raw, dBm], ...]` | none | up to 16 points |
