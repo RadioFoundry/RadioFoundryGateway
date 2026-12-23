@@ -59,7 +59,7 @@ grep -q "sim-hat: 1 key-ups, 1 unkeys, 0 watchdog drops," "$D/log" ||
     { echo "FAIL: the modem's key not held (one key-up, one unkey as it ends, no watchdog drop)"; grep "sim-hat:" "$D/log"; fail=1; }
 # No Null short LC while written, but for a slot the host was too late for: with nothing queued as a cycle starts, the
 # modem sends the Null one (tier3-hat.md E5). At most one a skipped slot, and 4 skipped of about 520: more isn't a
-# busy machine.
+# busy machine. (The log gives counts, not times: a Null cycle of another cause passes in a run that skipped a slot too.)
 sed -n 's/.*sim-hat: .* drops, \([0-9]*\) short LC cycles Null.*/null \1/p; s/.*(modem): .* \([0-9]*\) skipped, .* grids.*/skipped \1/p' "$D/log" |
     awk '{ v[$1] = $2; n[$1]++ }
 END {
