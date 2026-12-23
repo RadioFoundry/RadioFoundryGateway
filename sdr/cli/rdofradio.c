@@ -9009,9 +9009,11 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
         say_cc = t3cfg.t.cfg.cc;
     }
 #endif
-    fprintf(stderr, "%s: %s (%s) on %s, RX %.4f MHz, TX %.4f MHz, cc %d, RF level cap %d%s%s\n",
+    fprintf(stderr, "%s: %s (%s) on %s, RX %.4f MHz (offset %+d Hz), TX %.4f MHz (offset %+d Hz), cc %d, RF level "
+                    "cap %d%s%s\n",
             hat_on ? "trunked site" : R.full ? "repeater" : "transceiver", R.client.version, rdof_radio_kind_name(R.radio.kind), port,
-            say_rx / 1e6, say_tx / 1e6, say_cc, mm_rf_level, dev ? "; SDR: " : "", dev ? dev->name : "");
+            say_rx / 1e6, (int)R.radio.rx_offset_hz, say_tx / 1e6, (int)R.radio.tx_offset_hz, say_cc, mm_rf_level,
+            dev ? "; SDR: " : "", dev ? dev->name : "");
 #ifdef RDOF_HOST_WEB
     if (web_port >= 0) {
         web_settings(argc, argv);
@@ -9968,6 +9970,10 @@ static int run(int argc, char **argv)
                     !ok ? err : !t3cfg.tier3 ? "no tier3 app in it" : "the site's carrier is a modem's (--mmdvm PORT)");
             return 2;
         }
+        if (t3cfg.t.mmdvm_dev[0]) /* the modem is set up from --config's (rdofradio_cfg_radio) */
+            fprintf(stderr, "WARNING: --tier3 %s: the \"mmdvm\" settings of device %s (offsets, levels) are not used "
+                            "in this file; put them in the --config file%s%s\n",
+                    t3_path, t3cfg.t.mmdvm_dev, config_path ? ", " : "", config_path ? config_path : "");
 #ifdef RDOF_HOST_WEB
         rdof_hostweb_hosts(t3cfg.web_hosts);
 #endif
