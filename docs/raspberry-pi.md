@@ -109,10 +109,7 @@ Edit `~/rfg/config.json` (`//` comments are fine):
     the opposite amount. If the carrier is 300 Hz high, lower `tx_offset_hz` by 300. A Tier III site with an RTL-SDR
     prints the error every 10 s: `a receiver hears it +300 Hz off`. It includes the receiver's error, so set `--ppm`
     first.
-  - **With only a radio**: change `tx_offset_hz` in steps of 100 Hz and restart `rdofradio` after each. Note the lowest
-    and the highest value at which the radio hears the HAT well, and use the middle.
-  - **Receive**: start with `rx_offset_hz` the same as `tx_offset_hz`, then find its middle the same way, with the radio
-    transmitting.
+  - **Receive**: start with `rx_offset_hz` the same as `tx_offset_hz`. Both come from the same crystal.
 
   The start-up line shows the offsets in use: `TX 438.7500 MHz (offset -175 Hz)`.
 - `bench.tx`: where bench jobs may transmit. The examples allow every US amateur band at the HAT's least power.
