@@ -38,6 +38,7 @@ run restart=8 restart &
 run mute=8-13 mute &
 run gone=8 gone &
 run keyed=0 keyed &
+run damage=2 damage &
 SECS=75
 run dead=0.5 dead &
 run held=4-1 held4 &
@@ -60,6 +61,8 @@ for l in restart mute; do
         END { if (!n || w < 200 || ok + 6 < w) { print "FAIL: " l ": bursts not on their slots"; exit 1 } }' || fail=1
 done
 check restart "carrier 1 (modem): set up again" "set up again"
+check damage "dropped on the control slot: [1-9][0-9]* damaged, 0 of another color code, 0 with no sync" "the damaged counted"
+check keyed "dropped on the control slot: 0 damaged" "none damaged, none counted"
 check keyed "rdofradio exited 0" "it runs to the end"
 check dead "its slot clock is +[0-9]* ppm off: it is likely not transmitting: setting it up again" "no RF seen"
 [ "$(grep -c "likely not transmitting" "$D/dead")" = 1 ] || { echo "FAIL: dead: said once"; fail=1; }

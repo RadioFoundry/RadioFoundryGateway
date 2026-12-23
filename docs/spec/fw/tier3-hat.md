@@ -404,7 +404,9 @@ The site's reports every 10 s, two lines:
 - `N written, N on their slot, N late, N early, N lost, N skipped, N its own; N heard out, N in; write to air A-B
   ms; its clock X ppm; AT busy N of M, as the controller's N of M`
 - `status N (N IDLE, N unkeyed, N overflow), its queues a / b deep at most; N flushed, N NAKed; it heard N inbound:
-  N in the receiver's timeslot, N in the other, N unmatched, A to B ms after its end`
+  N in the receiver's timeslot, N in the other, N unmatched, A to B ms after its end`; with no receiver, `N in time
+  for their timeslot, N late, N unplaced, ...; dropped on the control slot: N damaged, N of another color code, N with
+  no sync` (a request among them gets no answer)
 
 and a third, per timeslot since the last report (each window starts over):
 
