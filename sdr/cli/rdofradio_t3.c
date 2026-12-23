@@ -2142,7 +2142,7 @@ static struct {
     } rf;                      /* the carrier as the receiver hears it, since the last report */
 } H = {.out_chan = -1, .in_chan = -1, .state = -1};
 
-/* --mmdvm sim-hat: the stock modem simulated (rdof/t3hat.h) on a socket; what it sends heard as the receiver would */
+/* --mmdvm sim-hat: a duplex modem simulated (rdof/t3hat.h) on a socket; what it sends heard as the receiver would */
 static struct {
     bool on;
     volatile bool quit;

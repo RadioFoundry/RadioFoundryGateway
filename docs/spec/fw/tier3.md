@@ -1848,7 +1848,7 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
 - The trunk's slot k is the UTC slot number, floor(UTC ms / 30). Carrier A's modem slots are moved onto it by an even
   offset taken at the first slot the modem asks for (again if its slots restart), so the modem's TS1 is LCN 0. The
   carriers aren't slot-synchronized (`site_sync` 0: the payload warm-up).
-- `--tier3 FILE` with `--mmdvm PORT`: a one-carrier site out of a stock duplex MMDVM modem, alone or with an
+- `--tier3 FILE` with `--mmdvm PORT`: a one-carrier site out of a duplex MMDVM modem, alone or with an
   SDR receiver hearing its out and in; the trunk's slots follow the modem's own clock, placed by when each burst is written (inside the
   lead windows that set each CACH's AT), the modem keyed once by a write and held by `GET_STATUS`
   ([tier3-hat.md](tier3-hat.md)).
@@ -2197,8 +2197,8 @@ Hardware setups:
 | Setup | Sim | Hardware |
 |---|---|---|
 | The SDR site | yes | yes |
-| A stock duplex modem as a one-carrier site, an SDR receiving (tier3-hat.md) | yes | yes, with limits: the radio decodes 1.4 TSCC blocks a second there (8 on the SDR site) and sends each registration twice |
-| A stock duplex modem alone, no SDR (tier3-hat.md 3.7) | yes, end to end | no |
+| A duplex MMDVM modem as a one-carrier site, an SDR receiving (tier3-hat.md) | yes | yes, with limits: the radio decodes 1.4 TSCC blocks a second there (8 on the SDR site) and sends each registration twice |
+| A duplex MMDVM modem alone, no SDR (tier3-hat.md 3.7) | yes, end to end | no |
 | Two split TX halves for the two carriers, the SDR receiving | yes, end to end | no |
 | One split TX half and one split RX half, no SDR | yes, end to end | no |
 | Standby controller (6.2) | yes: two controllers on a local broker through a crash and a hung broker | no |

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
-# No RF: a one-carrier Tier III site on a stock duplex MMDVM modem alone, no SDR (tier3-hat.md 3.7), the modem
+# No RF: a one-carrier Tier III site on a duplex MMDVM modem alone, no SDR (tier3-hat.md 3.7), the modem
 # simulated (--mmdvm sim-hat: 3.6 ppm fast). The slot grid comes from its GET_STATUS, and what the air MSs send reaches
 # the site only as the modem's own reports. Three runs at once: registration, a group and an individual call on TS2; the
 # composite TSCC (tier3.md 3.19), a second call on TS1; and late entry on that lent slot (as e2e_t3_late.sh). Where

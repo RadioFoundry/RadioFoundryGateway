@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
-//! A stock MMDVM modem's slot clock from its own GET_STATUS replies, no receiver (docs/spec/fw/tier3-hat.md 3.7).
+//! An MMDVM modem's slot clock from its own GET_STATUS replies, no receiver (docs/spec/fw/tier3-hat.md 3.7).
 //!
 //! A reply gives each timeslot queue's free space, so how many of the bursts written the modem has taken. A burst
 //! still queued in one reply and gone in the next was taken between the first poll's send and the second reply's
