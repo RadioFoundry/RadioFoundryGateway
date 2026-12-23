@@ -31,5 +31,5 @@ esac
 rc=$?
 if [ $rc = 0 ] || [ $rc -gt 2 ]; then echo "FAIL: exit $rc"; tail -5 "$D/log"; exit 1; fi
 grep -qF "$want" "$D/log" || { echo "FAIL: it doesn't say why"; tail -5 "$D/log"; exit 1; }
-grep "written," "$D/log" && { echo "FAIL: the site ran"; exit 1; }
+grep -E "is its slot|[1-9][0-9]* key-ups" "$D/log" && { echo "FAIL: the site ran"; exit 1; }
 echo "left out ($2), and refused: all passed"
