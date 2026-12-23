@@ -342,6 +342,26 @@ idle bursts.
 What's to measure on air: that check, the inbound's range after its end and its late count, the modem's answer to
 170 polls a second over hours (no overflow, no IDLE), and a radio's own calls with no receiver.
 
+### 3.8 A request the modem misheard
+
+A modem's receiver takes a few milliseconds to settle on a lone burst. When the radio is off the modem's receive
+frequency, it reads many of the first symbols one level too high (a radio above it) or too low (below), more than the
+BPTC corrects. On one hotspot board, with radios about 80 Hz below and 265 Hz above its center, the site lost 23% of
+the requests: 17% damaged so, and 6% the modem never reported.
+
+With no receiver, a CSBK on the control slot whose BPTC or CRC fails is decoded a second time (`t3soft.rs`), if its
+sync, slot type and color code are good. That decoder weighs each bit by its place in the burst and by the level its
+symbol was read as, first for a radio above the modem's frequency, then for one below. It gives out only a C_RAND or a
+C_ACKU with the standard header (LB 1, PF 0, FID 0) whose CRC is right. The site then gets the burst as it was sent.
+
+- A burst the usual decoder reads is never touched.
+- On that board it repaired 135 of 153 damaged requests, each as a receiver beside the modem heard it. It can't help
+  with one the modem doesn't report. No other board has been tested.
+- Wrong contents: none in 9 million noise payloads, 30 in 6 million requests of two radios at once (the usual decoder:
+  14 and 5).
+- The weights are that board's. The cure is still a radio on frequency: section 6's `damaged` and `repaired` counts.
+- It takes about 4 million instructions at most, once per control slot (60 ms), outside the site's lock.
+
 ## 4. The simulated modem
 
 `rdof_t3hatsim` is the stock modem as section 2.2 has it, for the host tests. Its time is the host's; a frame takes
@@ -406,7 +426,7 @@ The site's reports every 10 s, two lines:
 - `status N (N IDLE, N unkeyed, N overflow), its queues a / b deep at most; N flushed, N NAKed; it heard N inbound:
   N in the receiver's timeslot, N in the other, N unmatched, A to B ms after its end`; with no receiver, `N in time
   for their timeslot, N late, N unplaced, ...; dropped on the control slot: N damaged, N of another color code, N with
-  no sync` (a request among them gets no answer)
+  no sync; N more repaired` (a request among the dropped gets no answer; the repaired ones, 3.8, do)
 
 and a third, per timeslot since the last report (each window starts over):
 
@@ -451,10 +471,14 @@ Both are for measuring, not left on.
   and +8 ppm; a modem silent for 2 s. `t3ctltests`: a short LC from 1 slot early to 3 late, each page and group grant
   still inside the sleeping radio's own wake frame. `alone_each_cycle_has_a_short_lc`: whatever slot it places on and
   whatever slots a stalled host skips, no cycle carries a short LC over 3 slots old, and one is Null only where 3.7 says.
+- `host-tests/test_t3soft.c` (ctest `rdof_t3soft_tests`): requests with the symbol errors of real bursts, as heard and
+  turned over, repaired; other control blocks and noise not taken for a request. `t3soft::tests`: each code's decoder
+  against every codeword.
 - `host-tests/e2e_t3_hat_faults.sh` (ctest `rdofradio_e2e_t3_hat_faults`): the modem started over, silent for 5 s, and
   its port gone, each in the middle of a group call; the next call goes through, or `rdofradio` ends with an error.
-  Left keyed by another run, and its transmitter not running: on the air again. The host held up between reading its
-  two clocks: a site on the air is left alone.
+  Left keyed by another run, and its transmitter not running: on the air again. Radios off its frequency, above and
+  below: their requests repaired and counted, a group call goes through; damaged past repair: counted.
+  The host held up between reading its two clocks: a site on the air is left alone.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
   each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.

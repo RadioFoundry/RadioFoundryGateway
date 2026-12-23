@@ -178,6 +178,11 @@ void rdof_t3hatsim_run(rdof_t3hatsim_t *s, double now);
 bool rdof_t3hatsim_aired(rdof_t3hatsim_t *s, double now, int64_t *m, int *slot, double *t, uint8_t burst[33],
                          bool *host, int *at, int *lcss, uint8_t slc9[9], int *frag);
 
+/* A CSBK burst whose block doesn't decode, decoded again as a radio off the modem's frequency is misheard (rust's
+ * t3soft.rs): true and the 10 octets if that gives a C_RAND or a C_ACKU. The caller has checked the sync, the data type
+ * and the color code. Not in a build without RDOF_T3_ALONE. */
+bool rdof_t3hat_repair(const uint8_t burst[33], uint8_t pdu[10]);
+
 #ifdef __cplusplus
 }
 #endif

@@ -2115,8 +2115,8 @@ static struct {
     uint8_t slc[9];       /* the last DMR_SHORTLC sent */
     bool slc_sent;
     uint32_t keeps, slcs, heard_out, heard_in, in_unplaced, airs_at[2];
-    uint32_t in_drop[3], in_drop0[3]; /* alone: the control slot's data bursts the site can't use: damaged, another
-                                         color code, no sync; at the last report */
+    uint32_t in_drop[4], in_drop0[4]; /* alone: the control slot's data bursts the site can't use: damaged, another
+                                         color code, no sync; and those repaired; at the last report */
     uint32_t at_same, at_diff; /* the AT heard before a slot of ours against the controller's (after the slot before) */
     int state, flags;          /* the last GET_STATUS: the modem's state (-1 not known) and flags */
     double next_report;
@@ -2581,19 +2581,22 @@ void rdofradio_t3_hat_nak(uint8_t cmd, int err)
 bool rdofradio_t3_hat_alone(void) { return H.on && HAT_ALONE; }
 #endif
 
-/* A data burst on the control slot the site drops, counted for the report: a request that gets no answer. */
-static void hat_in_tally(uint8_t control, const uint8_t burst[RDOF_BURST_BYTES])
+/* A data burst on the control slot, before the site gets it: why it would be dropped (H.in_drop's index), or -1. A
+ * damaged CSBK of our color code gets a second decoding (rdof_t3hat_repair); when that works, fixed is the burst as it
+ * was sent, and the index 3. */
+static int hat_in_check(uint8_t control, const uint8_t burst[RDOF_BURST_BYTES], uint8_t fixed[RDOF_BURST_BYTES])
 {
     int dt, cc;
     uint8_t pdu[10];
     if (!(control & RDOF_SYNC_DATA))
-        return;
-    if (rdof_t3rf_burst_pdu(burst, &dt, &cc, pdu) == RDOF_T3RF_PDU_BAD)
-        H.in_drop[0]++;
-    else if (cc < 0)
-        H.in_drop[2]++;
-    else if (cc != H.cc)
-        H.in_drop[1]++;
+        return -1;
+    const bool bad = rdof_t3rf_burst_pdu(burst, &dt, &cc, pdu) == RDOF_T3RF_PDU_BAD;
+#ifdef RDOF_T3_ALONE
+    if (bad && dt == RDOF_DT_CSBK && cc == H.cc && rdof_t3hat_repair(burst, pdu) &&
+        rdof_t3rf_pdu_burst(dt, pdu, cc, RDOF_FAMILY_MS, fixed))
+        return 3;
+#endif
+    return bad ? 0 : cc < 0 ? 2 : cc != H.cc ? 1 : -1;
 }
 
 /* a burst the modem itself heard on the inbound (DMR_DATA1/2 from it, slot its tag), at now: alone, the site's
@@ -2602,19 +2605,22 @@ void rdofradio_t3_hat_modem_rx(int slot, uint8_t control, const uint8_t burst[RD
 {
     if (!H.on)
         return;
+    uint8_t fixed[RDOF_BURST_BYTES];
+    const int why = HAT_ALONE && slot == 1 ? hat_in_check(control, burst, fixed) : -1; /* ms on a small box: no lock */
     pthread_mutex_lock(&T.mu);
     if (!H.paused) {
         const int64_t k = rdof_t3hat_modem_rx(H.h, now, slot, burst);
         if (HAT_ALONE && k >= 0) {
             rdof_burst_t b;
-            rdof_modem_burst(control, burst, dbm ? (double)dbm : NAN, H.cc, slot, &b);
+            rdof_modem_burst(control, why == 3 ? fixed : burst, dbm ? (double)dbm : NAN, H.cc, slot, &b);
             rdof_t3unit_set_now(T.u, wall_ms());
             rdof_t3unit_rx(T.u, 0, k, &b, dbm);
             H.heard_in++;
-            if (!(k & 1))
-                hat_in_tally(control, burst);
+            if (why >= 0)
+                H.in_drop[why]++;
             if (T.o.verbose)
-                tsay("carrier 1 (modem): heard dt %d on TS%d, trunk slot %lld", b.dt, slot, (long long)k);
+                tsay("carrier 1 (modem): heard dt %d on TS%d, trunk slot %lld%s", b.dt, slot, (long long)k,
+                     why == 3 ? ", repaired" : "");
         } else if (HAT_ALONE) {
             H.in_unplaced++;
         } else if (T.o.verbose)
@@ -2627,7 +2633,7 @@ void rdofradio_t3_hat_modem_rx(int slot, uint8_t control, const uint8_t burst[RD
 static void hat_report_status(const rdof_t3hat_stats_t *s, const rdof_t3hat_stats_t *l)
 {
     static const rdof_t3hat_stats_t zero;
-    static const uint32_t none[3];
+    static const uint32_t none[4];
     const uint32_t *const d0 = l ? H.in_drop0 : none;
     if (!l)
         l = &zero;
@@ -2638,12 +2644,12 @@ static void hat_report_status(const rdof_t3hat_stats_t *s, const rdof_t3hat_stat
     if (HAT_ALONE) {
         tsay("carrier 1 (modem): status %u (%u IDLE, %u unkeyed, %u overflow), its queues %u / %u deep at most; %u "
              "flushed, %u NAKed; it heard %u inbound: %u in time for their timeslot, %u late, %u unplaced%s; dropped "
-             "on the control slot: %u damaged, %u of another color code, %u with no sync; its slot clock known within "
-             "%.1f ms",
+             "on the control slot: %u damaged, %u of another color code, %u with no sync; %u more repaired; its slot "
+             "clock known within %.1f ms",
              s->polls - l->polls, s->idle - l->idle, s->unkeyed - l->unkeyed, s->overflows - l->overflows,
              s->depth_max[0], s->depth_max[1], s->aborts - l->aborts, s->naks - l->naks, s->rx_n - l->rx_n,
              s->rx_same - l->rx_same, s->rx_other - l->rx_other, s->rx_unmatched - l->rx_unmatched, d,
-             H.in_drop[0] - d0[0], H.in_drop[1] - d0[1], H.in_drop[2] - d0[2],
+             H.in_drop[0] - d0[0], H.in_drop[1] - d0[1], H.in_drop[2] - d0[2], H.in_drop[3] - d0[3],
              isfinite(s->clock_w) ? s->clock_w * 1e3 : 0.0);
         if (s->chk_n > l->chk_n)
             tsay("carrier 1 (modem): a receiver heard %u of ours: %u off the slot the status said, the rest %+.1f to "
@@ -2924,6 +2930,15 @@ static void hat_air_in(int64_t k, const rdof_burst_t *b)
         every = hat_sim_fault("damage=", NULL);
     if (isfinite(every) && every >= 1 && ++n % (unsigned)every == 0)
         memset(p, 0x55, 9); /* its first 72 bits: more than the FEC corrects */
+    static double off = NAN;
+    static bool asked;
+    if (!asked)
+        asked = true, off = hat_sim_fault("offtune=", NULL);
+    for (int d = 0; isfinite(off) && d < 48; d += 2) { /* early symbols read one level off: up (1) or down (-1) */
+        const int sh = 6 - 2 * (d & 3), v = (int[]){2, 3, 1, 0}[p[d / 4] >> sh & 3] + (off > 0 ? 1 : -1);
+        if (v >= 0 && v <= 3)
+            p[d / 4] = (uint8_t)((p[d / 4] & ~(3 << sh)) | (int[]){3, 2, 0, 1}[v] << sh);
+    }
     /* it starts 1.25 ms before slot k's outbound burst; its sync ends 156 bits in */
     rdof_t3hatsim_hear(HS.s, air - 0.00125 + 156.0 / 9600.0, control, p);
     pthread_mutex_unlock(&HS.mu);
@@ -2943,9 +2958,9 @@ static double mono_s(void)
 }
 
 #ifdef RDOF_SIM
-/* RDOF_SIM_HAT, for tests: "keyed=0,dead=S,restart=S,mute=S-S,gone=S,held=MS-S,damage=N"
- * (keyed: as another host left it; damage: every Nth burst it hears, its start), what goes wrong with it how long
- * after it starts */
+/* RDOF_SIM_HAT, for tests: "keyed=0,dead=S,restart=S,mute=S-S,gone=S,held=MS-S,damage=N,
+ * offtune=1" (keyed: as another host left it; damage: every Nth burst it hears, its start; offtune: as it hears radios
+ * above its frequency, -1 below), what goes wrong with it how long after it starts */
 static double hat_sim_fault(const char *what, double *to)
 {
     const char *e = getenv("RDOF_SIM_HAT"), *p = e ? strstr(e, what) : NULL;

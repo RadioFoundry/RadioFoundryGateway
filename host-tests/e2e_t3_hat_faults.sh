@@ -39,6 +39,8 @@ run mute=8-13 mute &
 run gone=8 gone &
 run keyed=0 keyed &
 run damage=2 damage &
+run offtune=1 above &
+run offtune=-1 below &
 SECS=75
 run dead=0.5 dead &
 run held=4-1 held4 &
@@ -62,7 +64,11 @@ for l in restart mute; do
 done
 check restart "carrier 1 (modem): set up again" "set up again"
 check damage "dropped on the control slot: [1-9][0-9]* damaged, 0 of another color code, 0 with no sync" "the damaged counted"
-check keyed "dropped on the control slot: 0 damaged" "none damaged, none counted"
+check keyed "dropped on the control slot: 0 damaged, .* 0 more repaired" "none damaged, none counted"
+for l in above below; do
+    check $l "dropped on the control slot: .* [1-9][0-9]* more repaired" "radios off frequency repaired and counted"
+    check $l "air MS 1000001: payload, .* heard 1000002 -> 1$" "a call from a radio off frequency"
+done
 check keyed "rdofradio exited 0" "it runs to the end"
 check dead "its slot clock is +[0-9]* ppm off: it is likely not transmitting: setting it up again" "no RF seen"
 [ "$(grep -c "likely not transmitting" "$D/dead")" = 1 ] || { echo "FAIL: dead: said once"; fail=1; }
