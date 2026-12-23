@@ -1355,7 +1355,8 @@ rdofradio --soapy driver=plutosdr -r 2400000 --allow-tx --config example.json --
 on the mqtt network as the gateway's node, the provisioning cached in `--state-dir DIR`'s `cfg-cache.json`. It needs
 `RDOF_TIER3` (on by default; needs cargo: the controller is the Rust `t3` feature, linked alone, for
 `RDOF_RUST_TARGET` when cross building); without it such a file is refused with the reason. Limits: four carriers,
-64 simulated MSs, 256 script actions, 20 talkgroups subscribed one by one (more: `tg/+/+`, filtered).
+64 simulated MSs, 256 script actions, 20 talkgroups subscribed one by one (more: `tg/+/+`, filtered). A build with
+`RDOF_T3_ALONE` off (on by default) refuses a site on an MMDVM modem that no SDR hears.
 
 Where the carriers go out:
 
@@ -1614,8 +1615,9 @@ installer, below; each GitHub release has it too). It fails when `rdofradio.xz` 
 installer puts in the Pluto's settings flash: `run.sh` wants 80 KB left after the program, since jffs2 refuses writes
 once less than an erase block (64 KB) is free past them (2026-11-29: an image that left 68 KB failed half-installed).
 A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make room, the Pluto build leaves out the
-no-RF test simulators (`--sim-sdr`, `--sim-ext`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them) and the bench's
-measure op (`RDOF_PLUTO_MEAS`). It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
+no-RF test simulators (`--sim-sdr`, `--sim-ext`, `--mmdvm sim-hat`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them),
+the trunked site on an MMDVM modem with no SDR (CMake `RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE=ON` keeps it) and the
+bench's measure op (`RDOF_PLUTO_MEAS`). A site on a modem with the Pluto's receiver hearing its carrier runs. It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
 (`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
 
 **Run** from `/tmp` (RAM):

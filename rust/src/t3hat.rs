@@ -356,8 +356,8 @@ impl Hat {
     /// The short LC written for the modem's cycle whose LCSS 1 CACH comes before trunk slot k; with no receiver, for
     /// the 4 slots k is in.
     pub fn slc_wrote(&mut self, k: i64, s9: &[u8; 9]) {
-        let k = if self.alone { k - k.rem_euclid(4) } else { k };
-        if self.alone {
+        let k = if alone!(self) { k - k.rem_euclid(4) } else { k };
+        if alone!(self) {
             self.lc_k = k;
         }
         if let Some(i) = (0..SLCQ).find(|&i| self.slc_k[i] == k) {
@@ -376,13 +376,13 @@ impl Hat {
             return;
         }
         let mut k = m + self.d;
-        if self.alone {
+        if alone!(self) {
             k -= k.rem_euclid(4); // written for k % 4 == 0; the modem's cycle carries it from up to 3 slots later
         }
         let find = |kk: i64| (0..SLCQ).find(|&i| self.slc_k[i] == kk);
         let (now, before) = (find(k), find(k - 4));
         // alone, written at the AT-busy lead it can make a cycle that starts a slot before its own
-        let early = self.alone && find(k + 4).is_some_and(|i| self.slc_v[i] == *s9);
+        let early = alone!(self) && find(k + 4).is_some_and(|i| self.slc_v[i] == *s9);
         if early || now.is_some_and(|i| self.slc_v[i] == *s9) {
             self.st.slc_on += 1;
         } else if before.is_some_and(|i| self.slc_v[i] == *s9) {
@@ -451,7 +451,7 @@ impl Hat {
 
     /// The grid's positions' offset to the host's time: the receiver's clock, or (no receiver) the host's own.
     fn off_of(&self) -> f64 {
-        if self.alone {
+        if alone!(self) {
             0.0
         } else {
             self.off
@@ -557,7 +557,7 @@ impl Hat {
         if slot != 1 && slot != 2 {
             return None;
         }
-        if self.alone {
+        if alone!(self) {
             return self.check(pos48, slot, burst).map(|k| k - self.d);
         }
         // one key-up holds for the run: a gap in what's heard is the receiver's, and the grid carries over it
@@ -851,7 +851,7 @@ impl Hat {
     /// receiver placed, a cross-check of the timeslot and a coarse check of the phase. Returns that one's trunk slot.
     /// With no receiver, placed by its time and tag.
     pub fn modem_rx(&mut self, now: f64, slot: c_int, burst: &[u8; BURST]) -> Option<i64> {
-        if self.alone {
+        if alone!(self) {
             return self.modem_in(now, slot);
         }
         self.st.rx_n += 1;
@@ -909,7 +909,7 @@ impl Hat {
         let allowed = ceil((lead - FETCH_S) / (2.0 * SLOT_S)).max(1);
         for (ts, sp) in space.iter().enumerate() {
             // empty reads 28 (its free bytes / 35); with no receiver, the most it has read
-            let depth = if self.alone { self.f.depth(ts, *sp) } else { (28 - sp).max(0) as u32 };
+            let depth = if alone!(self) { self.f.depth(ts, *sp) } else { (28 - sp).max(0) as u32 };
             if depth > self.st.depth_max[ts] {
                 self.st.depth_max[ts] = depth;
             }
@@ -926,7 +926,7 @@ impl Hat {
             self.reset();
             self.event(EV_REKEY, 0, 0, 0, [0.0; 4]);
         }
-        if self.alone {
+        if alone!(self) {
             if !keyed && self.keyed == 1 {
                 self.grid = false;
                 self.f.unlock();
@@ -941,7 +941,7 @@ impl Hat {
     /// Whether to send GET_STATUS now; true counts it sent. Every 250 ms with a receiver; without, as the modem's
     /// clock needs.
     pub fn poll(&mut self, now: f64) -> bool {
-        if self.alone {
+        if alone!(self) {
             if self.keyed == 1 && now - self.last_reply > SILENT_S {
                 // no answer: its watchdog has it off the air by now, or it is gone
                 self.st.unkeyed += 1;
@@ -965,7 +965,7 @@ impl Hat {
     pub fn feed(&mut self, now: f64) -> c_int {
         let ts = if self.keep(now) {
             0
-        } else if self.alone && !self.placed && self.keyed == 1 && !self.f.locked() {
+        } else if alone!(self) && !self.placed && self.keyed == 1 && !self.f.locked() {
             match (0..2).find(|&t| self.f.queued(t) == 0) {
                 Some(t) => t,
                 None => return 0,
@@ -973,7 +973,7 @@ impl Hat {
         } else {
             return 0;
         };
-        if self.alone {
+        if alone!(self) {
             self.f.wrote(ts, now);
         }
         ts as c_int + 1
@@ -1001,7 +1001,7 @@ impl Hat {
     /// may place on (the next after the last the controller gave). Slots too late to make are skipped here.
     pub fn next(&mut self, now: f64, k_min: i64) -> Option<(i64, f64)> {
         // wait for the short LC's cycle to place on it (a modem that sends none: 40 slots)
-        let known = if self.alone {
+        let known = if alone!(self) {
             self.grid // its short LC's cycle can't be heard
         } else {
             self.grid && self.nfit >= 6 && self.off_ok && (self.lc_phase >= 0 || self.nfit >= 40)
@@ -1016,7 +1016,7 @@ impl Hat {
             m += m & 1; // TS1
             let mut k0 = k_min;
             k0 += k0 & 1;
-            if self.alone {
+            if alone!(self) {
                 k0 += k0 & 2; // the first slot written carries a short LC (lc_start)
                 self.lc_k = -1;
             }
@@ -1062,7 +1062,7 @@ impl Hat {
     /// the cycle that starts on any of the 4 slots from k carries k's short LC, up to 3 slots late. That slot not
     /// written, the next one is true for it (until slc_wrote).
     pub fn lc_start(&self, k: i64) -> bool {
-        if self.alone {
+        if alone!(self) {
             return self.placed && k - k.rem_euclid(4) != self.lc_k;
         }
         self.placed && self.lc_phase >= 0 && (k - self.d - self.lc_phase).rem_euclid(4) == 0
@@ -1079,7 +1079,7 @@ impl Hat {
         self.st.aborts += 1;
         // a timeslot n slot pairs behind holds n bursts more than it should, the newest written: those never air, and
         // left pending, alike ones heard after (a TSCC's repeats) would match them and read late
-        let n = if self.alone {
+        let n = if alone!(self) {
             self.f.abort(ts);
             self.np[ts] // all that isn't known taken
         } else if self.slip[ts] > 0 {
@@ -1093,7 +1093,7 @@ impl Hat {
         self.slip_n[ts] = 0;
         // no receiver to hear a timeslot airing a slot pair early (H13): its next slot left unwritten after each flush,
         // so the modem's fill there puts it back
-        if self.alone {
+        if alone!(self) {
             self.skip_ts[ts] = true;
         }
         self.event(EV_ABORT, ts as c_int + 1, k, 0, [f64::from(why - 1), n as f64, 0.0, 0.0]);
@@ -1110,7 +1110,7 @@ impl Hat {
             self.st.lost += 1;
             self.event(EV_LOST, ts as c_int + 1, old, 0, [0.0; 4]);
         }
-        let n = if self.alone { self.f.wrote(ts, now) } else { 0 };
+        let n = if alone!(self) { self.f.wrote(ts, now) } else { 0 };
         self.pend[ts][self.np[ts]] = Pending { k, t: now, lead, n, burst: *burst };
         self.np[ts] += 1;
         self.st.written += 1;
@@ -1122,7 +1122,7 @@ impl Hat {
     /// With no receiver: whether the modem's transmitter is running, as its slot clock tells (t3fetch.rs). One that
     /// isn't still takes its bursts, in some runs on a clock 200 ppm off (tier3-hat.md H15).
     pub fn watch(&mut self) -> Watch {
-        if self.alone && self.placed {
+        if alone!(self) && self.placed {
             self.f.watch()
         } else {
             Watch::Unknown
@@ -1131,7 +1131,7 @@ impl Hat {
 
     /// The host's clock (now's) read just before and just after one nothing slews: for watch.
     pub fn host_clock(&mut self, before: f64, raw: f64, after: f64) {
-        self.f.host_clock(before, raw, after);
+        if cfg!(not(feature = "t3_no_alone")) { self.f.host_clock(before, raw, after) }
     }
 
     pub fn stats(&self) -> Stats {
@@ -1961,6 +1961,23 @@ pub unsafe extern "C" fn rdof_t3hatsim_aired(
     *frag = a.frag;
     true
 }
+
+// Whether a Hat's site runs with no receiver: never in a build that leaves that out (Cargo.toml). A macro, so that the
+// other builds' code is the plain field's.
+#[cfg(not(feature = "t3_no_alone"))]
+macro_rules! alone {
+    ($h:expr) => {
+        $h.alone
+    };
+}
+#[cfg(feature = "t3_no_alone")]
+macro_rules! alone {
+    ($h:expr) => {{
+        let _ = &$h.alone;
+        false
+    }};
+}
+use alone;
 
 #[cfg(test)]
 mod tests {

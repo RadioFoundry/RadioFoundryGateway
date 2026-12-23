@@ -127,7 +127,11 @@ void rdofradio_t3_hat_modem_rx(int slot, uint8_t control, const uint8_t burst[33
 /* The site runs on the modem alone: no receiver hears its carrier (none in its settings, or none open), so its slots
  * come from the modem's status and its inbound from what the modem hears. The two calls above then come as the port
  * is read, not from the main loop. */
+#ifdef RDOF_T3_ALONE
 bool rdofradio_t3_hat_alone(void);
+#else /* built without it */
+static inline bool rdofradio_t3_hat_alone(void) { return false; }
+#endif
 /* An outbound burst of carrier 1 heard (without a receiver: the simulated modem's; slc9 the short LC of the cycle its
  * CACH is in, frag which of its 4 CACH). */
 void rdofradio_t3_hat_heard(int64_t pos48, int slot, int at, int lcss, const uint8_t burst[33], const uint8_t slc9[9],

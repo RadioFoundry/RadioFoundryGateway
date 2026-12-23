@@ -8895,7 +8895,11 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
     P.path = port;
 #ifdef RDOF_TIER3
     if (!strcmp(port, "sim-hat")) /* the stock modem simulated (rdofradio_t3.h) */
+#ifdef RDOF_SIM
         P.fd = rdofradio_t3_hat_sim(3.6, 0.110, err, sizeof err);
+#else
+        P.fd = -1, snprintf(err, sizeof err, "sim-hat: this rdofradio is built without the simulators (RDOF_SIM)");
+#endif
     else
 #endif
         P.fd = rdofradio_serial_open(port, baud, err, sizeof err);
@@ -9084,7 +9088,9 @@ out:
     pthread_join(P.thread, NULL);
     close(P.fd);
 #ifdef RDOF_TIER3
+#ifdef RDOF_SIM
     rdofradio_t3_hat_sim_stop();
+#endif
 #endif
     if (dev)
         dev->close(dev);
