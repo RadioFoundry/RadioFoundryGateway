@@ -182,8 +182,8 @@ bench's frequencies: [reference.md](reference.md), "An MMDVM modem on a serial p
 ## 8. A Tier III site
 
 A duplex HAT runs a one-carrier DMR Tier III trunked site ([tier3-hat.md](spec/fw/tier3-hat.md)): it transmits the
-carrier and hears the radios. On the HAT alone the site has run on a simulated HAT only, not on air yet; on air it has
-run with an RTL-SDR beside it. It takes two files:
+carrier and hears the radios. It has run on air on the HAT alone, and with an RTL-SDR beside it, with radios running
+RadioFoundry. It takes two files:
 
 - `--config`: the host's settings (the HAT, its calibration from section 5, the clock, the bench). Start from
   `config/examples/ham-tier3-hotspot-box.json`. The HAT's `mmdvm` block goes in this file. In the `--tier3` file it

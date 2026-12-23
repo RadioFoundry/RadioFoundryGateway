@@ -2198,7 +2198,7 @@ Hardware setups:
 |---|---|---|
 | The SDR site | yes | yes |
 | A duplex MMDVM modem as a one-carrier site, an SDR receiving (tier3-hat.md) | yes | yes, with limits: the radio decodes 1.4 TSCC blocks a second there (8 on the SDR site) and sends each registration twice |
-| A duplex MMDVM modem alone, no SDR (tier3-hat.md 3.7) | yes, end to end | no |
+| A duplex MMDVM modem alone, no SDR (tier3-hat.md 3.7) | yes, end to end | yes: texts, and calls on TS2, to a radio. A composite TSCC's call: simulated only |
 | Two split TX halves for the two carriers, the SDR receiving | yes, end to end | no |
 | One split TX half and one split RX half, no SDR | yes, end to end | no |
 | Standby controller (6.2) | yes: two controllers on a local broker through a crash and a hung broker | no |
@@ -2220,5 +2220,6 @@ availability check before a short data download or poll (3.15).
 - mqtt-net's keys still use the old name: `info`'s `trunk` object, a path's `"trunk": true`, `status`'s `trunk`.
   They are shared with the network services.
 - On the modem site a radio decodes few TSCC blocks and sends each registration twice (13.2).
-- Not on air yet: a duplex modem with no SDR, carrier B on a split radio, the all-split and two-radio
-  sites, three or four SDR carriers, kill, full-duplex calls, the standby controller; the MD-380's rate 3/4 trellis start state.
+- Not on air yet: a composite TSCC's call on a duplex modem with no SDR, carrier B on a split radio, the all-split and
+  two-radio sites, three or four SDR carriers, kill, full-duplex calls, the standby controller; the MD-380's rate 3/4
+  trellis start state.

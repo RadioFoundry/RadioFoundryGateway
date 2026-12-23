@@ -4,7 +4,7 @@ A trunked site ([tier3.md](tier3.md)) whose one carrier goes out of a stock dupl
 HAT) instead of an SDR. It runs on the modem alone (3.7), or with an SDR receiver (an RTL-SDR) beside it hearing the
 carrier's out and in (3.1-3.6). With the receiver it has run on air as the second site of a two-site system
 ([tier3.md](tier3.md) 13.2), with limits: a radio decodes fewer of its TSCC blocks than the SDR site's and sends
-each registration twice. On the modem alone it has run only on the simulated modem. The logic is Rust
+each registration twice. On the modem alone it has run on air too, with calls and texts to a radio. The logic is Rust
 (`rust/src/t3hat.rs`, `t3fetch.rs`, C API `rdof/t3hat.h`), the device glue C
 (`sdr/cli/rdofradio_t3.c`, `rdofradio --tier3`).
 
@@ -340,7 +340,7 @@ no receiver open none are read back: 0 cycles there isn't a missing short LC. `-
 idle bursts.
 
 What's to measure on air: that check, the inbound's range after its end and its late count, the modem's answer to
-170 polls a second over hours (no overflow, no IDLE), and a radio registering and calling with the receiver unplugged.
+170 polls a second over hours (no overflow, no IDLE), and a radio's own calls with no receiver.
 
 ## 4. The simulated modem
 

@@ -1375,12 +1375,12 @@ Where the carriers go out:
   before its slot on the modem's own slot clock: by default 132 ms where the CACH's AT should say idle, 161 ms busy
   (the middles of the measured windows). With an SDR in the site's settings and open, the receiver hears the carrier's
   out (the slot clock) and in, and `GET_STATUS` every 250 ms holds the key. Without one the modem's own `GET_STATUS`,
-  polled up to every 2.5 ms, gives the slot clock, and its own reports the inbound (simulated only so far, not on
-  air). A report every 10 s has a line per timeslot.
+  polled up to every 2.5 ms, gives the slot clock, and its own reports the inbound. A report every 10 s has a
+  line per timeslot.
   `--hat-sweep` and `--hat-mark` measure the windows; `--mmdvm sim-hat` simulates the modem.
 
-One and two carriers out of the SDR have run on a Pluto, and one carrier on a duplex MMDVM modem with an SDR beside it. Three and four
-carriers, the all-split site and the site on radios have run only in the host tests.
+One and two carriers out of the SDR have run on a Pluto, and one carrier on a duplex MMDVM modem, alone and with an SDR
+beside it. Three and four carriers, the all-split site and the site on radios have run only in the host tests.
 
 **Simulated MSs.** `--sim-air N` needs no device: N simulated MSs (IDs from `--sim-id`, default 1000001) register
 with `--sim-tg` (default 9) and run through the full burst path on a wall-clock slot clock. `--sim-talk S` makes one
