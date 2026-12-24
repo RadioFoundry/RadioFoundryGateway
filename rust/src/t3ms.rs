@@ -205,6 +205,7 @@ pub struct Ms {
     last_status: (u32, u32, u8), // the last one's source, target and value
     last_status_ms: i64,
     // power save (6.4.7) and mass re-registration (6.4.5)
+    slc_late: i64, // the short LC reaches it this many slots late (tests)
     ps_rq: u8,
     ps_off: u8, // PowerSave_Offset granted; 0: awake all the time
     awake_until: i64,
@@ -1098,7 +1099,7 @@ impl Ms {
             && self.state == IDLE
             && !self.has_cur
             && self.now >= self.awake_until
-            && !ps_wake(k, self.ps_rq, self.ps_off)
+            && !ps_wake(k - self.slc_late, self.ps_rq, self.ps_off)
     }
 
     fn on_bcast(&mut self, b: &Bcast) {
@@ -1140,6 +1141,11 @@ impl Ms {
             return; // a registration on its way answers it (its window still set: the repeats are ignored)
         }
         self.act(DO_REGISTER, 0, 0, F_MASS, at); // its subscription stays
+    }
+
+    /// The short LC reaches it this many slots late (tests).
+    pub fn set_slc_late(&mut self, slots: i64) {
+        self.slc_late = slots;
     }
 
     /// Asks for power save 1:2^rq (1-7; 0 none) in its next registrations.

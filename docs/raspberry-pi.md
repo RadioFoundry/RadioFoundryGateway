@@ -8,7 +8,7 @@ opens the HAT's serial port itself, so only one program can use the HAT at a tim
 | Simplex HAT (MMDVM_HS_Hat, ZUMspot) | a hotspot | `config/examples/standalone-mmdvm-simplex.json` |
 | Duplex HAT (MMDVM_HS_Dual_Hat) | a repeater | `config/examples/standalone-mmdvm-duplex.json` |
 | Either HAT + an RTL-SDR | the same, and the RTL-SDR hears the input: levels, BER, the spectrum and the bench's receive jobs | `standalone-mmdvm-rtl-simplex.json`, `standalone-mmdvm-rtl-duplex.json` |
-| Duplex HAT + an RTL-SDR | a one-carrier DMR Tier III trunked site | `ham-tier3-hotspot-box.json` with `ham-tier3-hotspot-brandmeister.json` (section 8) |
+| Duplex HAT, with or without an RTL-SDR | a one-carrier DMR Tier III trunked site | `ham-tier3-hotspot-box.json` with `ham-tier3-hotspot-brandmeister.json` (section 8) |
 
 Each also gets the web page (`--web`) and the bench API (`--bench`), and can log in to BrandMeister
 (`brandmeister-mmdvm-duplex.json`) or an HBlink4 master ([config-v3.md](spec/fw/config-v3.md) §7).
@@ -97,6 +97,22 @@ Edit `~/rfg/config.json` (`//` comments are fine):
   {"name": "hat", "kind": "modem", "type": "mmdvm_hs", "port": {"path": "/dev/ttyAMA0"},
    "mmdvm": {"rx_offset_hz": -150, "tx_offset_hz": -175, "rx_level": 100, "tx_level": 50, "tx_delay_ms": 100}}
   ```
+
+  These offsets are one HAT's. Use your own.
+
+  **If you have no calibrated MMDVM.ini**, or its offsets are 0 because nobody set them, find the offsets before you
+  rely on the HAT. Each HAT's crystal has its own error, and the default of 0 can be several hundred hertz off: 1 ppm
+  is 440 Hz at 440 MHz. The HAT can't measure this itself, so its log looks normal. A radio may miss bursts, drop
+  calls or hear nothing, even close by, and the HAT may not hear the radio.
+
+  - **With a receiver whose own error you know** (section 3): measure the HAT's carrier and change `tx_offset_hz` by
+    the opposite amount. If the carrier is 300 Hz high, lower `tx_offset_hz` by 300. A Tier III site with an RTL-SDR
+    prints the error every 10 s: `a receiver hears it +300 Hz off`. It includes the receiver's error, so set `--ppm`
+    first.
+  - **Receive**: start with `rx_offset_hz` the same as `tx_offset_hz`. Both come from the same crystal. A Tier III site
+    on the HAT alone needs it more exact: see section 8.
+
+  The start-up line shows the offsets in use: `TX 438.7500 MHz (offset -175 Hz)`.
 - `bench.tx`: where bench jobs may transmit. The examples allow every US amateur band at the HAT's least power.
   Narrow it to your frequencies (`"freqs_hz": [438500000]`) and set `"rf_level"`. Remove `bench` to allow none.
 - With an RTL-SDR: the repeater's `in` and `out` are both heard only if they fit in the SDR's window (`-r` wide,
@@ -166,19 +182,49 @@ bench's frequencies: [reference.md](reference.md), "An MMDVM modem on a serial p
 
 ## 8. A Tier III site
 
-A duplex HAT and an RTL-SDR beside it run a one-carrier DMR Tier III trunked site
-([tier3-hat.md](spec/fw/tier3-hat.md)): the HAT transmits the carrier, and the RTL-SDR hears its out and its in, so
-keep the two within about 1 MHz. It takes two files:
+A duplex HAT runs a one-carrier DMR Tier III trunked site ([tier3-hat.md](spec/fw/tier3-hat.md)): it transmits the
+carrier and hears the radios. It has run on air on the HAT alone, and with an RTL-SDR beside it, with radios running
+RadioFoundry. It takes two files:
 
 - `--config`: the host's settings (the HAT, its calibration from section 5, the clock, the bench). Start from
-  `config/examples/ham-tier3-hotspot-box.json`.
+  `config/examples/ham-tier3-hotspot-box.json`. The HAT's `mmdvm` block goes in this file. In the `--tier3` file it
+  isn't used, and `rdofradio` warns about it.
 - `--tier3`: the site, with its BrandMeister login. Start from `config/examples/ham-tier3-hotspot-brandmeister.json`;
   what each key is for is in [config/examples/README.md](../config/examples/README.md).
 
 ```sh
-~/rfg/bin/rdofradio --soapy driver=rtlsdr -r 1536000 --gain 30 --ppm 0 --allow-tx --mmdvm /dev/ttyAMA0 \
-    --config ~/rfg/config.json --tier3 ~/rfg/site.json --web 0.0.0.0:8080
+~/rfg/bin/rdofradio --allow-tx --mmdvm /dev/ttyAMA0 --config ~/rfg/config.json --tier3 ~/rfg/site.json \
+    --web 0.0.0.0:8080
 ```
+
+**On a HAT alone, set the receive offset with care.** The site hears requests only through the HAT, and each request is
+one short burst, which a HAT hears badly when the radio is off its frequency. The radio then has to ask again, so calls
+start late, and some are refused. A radio that works well on a repeater can still be too far off for a HAT.
+
+| The radio's distance from the HAT's receive frequency, in the 70 cm band | What to expect |
+|---|---|
+| up to about 150 Hz (0.3 ppm) | good |
+| about 270 Hz | clearly more errors |
+| 350 Hz or more | many requests damaged |
+
+These limits were measured with one HAT. Yours may differ. The site repairs many damaged requests, and its log counts
+them every 10 seconds:
+
+```
+dropped on the control slot: 2 damaged, 0 of another color code, 0 with no sync; 9 more repaired
+```
+
+Some are normal: with the offset right, the measured HAT still damaged about 1 request in 10, and the site repaired
+nearly all of them. If many more than that are repaired, or `damaged` keeps going up:
+
+1. Set `rx_offset_hz` in the `--config` file for a radio that you know is on frequency. Raise it if the radio is high,
+   and lower it if the radio is low.
+2. Then adjust the frequency trim of any radio that is still off. One HAT setting can't suit two radios that are far
+   apart.
+
+An RTL-SDR beside the HAT can hear the carrier's out and in instead: list it in the site's `devices`
+(`{"name": "rtl", "kind": "sdr", "driver": "rtlsdr"}`), add `--soapy driver=rtlsdr -r 1536000 --gain 30 --ppm 0`, and keep
+the two frequencies within about 1 MHz.
 
 As a service (section 7), put `--tier3 /home/<you>/rfg/site.json` in `~/rfg/flags`, with the full path: `run.sh`
 doesn't expand `~`. The design and what's built: [tier3.md](spec/fw/tier3.md).

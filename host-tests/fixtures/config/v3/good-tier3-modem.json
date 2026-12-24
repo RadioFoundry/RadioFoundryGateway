@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "name": "site4m",
+  "id": 9800403,
+  "defaults": {"cc": 1},
+  "devices": [
+    {"name": "hat", "kind": "modem", "type": "mmdvm_hs", "port": {"path": "/dev/ttyAMA0"}, "transmits": ["A-out"]}
+  ],
+  "frequencies": [
+    {"name": "A-out", "freq": 438.75},
+    {"name": "A-in",  "freq": 438.25, "tx": false}
+  ],
+  "apps": [
+    {"name": "site", "type": "tier3",
+     "system": {"model": "small", "net": 5, "site": 4, "par": "ab"},
+     "carriers": [{"out": "A-out", "in": "A-in", "chan": 1, "tscc": true}],
+     "registration": "open", "wide_tg": "1-99999", "services": {"composite_tscc": true}}
+  ]
+}

@@ -383,7 +383,7 @@ static bool hat_on; /* the site has the modem */
 #ifdef RDOF_TIER3
 static bool hat_modem_up(void);
 static rdof_mmdvm_reader_t hat_rd; /* the port's frames while the site has the modem: its status replies */
-static void hat_frame_in(void *ctx, uint8_t cmd, const uint8_t *p, size_t len);
+static void hat_read(const uint8_t *b, size_t n, double t);
 #endif
 static bool t3_sdr2; /* a trunked site's carriers 2 to 4 sent by the SDR too: the TX LO mid-way between them, fixed */
 #ifdef RDOF_HOST_WEB
@@ -1186,8 +1186,8 @@ static void mm_heard(int slot, uint8_t control, const uint8_t *burst, int rssi);
 static void on_rx(void *ctx, int slot, uint8_t control, const uint8_t *burst, int rssi)
 {
 #ifdef RDOF_TIER3
-    if (hat_on) /* the trunked site's cross-check of the receiver's inbound slots */
-        rdofradio_t3_hat_modem_rx(slot, burst, now_s());
+    if (hat_on && !rdofradio_t3_hat_alone()) /* the trunked site's cross-check of the receiver's inbound slots */
+        rdofradio_t3_hat_modem_rx(slot, control, burst, 0, now_s());
 #endif
     if (in_wait) {
         if (heard_n < HEARD_Q) {
@@ -2612,6 +2612,9 @@ static struct {
 static uint64_t ch_from[RDOF_CHZFX_MAX_CH];
 static long long ch_at[RDOF_CHZFX_MAX_CH];
 static atomic_uint ch_pending; /* a bit a channel */
+/* The same with the channelizer here, which takes a change at once: the channel sample it came at. A burst begun
+ * before it was heard where the channel pointed then. */
+static int64_t ch_soft[RDOF_SDR_MAX_CHANNELS];
 static int64_t fx_from(void);
 
 /* The channel hz is in on a receive port: port 2's are its taps' (P2.fx), port 1's the rest */
@@ -3494,6 +3497,7 @@ static void ob_clock(double now)
  * full duplex repeater stops, the modem goes simplex on the repeater's RX channel, and the TX LO may move for the job
  * (io_tune). Only an MMDVM modem's call is waited for (10 s at most): its queue isn't the program's to drop.
  * 1: the job may start; 0: not yet, the owner paused while the key-down ramps out; -1: not yet, the owner runs. */
+static bool mm_unkey(void);
 static int owner_yield_(double now, double asked)
 {
 #ifdef RDOF_TIER3
@@ -3514,6 +3518,10 @@ static int owner_yield_(double now, double asked)
                 RP.lo = R.tx_lo;
                 rdof_repeater_stop(&R.r);
                 say("bench: a job stops the repeater on the modem\n");
+                /* it may be keyed for the repeater just started (after the job before): the job's setup then leaves it
+                   sending nothing, with every reply as if it did */
+                if (!mm_unkey())
+                    say("bench: the modem before the job: %s\n", R.client.error);
             }
             return 1;
         }
@@ -5064,6 +5072,7 @@ static int site_after(int argc, char **argv, int rc)
     av[n] = NULL;
     fprintf(stderr, "the bench's site: starting again %s\n", SITE.next == 1 ? "with it" : "with the settings");
     fflush(NULL);
+    rdofdnssd_stop(); /* the same process goes on: its publishers would, with nothing left to stop them */
     execvp(av[0], av);
     fprintf(stderr, "the bench's site: %s: %s\n", av[0], strerror(errno));
     free(av);
@@ -5274,7 +5283,8 @@ static void on_burst(void *ctx, int c, const rdof_sdr_burst_t *b, double t)
 {
 #ifdef RDOF_TIER3
     if (rdofradio_t3_on()) /* carrier 1's inbound (the TSCC's), carrier 2's */
-        rdofradio_t3_heard(c, b);
+        rdofradio_t3_heard(c, b, rdof_sdr_rx_correction_at(&R.rx, c, b->position + RDOF_AFC_AT) + b->freq_offset_hz -
+                                     xtal_base_hz(c));
 #endif
     pthread_mutex_lock(&BT.mu);
     if (BT.active && c == BT.heard_ch)
@@ -5323,6 +5333,8 @@ static void chan_point(int c)
     if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH) {
         ch_at[c] = fx_from() + CH_SETTLE_N;
         atomic_fetch_or(&ch_pending, 1u << c);
+    } else if (!FX.on && c >= 0 && c < RDOF_SDR_MAX_CHANNELS) {
+        ch_soft[c] = R.rx.out_index + RDOF_DEMOD_LAG;
     }
     const double off = CH[c].freq_hz - R.rx.center_hz;
     if (FX.on)
@@ -5979,7 +5991,8 @@ static bool echo_drop(void *ctx, int c, const rdof_sdr_burst_t *b)
         return true;
     /* a re-pointed channel's burst from before the block took the change: heard where it pointed before (a tap that
        just ended: the job's call, never the site's; a tap just taken: the site's, not the job's) */
-    if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH && b->position < ch_at[c])
+    if (FX.on ? c >= 0 && c < RDOF_CHZFX_MAX_CH && b->position < ch_at[c]
+              : c >= 0 && c < RDOF_SDR_MAX_CHANNELS && b->position < ch_soft[c])
         return true;
     const bool ours = echo_drop_(c, b);
     if (ours)
@@ -6556,6 +6569,10 @@ static void *port_reader(void *arg)
         }
         if (n == 0)
             continue;
+#ifdef RDOF_TIER3
+        if (p == &P && hat_on && rdofradio_t3_hat_alone()) /* its times are the site's slot clock: not the loop's */
+            hat_read(b, (size_t)n, t);
+#endif
         pthread_mutex_lock(&p->mu);
         if (p->head - p->tail < PORT_Q) {
             const int i = p->head++ % PORT_Q;
@@ -8736,8 +8753,8 @@ static void mm_service(void)
         if (!bench_modem_reply(b, (size_t)n)) {
             rdof_modem_feed(&R.client, b, (size_t)n);
 #ifdef RDOF_TIER3
-            if (hat_on)
-                rdof_mmdvm_reader_feed(&hat_rd, b, (size_t)n, hat_frame_in, NULL);
+            if (hat_on && !rdofradio_t3_hat_alone())
+                hat_read(b, (size_t)n, now_s());
 #endif
         }
     }
@@ -8775,6 +8792,10 @@ static void mm_heard(int slot, uint8_t control, const uint8_t *burst, int rssi)
         if (tf)
             cc = tcc;
     }
+#ifdef RDOF_TIER3
+    if (hat_on) /* on the site's carrier, not the box's own frequency */
+        f = t3cfg.t.car[0].rx_hz, cc = t3cfg.t.cfg.cc;
+#endif
     rdof_burst_t b;
     rdof_modem_burst(control, burst, rdof_radio_rssi(&R.radio, rssi, f, &dbm) ? (double)dbm : NAN, cc, slot, &b);
     MT.freq_hz = f;
@@ -8800,6 +8821,30 @@ static void mm_tracker_init(void)
     rdof_tracker_add_sink(&MT, out);
 }
 
+/* The modem idle and its transmitter off before it's tuned. Another run may have left it keyed (this one's restart, a
+ * crash), and set up while keyed it sends nothing, with every reply as if it did (tier3-hat.md H15). */
+#define MM_UNKEY_S 2.0
+static bool mm_unkey(void)
+{
+    const double t0 = now_s(), end = t0 + MM_UNKEY_S;
+    bool keyed = false;
+    rdof_mmdvm_status_t st = {0};
+    bool known = false;
+    rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE); /* refused by one not set up yet: it isn't keyed */
+    while (!stop && !P.gone && now_s() < end) {
+        known = rdof_modem_status(&R.client, &st) || known;
+        if (known && !st.transmitting) {
+            if (keyed)
+                say("modem: it was still keyed, off the air %.0f ms after it was set idle\n", (now_s() - t0) * 1e3);
+            return true;
+        }
+        keyed = keyed || known;
+        p_sleep(NULL, 10);
+    }
+    snprintf(R.client.error, sizeof R.client.error, known ? "it stays keyed" : "no status reply");
+    return false;
+}
+
 #ifdef RDOF_TIER3
 /* --tier3: the site's carrier on the modem (rdofradio_t3_start_hat) */
 static bool hat_frame_out(const uint8_t *d, size_t n) { return mm_write(d, n); }
@@ -8811,15 +8856,29 @@ static int hat_channel(uint32_t hz) { return dev ? channel_of(hz) : -1; }
 static bool hat_modem_up(void)
 {
     const rdofradio_t3_cfg_t *t = &t3cfg.t;
-    return rdof_radio_tune_duplex(&R.radio, t->car[0].rx_hz, t->car[0].tx_hz, t->cfg.cc, 255);
+    return mm_unkey() && rdof_radio_tune_duplex(&R.radio, t->car[0].rx_hz, t->car[0].tx_hz, t->cfg.cc, 255);
 }
 
-/* what the port read, while the site has the modem: GET_STATUS replies to the site (the client drops them unasked) */
+/* what the port read, while the site has the modem: GET_STATUS replies to the site (the client drops them unasked);
+ * with no receiver, what the modem heard too (each frame at the time its last byte was read) */
 static void hat_frame_in(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
 {
-    (void)ctx;
-    if (cmd == RDOF_MMDVM_GET_STATUS)
-        rdofradio_t3_hat_status(R.client.protocol, p, len);
+    const double t = *(const double *)ctx;
+    if (cmd == RDOF_MMDVM_GET_STATUS) {
+        rdofradio_t3_hat_status(R.client.protocol, p, len, t);
+    } else if ((cmd == RDOF_MMDVM_DMR_DATA1 || cmd == RDOF_MMDVM_DMR_DATA2) && len >= 1 + RDOF_BURST_BYTES &&
+               rdofradio_t3_hat_alone()) {
+        int dbm = 0;
+        const int rssi = len >= 3 + RDOF_BURST_BYTES ? p[1 + RDOF_BURST_BYTES] << 8 | p[2 + RDOF_BURST_BYTES] : 0;
+        if (!rdof_radio_rssi(&R.radio, rssi, t3cfg.t.car[0].rx_hz, &dbm))
+            dbm = 0;
+        rdofradio_t3_hat_modem_rx(cmd == RDOF_MMDVM_DMR_DATA1 ? 1 : 2, p[0], p + 1, dbm, t);
+    }
+}
+
+static void hat_read(const uint8_t *b, size_t n, double t)
+{
+    rdof_mmdvm_reader_feed(&hat_rd, b, n, hat_frame_in, &t);
 }
 
 static bool hat_start(char *err, size_t cap)
@@ -8847,7 +8906,11 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
     P.path = port;
 #ifdef RDOF_TIER3
     if (!strcmp(port, "sim-hat")) /* the stock modem simulated (rdofradio_t3.h) */
+#ifdef RDOF_SIM
         P.fd = rdofradio_t3_hat_sim(3.6, 0.110, err, sizeof err);
+#else
+        P.fd = -1, snprintf(err, sizeof err, "sim-hat: this rdofradio is built without the simulators (RDOF_SIM)");
+#endif
     else
 #endif
         P.fd = rdofradio_serial_open(port, baud, err, sizeof err);
@@ -8882,6 +8945,10 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
     R.client.on_nak = on_nak;
     R.client.cb_ctx = &R;
     if (!rdof_modem_start(&R.client, 3)) {
+        fprintf(stderr, "modem on %s: %s\n", port, R.client.error);
+        goto out;
+    }
+    if (!mm_unkey()) {
         fprintf(stderr, "modem on %s: %s\n", port, R.client.error);
         goto out;
     }
@@ -8957,9 +9024,11 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
         say_cc = t3cfg.t.cfg.cc;
     }
 #endif
-    fprintf(stderr, "%s: %s (%s) on %s, RX %.4f MHz, TX %.4f MHz, cc %d, RF level cap %d%s%s\n",
+    fprintf(stderr, "%s: %s (%s) on %s, RX %.4f MHz (offset %+d Hz), TX %.4f MHz (offset %+d Hz), cc %d, RF level "
+                    "cap %d%s%s\n",
             hat_on ? "trunked site" : R.full ? "repeater" : "transceiver", R.client.version, rdof_radio_kind_name(R.radio.kind), port,
-            say_rx / 1e6, say_tx / 1e6, say_cc, mm_rf_level, dev ? "; SDR: " : "", dev ? dev->name : "");
+            say_rx / 1e6, (int)R.radio.rx_offset_hz, say_tx / 1e6, (int)R.radio.tx_offset_hz, say_cc, mm_rf_level,
+            dev ? "; SDR: " : "", dev ? dev->name : "");
 #ifdef RDOF_HOST_WEB
     if (web_port >= 0) {
         web_settings(argc, argv);
@@ -8979,8 +9048,11 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
         const double now = now_s();
         ms_poll(now);
 #ifdef RDOF_TIER3
-        if (hat_on)
+        if (hat_on) {
             rdofradio_t3_poll();
+            if (rdofradio_t3_hat_down(now))
+                rdofradio_t3_hat_again(hat_modem_up());
+        }
 #endif
         if (now - last_poll >= POLL_S) {
             last_poll = now;
@@ -9017,15 +9089,19 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
     if (R.full && !hat_on)
         rdof_repeater_stop(&R.r);
     rdof_modem_set_mode(&R.client, RDOF_MODE_IDLE); /* the modem idle: it doesn't key on its own */
-    for (int i = 0; i < 10; i++) /* the last frames out to the modem */
+    for (int i = 0; i < 15 && !P.gone; i++) { /* what it took plays out (110 ms), then it unkeys */
+        p_sleep(NULL, 10);
         mm_service();
+    }
     rc = lost_device ? 1 : 0;
 out:
     P.quit = true;
     pthread_join(P.thread, NULL);
     close(P.fd);
 #ifdef RDOF_TIER3
+#ifdef RDOF_SIM
     rdofradio_t3_hat_sim_stop();
+#endif
 #endif
     if (dev)
         dev->close(dev);
@@ -9911,6 +9987,10 @@ static int run(int argc, char **argv)
                     !ok ? err : !t3cfg.tier3 ? "no tier3 app in it" : "the site's carrier is a modem's (--mmdvm PORT)");
             return 2;
         }
+        if (t3cfg.t.mmdvm_dev[0]) /* the modem is set up from --config's (rdofradio_cfg_radio) */
+            fprintf(stderr, "WARNING: --tier3 %s: the \"mmdvm\" settings of device %s (offsets, levels) are not used "
+                            "in this file; put them in the --config file%s%s\n",
+                    t3_path, t3cfg.t.mmdvm_dev, config_path ? ", " : "", config_path ? config_path : "");
 #ifdef RDOF_HOST_WEB
         rdof_hostweb_hosts(t3cfg.web_hosts);
 #endif

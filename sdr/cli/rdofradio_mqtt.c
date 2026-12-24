@@ -22,6 +22,7 @@
 
 struct rdofmq {
     struct mosquitto *mosq;
+    pthread_t starter;
     rdofmq_opts_t o;
     pthread_mutex_t mu;
     bool up, v5, fresh, refused;
@@ -175,6 +176,23 @@ const char *rdofmq_hwid(void)
     return id;
 }
 
+/* mosquitto_connect_async looks the host up before it returns, for 5 s and more with no DNS server answering: not on
+ * the caller's thread, which has a radio to start */
+static void *starter(void *arg)
+{
+    rdofmq_t *q = arg;
+    const char *slow = getenv("RDOF_SIM_LOOKUP_S"); /* the tests: a lookup that takes this long */
+    if (slow)
+        nanosleep(&(struct timespec){atoi(slow), 0}, NULL);
+    const int rc =
+        mosquitto_connect_async(q->mosq, q->o.host, q->o.port, q->o.keepalive_s > 0 ? q->o.keepalive_s : 30);
+    if (rc != MOSQ_ERR_SUCCESS) /* the loop tries again */
+        say(q, "mqtt: %s:%d: %s", q->o.host, q->o.port, mosquitto_strerror(rc));
+    if (mosquitto_loop_start(q->mosq) != MOSQ_ERR_SUCCESS)
+        say(q, "mqtt: no thread for the connection");
+    return NULL;
+}
+
 rdofmq_t *rdofmq_start(const rdofmq_opts_t *o)
 {
     static bool init;
@@ -209,10 +227,7 @@ rdofmq_t *rdofmq_start(const rdofmq_opts_t *o)
     mosquitto_publish_v5_callback_set(m, on_publish);
     mosquitto_message_v5_callback_set(m, on_message);
     mosquitto_reconnect_delay_set(m, 2, 30, true);
-    const int rc = mosquitto_connect_async(m, o->host, o->port, o->keepalive_s > 0 ? o->keepalive_s : 30);
-    if (rc != MOSQ_ERR_SUCCESS) /* the loop tries again */
-        say(q, "mqtt: %s:%d: %s", o->host, o->port, mosquitto_strerror(rc));
-    if (mosquitto_loop_start(m) != MOSQ_ERR_SUCCESS) {
+    if (pthread_create(&q->starter, NULL, starter, q)) {
         say(q, "mqtt: no thread for the connection");
         mosquitto_destroy(m);
         free(q);
@@ -320,6 +335,7 @@ void rdofmq_stop(rdofmq_t *q)
 {
     if (!q)
         return;
+    pthread_join(q->starter, NULL);
     if (q->o.will_topic && rdofmq_up(q)) {
         rdofmq_publish(q, q->o.will_topic, q->o.will_msg, -1, 1, true);
         for (int i = 0; i < 50; i++) { /* up to 1 s for the acks */

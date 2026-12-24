@@ -53,7 +53,7 @@ once takes any of them:
 | `ham-tier3-site-standalone.json` | a PlutoSDR, 1 carrier | none |
 | `ham-tier3-site-linked.json` | a PlutoSDR, 2 carriers (`tx.carriers: 2`) | the MQTT network, to the operator's other sites |
 | `ham-tier3-site-brandmeister.json` | a PlutoSDR, 2 carriers | BrandMeister: the site is one repeater there |
-| `ham-tier3-hotspot-brandmeister.json` (with `ham-tier3-hotspot-box.json`) | a duplex MMDVM_HS HAT and an RTL-SDR, 1 carrier | BrandMeister |
+| `ham-tier3-hotspot-brandmeister.json` (with `ham-tier3-hotspot-box.json`) | a duplex MMDVM_HS HAT, 1 carrier | BrandMeister |
 
 | Key | Value | Why |
 |---|---|---|
@@ -82,8 +82,9 @@ once takes any of them:
   own). Neither is sent to or keyed on BrandMeister. A Tier III site still keys TG 9 there to announce a radio that
   registers (so BrandMeister routes its private calls here): that is no call.
 - The duplex hotspot is a one-carrier site on an MMDVM_HS dual HAT ([tier3-hat.md](../../docs/spec/fw/tier3-hat.md)):
-  the HAT transmits, an RTL-SDR beside it hears the carrier's out and in (so keep them within about 1 MHz). It takes
-  two files: `--config` the host's settings (the HAT, its calibration, the bench), `--tier3` the site.
+  the HAT transmits and hears. An RTL-SDR beside it is optional: listed in the site's `devices` it does the receiving
+  and the slot timing (keep the carrier's out and in within about 1 MHz). It takes two files: `--config` the host's
+  settings (the HAT, its calibration, the bench), `--tier3` the site.
 - The site grants channels by logical number and broadcasts each one's frequencies (Chan_Freq): a radio that learns
   the plan from those needs none programmed. Grants with absolute frequencies aren't done yet.
 
@@ -111,7 +112,7 @@ rdofradio --soapy driver=rtlsdr -r 288000 --allow-tx --mmdvm /dev/ttyAMA0 --conf
 rdofradio --iio local: --allow-tx --config standalone-pluto-duplex.json --web 0.0.0.0:8080 --bench 7373
 rdofradio --allow-tx --mmdvm /dev/ttyAMA0 --config brandmeister-mmdvm-duplex.json --web 8080
 rdofradio --iio local: --allow-tx --config ham-tier3-site-linked.json --web 0.0.0.0:8080
-rdofradio --soapy driver=rtlsdr -r 1536000 --allow-tx --mmdvm /dev/ttyAMA0 --config ham-tier3-hotspot-box.json --tier3 ham-tier3-hotspot-brandmeister.json --web 8080
+rdofradio --allow-tx --mmdvm /dev/ttyAMA0 --config ham-tier3-hotspot-box.json --tier3 ham-tier3-hotspot-brandmeister.json --web 8080
 ```
 
 - A Raspberry Pi with an MMDVM_HS HAT, including the HAT's calibration from MMDVM.ini and running as a service:

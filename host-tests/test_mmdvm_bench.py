@@ -16,13 +16,14 @@ RDOF, FAKE = sys.argv[1], sys.argv[2]
 
 
 class Rig:
-    def __init__(self, duplex, description=None, tx="438.6", extra=(), cc="1"):
+    def __init__(self, duplex, description=None, tx="438.6", extra=(), cc="1", modem=()):
         self.d = tempfile.mkdtemp(prefix="rdof-mmdvm-")
         self.path = os.path.join(self.d, "path")
         self.log = os.path.join(self.d, "modem.log")
         args = [FAKE, "--kind", "mmdvm_hs", "--path-file", self.path, "--log", self.log, "--trace", "--exit-after-s", "90"]
         if description:
             args += ["--description", description]
+        args += modem
         self.fake = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             if os.path.exists(self.path) and open(self.path).read().strip():
@@ -326,6 +327,30 @@ try:
     check(len(bursts) >= 10 and len(segs) >= 10, f"bursts and segments: {len(bursts)}, {len(segs)}: {out[-1:]}")
     bad = [s for s in segs if s.get("bursts") != 1 or (s.get("unexplained_ms") or 0) > 3]
     check(not bad, f"segments without their burst: {bad[:2]}")
+finally:
+    r.stop()
+
+# a job that takes the modem right after the repeater got it back, still keyed for it: set idle first, and tuned only
+# once its transmitter is off (tuned while keyed it sends nothing, and says it does)
+r = Rig("full", DUAL, modem=("--keyed-s", "1"))
+try:
+    sock, sid = session(r)
+    job = {"op": "run", "session": sid, "job": {"tool": "bench_tx", "cmd": "csbk", "freq": 438.5, "cc": 1, "src": 1,
+                                                "dst": 2, "listen_after": 0}, "wait_max": 10}
+    out = r.ask(job, 12)
+    check(any(x.get("exit") == 0 for x in out), f"the first job: {out}")
+    end = time.time() + 10
+    while time.time() < end and r.modem().count("tx 438.6000") < 2: # the repeater's again
+        time.sleep(0.02)
+    time.sleep(0.2)
+    out = r.ask(job, 12)
+    check(any(x.get("exit") == 0 for x in out), f"the job after it: {out}")
+    m = r.modem()
+    check(m.count("tx 438.6000") >= 2 and m.count("tx 438.5000") == 2, "the repeater, a job, the repeater, a job")
+    check("WHILE KEYED" not in m, "the modem isn't tuned while keyed")
+    r.err.seek(0)
+    check("it was still keyed, off the air" in r.err.read(), "the wait for it said")
+    sock.close()
 finally:
     r.stop()
 

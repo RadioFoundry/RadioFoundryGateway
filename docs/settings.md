@@ -216,7 +216,7 @@ datagrams to private ID 9990 go to one server, and anything else through NAT.
 A DMR Tier III trunked site is a `tier3` app: a control channel and payload channels on one to four carriers. It runs
 in `rdofradio` on a host or a PlutoSDR, not on an ESP32 board. Start from the `ham-tier3-*.json` files in
 [config/examples/](../config/examples/README.md): a site on a PlutoSDR alone, linked over MQTT or on BrandMeister, and
-a one-carrier site on a duplex MMDVM_HS HAT with an RTL-SDR ([raspberry-pi.md](raspberry-pi.md), "A Tier III site").
+a one-carrier site on a duplex MMDVM_HS HAT ([raspberry-pi.md](raspberry-pi.md), "A Tier III site").
 Every key: [tier3.md](spec/fw/tier3.md) §4.
 
 More complete files, with the parrot, the IP gateway, `ntp` and `bench`, are in

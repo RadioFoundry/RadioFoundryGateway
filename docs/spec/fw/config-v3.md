@@ -255,7 +255,7 @@ device to a frequency) is a network option (§7.1), not a role.
 | `tx_delay_ms` | int | 100 | |
 | `rx_level`, `tx_level`, `cwid_level` | number | 50 | |
 | `rx_dc_offset`, `tx_dc_offset`, `dmr_delay` | int | 0 | |
-| `rx_offset_hz`, `tx_offset_hz` | int | 0 | |
+| `rx_offset_hz`, `tx_offset_hz` | int | 0 | added to the frequency the modem is tuned to, for its crystal's error. A `--tier3` site's modem takes the whole `mmdvm` block from the `--config` file |
 | `headers`, `terminators` | int | the kind's (hotspot 1 / 1, else 8 / 3) | |
 | `tuner` | `"modem"`, `"fixed"` or `{type, freq, settle_ms}` | the kind's | `rigctld` and `command` are refused (a host's) |
 | `rssi` | `[[raw, dBm], ...]` | none | up to 16 points |
@@ -529,8 +529,8 @@ code is the same (the TSCC's). The unit, named after the app, takes one of these
 - **On split radios.** Every carrier's `out` on its own split TX half (the TSCC's taking the CACH with each burst),
   and every `in` on the SDR, which sends nothing; or every `in` on a split RX half too, with no SDR. A radio is one
   carrier's TX or RX half.
-- **On a duplex MMDVM modem.** One carrier, its `out` on a modem that isn't a radio hotspot, and an SDR hearing its
-  `out` and `in` ([tier3-hat.md](tier3-hat.md)).
+- **On a duplex MMDVM modem.** One carrier, its `out` on a modem that isn't a radio hotspot. Its `in` is heard on an
+  SDR when one is listed (it hears the `out` too), else on the modem itself ([tier3-hat.md](tier3-hat.md)).
 
 ## 7. Networks
 

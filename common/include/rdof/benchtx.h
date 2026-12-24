@@ -36,6 +36,8 @@ extern "C" {
 #define RDOF_BENCHTX_QUEUE 64       /* bursts waiting: 3.8 s of a simplex call */
 #define RDOF_BENCHTX_BURST_S 0.060  /* simplex: one burst every 60 ms */
 #define RDOF_BENCHTX_LEAD 3         /* bursts handed to the modem ahead of their air time */
+#define RDOF_BENCHTX_ROOM 2         /* the modem's space this low: it's behind the clock, the next burst waits */
+#define RDOF_BENCHTX_FRESH_S 0.5    /* a GET_STATUS older than this holds nothing up */
 #define RDOF_BENCHTX_DEADMAN_S 2.0  /* no frame from the tool this long: stop */
 #define RDOF_BENCHTX_REPLY_S 1.0
 #define RDOF_BENCHTX_TRIES 3
@@ -141,6 +143,8 @@ typedef struct {
     rdof_jnode_t nodes[RDOF_BENCHTX_NODES];
     char strbuf[8192];
     double lead_s;         /* the next key-up's first burst goes on air this much after it's handed over (a lead) */
+    double room_at;        /* when room came */
+    int room;              /* the modem's space at its last GET_STATUS, less the bursts handed over since */
 } rdof_benchtx_t;
 
 /* A job on freq, cc for SET_CONFIG; max_key_s and rf_level from the policy. */

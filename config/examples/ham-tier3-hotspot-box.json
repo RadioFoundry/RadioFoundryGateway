@@ -1,4 +1,4 @@
-// The box under ham-tier3-hotspot-brandmeister.json: a Raspberry Pi with an MMDVM_HS dual hat and an RTL-SDR. The
+// The box under ham-tier3-hotspot-brandmeister.json: a Raspberry Pi with an MMDVM_HS dual hat. The
 // site (--tier3) takes the hat; this file has the hat itself and the box's clock and bench. Put the hat's
 // calibration from MMDVM.ini under the device's "mmdvm" (docs/raspberry-pi.md).
 {

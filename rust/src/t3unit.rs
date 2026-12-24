@@ -2919,6 +2919,11 @@ pub unsafe extern "C" fn rdof_t3unit_set_now(u: *mut Unit, now_ms: i64) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_slc_late(u: *mut Unit, slots: c_int) {
+    (*(*u).site).set_slc_late(i64::from(slots));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_cfg(u: *const Unit) -> *const Cfg {
     addr_of!((*u).cfg)
 }

@@ -95,6 +95,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
  * watchdog), keys the modem by a write and writes each trunk slot's burst a lead before its air time (lead_idle_s, or
  * lead_busy_s where the burst should set the AT of the CACH before it busy) and the short LC before the slot whose
  * CACH starts the modem's cycle. What the receiver hears on the carrier's in is placed on the grid by its position.
+ * With no receiver the grid comes from the modem's status, polled more often, and the inbound from what it hears.
  * The modem is set up (duplex, DMR; no DMR_START) by the caller. */
 typedef struct {
     bool (*write)(const uint8_t *frame, size_t n); /* a whole frame to the modem, from the writer thread */
@@ -110,14 +111,27 @@ bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t 
                             const rdofradio_t3_hat_t *hat, char *err, size_t cap);
 /* A bench job has the modem (true; nothing written, the grid dropped), or it's back (false: set up again first). */
 void rdofradio_t3_hat_pause(bool pause);
+/* Whether the modem has been off the air some seconds at now (it started over, or doesn't answer): it wants its setup
+ * again. True once per try, and the site lets go of it: rdofradio_t3_hat_again() once it is set up. */
+bool rdofradio_t3_hat_down(double now);
+void rdofradio_t3_hat_again(bool ok);
 /* The same for carrier 1 on the SDR's modem: a job's bursts go to that modem, so the site's slot source and held key
  * come off it (true), and back on, keyed on the grid again (false). */
 void rdofradio_t3_sdr_pause(bool pause);
 /* What the modem sends while the site has it, from the port's reader: a GET_STATUS reply's payload (the modem's
- * protocol), a NAK of a command, a burst it heard on the inbound (its timeslot tag; at now). */
-void rdofradio_t3_hat_status(int protocol, const uint8_t *p, size_t len);
+ * protocol; read at now), a NAK of a command, a burst it heard on the inbound (its timeslot tag, control byte, level or
+ * 0; read at now). */
+void rdofradio_t3_hat_status(int protocol, const uint8_t *p, size_t len, double now);
 void rdofradio_t3_hat_nak(uint8_t cmd, int err);
-void rdofradio_t3_hat_modem_rx(int slot, const uint8_t burst[33], double now);
+void rdofradio_t3_hat_modem_rx(int slot, uint8_t control, const uint8_t burst[33], int dbm, double now);
+/* The site runs on the modem alone: no receiver hears its carrier (none in its settings, or none open), so its slots
+ * come from the modem's status and its inbound from what the modem hears. The two calls above then come as the port
+ * is read, not from the main loop. */
+#ifdef RDOF_T3_ALONE
+bool rdofradio_t3_hat_alone(void);
+#else /* built without it */
+static inline bool rdofradio_t3_hat_alone(void) { return false; }
+#endif
 /* An outbound burst of carrier 1 heard (without a receiver: the simulated modem's; slc9 the short LC of the cycle its
  * CACH is in, frag which of its 4 CACH). */
 void rdofradio_t3_hat_heard(int64_t pos48, int slot, int at, int lcss, const uint8_t burst[33], const uint8_t slc9[9],
@@ -132,7 +146,7 @@ void rdofradio_t3_hat_sim_stop(void);
 bool rdofradio_t3_on(void);
 /* A burst the receiver heard on its channel c: carrier 1's inbound (the modem places it), carrier 2's (the split's
  * RX half), else nothing. */
-void rdofradio_t3_heard(int c, const rdof_sdr_burst_t *b);
+void rdofradio_t3_heard(int c, const rdof_sdr_burst_t *b, double cfo_hz); /* cfo_hz: its carrier off channel c */
 /* The main loop's: messages in, timers, the link. */
 void rdofradio_t3_poll(void);
 /* The main loop's, after carrier 1's pull (rdof_sdrmodem_pull_iq of the modem given to start, n samples from pos into

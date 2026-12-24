@@ -154,6 +154,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
             snprintf(t->car[k].port, sizeof t->car[k].port, "%s", d->port.path);
             t->car[k].baud = d->port.baud;
         }
+        if (tx >= 0 && rdof_jget(rdof_plan_doc(p), rdof_plan_dev_node(p, tx), "mmdvm") >= 0)
+            snprintf(t->mmdvm_dev, sizeof t->mmdvm_dev, "%s", s->dev[tx].name);
         t->car[k].rx_sdr = rx >= 0 && s->dev[rx].kind == 1;
         const rdof_plan_dev_t *r = rx >= 0 && !t->car[k].rx_sdr ? rdof_plan_dev(p, rx) : NULL;
         if (r && r->port.kind == RDOF_PORT_PATH) {

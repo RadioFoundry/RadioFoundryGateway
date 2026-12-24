@@ -121,7 +121,8 @@ others 0. The protocol comes from the GET_VERSION reply.
 | 9 | RF level 0-255 (255: the radio's own setting): a frequency's `power_dbm` on the device's `tx.min_dbm` / `max_dbm` map (config-v3.md §4.7), 255 without one |
 | 10-13 | POCSAG Hz = TX Hz (MMDVM_HS refuses an out-of-band one) |
 
-**SET_MODE**: 1 byte, `0` idle (`RDOF_MODE_IDLE`) or `2` DMR.
+**SET_MODE**: 1 byte, `0` idle (`RDOF_MODE_IDLE`) or `2` DMR. Idle drops the bursts still in the modem's buffer (the
+SDR modem's queue too).
 
 **SEND_CWID**: ASCII, upper-cased, non-ASCII dropped, at most 40 bytes (`modem.c:rdof_modem_send_cwid`).
 
@@ -673,8 +674,9 @@ voice sync → `0x20` and the voice count restarts; data sync → `0x40 | dt` fr
 or the next position after the last voice sync, else refused). A `bursts` frame that would exceed `max_key_s` (on
 air + queued + new) is refused. Keying ends on `end` (non-voice last), `underrun` (voice last, queue empty),
 `unkey`, `max_key`, `deadman`, `stopped`; all but `end` and `underrun` send SET_MODE idle (and DMR again before the
-next burst). A NAK of a burst stops the job. Acks always say `"timed": false` (a modem can't place a burst on the
-sample clock).
+next burst). `max_key` and `deadman` end the job too. While keyed, a modem whose GET_STATUS leaves room for 2 bursts
+or fewer gets no more until it has room: it's behind the clock (a transmit stream that stalled). A NAK of a burst stops the job. Acks always say `"timed": false`
+(a modem can't place a burst on the sample clock).
 
 ## 7. Limits
 

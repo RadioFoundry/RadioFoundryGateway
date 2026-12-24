@@ -88,6 +88,8 @@ static struct {
     unsigned tx_bursts;
     int texts; /* sent: the next TMS sequence */
     bool trace; /* --trace: every command but GET_STATUS */
+    double keyed_s, keyed_until; /* --keyed-s: a duplex set-up keys it this long; idle, off 0.11 s later */
+    bool duplex;
 } M;
 
 static double now_s(void)
@@ -206,15 +208,21 @@ static void tapped(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
     } else if (cmd == RDOF_MMDVM_SET_FREQ && len >= 10) {
         const uint32_t rx = p[1] | p[2] << 8 | p[3] << 16 | (uint32_t)p[4] << 24;
         const uint32_t tx = p[5] | p[6] << 8 | p[7] << 16 | (uint32_t)p[8] << 24;
-        say("MODEM SET_FREQ rx %.4f tx %.4f MHz level %d", rx / 1e6, tx / 1e6, p[9]);
+        say("MODEM SET_FREQ rx %.4f tx %.4f MHz level %d%s", rx / 1e6, tx / 1e6, p[9],
+            now_s() < M.keyed_until ? " WHILE KEYED" : "");
     } else if (cmd == RDOF_MMDVM_SET_MODE && len >= 1) {
         say("MODEM SET_MODE %d", p[0]);
+        if (p[0] == RDOF_MODE_DMR && M.duplex)
+            M.keyed_until = M.keyed_s > 0 ? now_s() + M.keyed_s : 0;
+        else if (now_s() + 0.11 < M.keyed_until)
+            M.keyed_until = now_s() + 0.11;
         if (p[0] == RDOF_MODE_DMR && !M.set_up) {
             M.set_up = true;
             M.start_at = now_s() + M.delay_s;
         }
     } else if (cmd == RDOF_MMDVM_SET_CONFIG && len >= 7) {
         say("MODEM SET_CONFIG %s cc %d", p[0] & 0x80 ? "simplex" : "duplex", p[6]);
+        M.duplex = !(p[0] & 0x80);
     } else if (cmd == RDOF_MMDVM_DMR_START && len >= 1) {
         say("MODEM DMR_START %d", p[0]);
     }
@@ -344,6 +352,8 @@ static void air(void)
 /* one burst a slot leaves the transmitter's buffer */
 static void drain(double now)
 {
+    if (now < M.keyed_until)
+        M.radio.transmitting = true;
     if (now < M.drain_at)
         return;
     M.drain_at = now + 0.060;
@@ -351,7 +361,7 @@ static void drain(double now)
         M.radio.held--;
     if (M.radio.held1 > 0)
         M.radio.held1--;
-    if (!M.radio.held && !M.radio.held1 && !M.radio.duplex_tx)
+    if (!M.radio.held && !M.radio.held1 && !M.radio.duplex_tx && now >= M.keyed_until)
         M.radio.transmitting = false;
 }
 
@@ -360,7 +370,8 @@ static void usage(void)
     fprintf(stderr, "usage: fakemodem [--kind mmdvm_hs] [--cc 1] [--src ID] [--delay-s 8] [--gap-s 6] [--rssi N]\n"
                     "                 [--slot 1|2] [--call DST:private|group:SECONDS]... [--text DST:TEXT]... [--confirmed]\n"
                     "                 [--preambles 16]\n"
-                    "                 [--log FILE] [--path-file FILE] [--exit-after-s S] [--trace] [--description TEXT]\n");
+                    "                 [--log FILE] [--path-file FILE] [--exit-after-s S] [--trace] [--description TEXT]\n"
+                    "                 [--keyed-s S]\n");
     exit(2);
 }
 
@@ -395,6 +406,8 @@ int main(int argc, char **argv)
             slot = atoi(v), i++;
         else if (!strcmp(a, "--preambles") && v && atoi(v) >= 0 && atoi(v) <= 64)
             M.preambles = atoi(v), i++;
+        else if (!strcmp(a, "--keyed-s") && v)
+            M.keyed_s = atof(v), i++;
         else if (!strcmp(a, "--trace"))
             M.trace = true;
         else if (!strcmp(a, "--confirmed"))

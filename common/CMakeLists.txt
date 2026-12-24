@@ -147,6 +147,12 @@ else()
         set(rdof_rust_feats)
         if(RDOF_TIER3)
             list(APPEND rdof_rust_feats tier3)
+            # RDOF_T3_ALONE: a site on a duplex MMDVM modem with no receiver (tier3-hat.md 3.7). Off (a Pluto's flash
+            # build), such a site is refused; one with an SDR hearing its carrier stays
+            option(RDOF_T3_ALONE "The Tier III site on an MMDVM modem with no SDR" ON)
+            if(NOT RDOF_T3_ALONE)
+                list(APPEND rdof_rust_feats t3_no_alone)
+            endif()
         endif()
         if(RDOF_MEAS STREQUAL "full")
             list(APPEND rdof_rust_feats meas_full)

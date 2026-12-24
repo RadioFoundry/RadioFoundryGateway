@@ -15,6 +15,10 @@
  * written for it; a timeslot whose bursts air a slot late, or whose queue is deeper than the leads allow, is flushed
  * with DMR_ABORT before its next write (rdof_t3hat_abort).
  *
+ * With no receiver (rdof_t3hat_set_alone) the grid comes from the modem's own GET_STATUS: polled every few ms around
+ * each fetch (rdof_t3hat_poll), its queues' free space says when it took each burst, so its slot clock and which slot
+ * each burst airs on; and what it hears is placed by its report's time and timeslot (rdof_t3hat_modem_rx).
+ *
  * The simulated modem (rdof_t3hatsim) is the stock one as expected (tier3-hat.md section 4): its clock with a ppm
  * error, a queue per timeslot taken fetch_s before each slot's air time, the idle fill, the AT from the other
  * timeslot's queue, the short LC latched by its own never-reset count, its watchdog, DMR_START 1's 20-slot hold,
@@ -70,10 +74,28 @@ typedef struct {
     int space_min[2], space_max[2]; /* the status's free space as read */
     double ts_delay_min[2], ts_delay_max[2]; /* write to air of the bursts on their slot */
     uint32_t slc_on, slc_late, slc_null, slc_other; /* short LC cycles heard: as written, the cycle before's, Null, else */
+    /* no receiver (rdof_t3hat_set_alone): how far apart the bounds on the modem's slot clock are, s */
+    bool alone;
+    double clock_w;
+    /* and a receiver there all the same (a bench): bursts it heard, those over half a slot from where the modem's
+     * status said they air, and the others' time heard less that, s */
+    uint32_t chk_n, chk_off;
+    double chk_min, chk_max;
 } rdof_t3hat_stats_t;
 
 size_t rdof_t3hat_size(void);
 void rdof_t3hat_init(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s);
+/* No receiver beside the modem: the slot grid from its GET_STATUS, the inbound from its own reports. After init. */
+void rdof_t3hat_set_alone(rdof_t3hat_t *h);
+/* Whether to send GET_STATUS now; true counts it sent (every 250 ms; alone, up to every 2.5 ms around a fetch). */
+bool rdof_t3hat_poll(rdof_t3hat_t *h, double now);
+/* With no receiver: now's clock read just before and just after one nothing slews, every so often. A pair read far
+ * apart is dropped. */
+void rdof_t3hat_host_clock(rdof_t3hat_t *h, double before, double raw, double after);
+/* With no receiver: whether the modem's transmitter is running, as its slot clock tells (the slewing of now's taken
+ * out): 0 not known yet; 1 its clock is right; 2 it is *ppm off, more than any TCXO, and is measured again from here;
+ * 3 so the second time too: it isn't transmitting. */
+int rdof_t3hat_watch(rdof_t3hat_t *h, double *ppm);
 /* The leads, and the least lead a slot is still written with (less: skipped). */
 void rdof_t3hat_set_leads(rdof_t3hat_t *h, double lead_idle_s, double lead_busy_s, double min_lead_s);
 /* The lead for a slot whose write sets the AT of the CACH before the other timeslot's slot to at (0, 1). */
@@ -81,7 +103,8 @@ double rdof_t3hat_lead(const rdof_t3hat_t *h, int at);
 /* The receiver's 48 kS/s position now48 is the host's now, s (each turn of the loop that reads it). */
 void rdof_t3hat_clock(rdof_t3hat_t *h, double now, int64_t now48);
 /* An outbound burst the receiver heard: its position, timeslot (the CACH's TC), the CACH's AT and LCSS (-1 none read),
- * its 33 bytes. Returns its trunk slot (-1: not placed yet, or off the grid); *m its modem slot (may be NULL). */
+ * its 33 bytes. Returns its trunk slot (-1: not placed yet, or off the grid); *m its modem slot (may be NULL). Alone
+ * it's only a check of the clock (chk_*): -1. */
 int64_t rdof_t3hat_heard(rdof_t3hat_t *h, int64_t pos48, int slot, int at, int lcss, const uint8_t burst[33],
                          int64_t *m);
 /* The trunk slot an inbound burst at pos48 is under, -1 before the grid is placed. */
@@ -89,11 +112,12 @@ int64_t rdof_t3hat_inbound_k(const rdof_t3hat_t *h, int64_t pos48);
 /* An inbound burst the receiver placed under trunk slot k, for the modem's own report of it (rdof_t3hat_modem_rx). */
 void rdof_t3hat_inbound(rdof_t3hat_t *h, int64_t k, const uint8_t burst[33]);
 /* The modem's own DMR_DATA1/2 (slot its tag) at now: matched to an inbound burst placed, a cross-check of its
- * timeslot and a coarse one of the phase. Returns that burst's trunk slot, -1 none. */
+ * timeslot and a coarse one of the phase. Returns that burst's trunk slot, -1 none. Alone: the trunk slot it was
+ * under by its time and tag, -1 before the grid is placed. */
 int64_t rdof_t3hat_modem_rx(rdof_t3hat_t *h, double now, int slot, const uint8_t burst[33]);
-/* A GET_STATUS reply: the modem's state (2 DMR, 0 IDLE, -1 not known), its flags (bit 0 the transmitter on, 2 and 3
- * an overflow), each timeslot's free space (bursts; 28 empty). */
-void rdof_t3hat_status(rdof_t3hat_t *h, int state, int flags, int space1, int space2);
+/* A GET_STATUS reply read at now: the modem's state (2 DMR, 0 IDLE, -1 not known), its flags (bit 0 the transmitter
+ * on, 2 and 3 an overflow), each timeslot's free space (bursts; 28 empty). */
+void rdof_t3hat_status(rdof_t3hat_t *h, double now, int state, int flags, int space1, int space2);
 /* A write to timeslot slot NAKed (its queue full). */
 void rdof_t3hat_nak(rdof_t3hat_t *h, int slot);
 /* Start the stats' per-window detail (from e_n on, and depth_max) over. */
@@ -103,15 +127,18 @@ void rdof_t3hat_set_catchup(rdof_t3hat_t *h, bool on);
 /* Both queues flushed (DMR_ABORT) before each timeslot's next write, catch-up on or not. */
 void rdof_t3hat_flush(rdof_t3hat_t *h);
 /* The short LC (DMR_SHORTLC's 9 bytes) for the modem's cycle whose LCSS 1 CACH comes before trunk slot k; a whole
- * cycle heard, its LCSS 1 CACH before modem slot m (null: the Null short LC), checked against it. */
+ * cycle heard, its LCSS 1 CACH before modem slot m (null: the Null short LC), checked against it. Alone, for the 4
+ * slots k is in. */
 void rdof_t3hat_slc_wrote(rdof_t3hat_t *h, int64_t k, const uint8_t s9[9]);
 void rdof_t3hat_slc_heard(rdof_t3hat_t *h, int64_t m, const uint8_t s9[9], bool null);
-/* Whether to write an idle burst on TS1 now to key the modem (not placed, not keyed; at most every 0.5 s). */
-bool rdof_t3hat_keep(rdof_t3hat_t *h, double now);
+/* The timeslot (1, 2) to write an idle burst to now, 0 none: TS1 to key the modem (not placed, not keyed; at most every
+ * 0.5 s); alone, then each as its queue empties until the grid is known. */
+int rdof_t3hat_feed(rdof_t3hat_t *h, double now);
 /* The next trunk slot to write (k_min the first it may place on) and its air time; false while the grid isn't
  * known. Slots too late to make are skipped. */
 bool rdof_t3hat_next(rdof_t3hat_t *h, double now, int64_t k_min, int64_t *k, double *air);
-/* Whether the CACH before trunk slot k starts the modem's short LC cycle: DMR_SHORTLC goes before slot k's write. */
+/* Whether the CACH before trunk slot k starts the modem's short LC cycle: DMR_SHORTLC goes before slot k's write.
+ * Alone that isn't known: true every 4th slot, and after one not written on the next (until rdof_t3hat_slc_wrote). */
 bool rdof_t3hat_lc_start(const rdof_t3hat_t *h, int64_t k);
 /* Whether DMR_ABORT for slot k's timeslot goes just before its write (that timeslot ran behind); true once. */
 bool rdof_t3hat_abort(rdof_t3hat_t *h, int64_t k);
@@ -137,6 +164,12 @@ size_t rdof_t3hatsim_output(rdof_t3hatsim_t *s, uint8_t *out, size_t cap);
 void rdof_t3hatsim_hear(rdof_t3hatsim_t *s, double t_sync, uint8_t control, const uint8_t burst[33]);
 /* Its counts: key-ups, unkeys, watchdog drops while keyed, short LC cycles latched Null while written, NAKs. */
 void rdof_t3hatsim_counts(const rdof_t3hatsim_t *s, uint32_t out[5]);
+/* Left in DMR and keyed by another host a moment before now. */
+void rdof_t3hatsim_left_keyed(rdof_t3hatsim_t *s, double now);
+/* Its transmitter not running, as SET_FREQ while keyed leaves it: all replies as before, nothing on the air. */
+void rdof_t3hatsim_dead(rdof_t3hatsim_t *s);
+/* Started over: off the air at once, no bursts taken until it is set up again. */
+void rdof_t3hatsim_restart(rdof_t3hatsim_t *s);
 /* Its clock to now. */
 void rdof_t3hatsim_run(rdof_t3hatsim_t *s, double now);
 /* The next slot sent by now: its modem slot, timeslot, air time, burst, whether the host's, the AT and LCSS of the
@@ -144,6 +177,11 @@ void rdof_t3hatsim_run(rdof_t3hatsim_t *s, double now);
  * carries. */
 bool rdof_t3hatsim_aired(rdof_t3hatsim_t *s, double now, int64_t *m, int *slot, double *t, uint8_t burst[33],
                          bool *host, int *at, int *lcss, uint8_t slc9[9], int *frag);
+
+/* A CSBK burst whose block doesn't decode, decoded again as a radio off the modem's frequency is misheard (rust's
+ * t3soft.rs): true and the 10 octets if that gives a C_RAND or a C_ACKU. The caller has checked the sync, the data type
+ * and the color code. Not in a build without RDOF_T3_ALONE. */
+bool rdof_t3hat_repair(const uint8_t burst[33], uint8_t pdu[10]);
 
 #ifdef __cplusplus
 }

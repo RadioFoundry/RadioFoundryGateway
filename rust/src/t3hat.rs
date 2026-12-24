@@ -13,16 +13,22 @@
 //! holds it then and the AT says busy. Each burst heard is matched to the one written for it, which checks where it
 //! went; a timeslot that runs behind (its queue holds one too many) is flushed with DMR_ABORT before its next write.
 //!
+//! With no receiver (`set_alone`), the grid comes from the modem's own status instead (t3fetch.rs): its queues' free
+//! space says when it takes each burst, so on which slot it airs; and what the modem hears is placed by its report's
+//! time and timeslot tag.
+//!
 //! `Sim` is the modem as expected (tier3-hat.md section 4), for the host tests.
 //!
 //! No I/O, no allocation; the platform serializes the calls.
 
+use crate::t3fetch::{Fetch, Watch, TOL_S};
 use core::ffi::c_int;
 
 pub const BURST: usize = 33;
 const PEND: usize = 16; // bursts written and not yet heard, per timeslot
 const FIT: usize = 128; // the bursts heard that the grid's line is fitted to
 const EVQ: usize = 512;
+const GONE: usize = 16; // no receiver: bursts taken, kept for a check
 const INB: usize = 16; // inbound bursts placed, for the modem's own reports to match
 const SLOT48: f64 = 1440.0; // a 30 ms slot at 48 kS/s
 const RESTART_GAP48: i64 = 96000; // 2 s with nothing heard: start the grid over (the modem's status says first)
@@ -31,8 +37,14 @@ const MATCH_BITS: u32 = 24; // a heard burst is a written one with at most this 
 const INBOUND_OFF48: f64 = 60.0; // an inbound burst starts 1.25 ms before its outbound slot's burst
 const INBOUND_END_S: f64 = 0.02625; // and ends 26.25 ms after that burst starts
 const FETCH_S: f64 = 0.110; // the modem takes a burst this long before it airs (the bench, tier3-hat.md H8: 114 ms host)
-const SLOT_S: f64 = 0.03;
+pub const SLOT_S: f64 = 0.03;
 const KEEP_S: f64 = 0.5; // unplaced and not keyed: a write to key it at most this often
+const POLL_S: f64 = 0.25; // GET_STATUS this often with a receiver: the modem's watchdog drops it to IDLE at about 1 s
+const SETTLE_S: f64 = 0.3; // no receiver: a key-up's first slots don't hold their phase (tier3-hat.md H12)
+const SILENT_S: f64 = 1.5; // no status reply for this long: the modem unkeyed itself, or is gone
+const RX_EARLY_S: f64 = 0.01; // no receiver: the modem's report of an inbound burst comes from this long before its end
+const RX_ON_S: f64 = 0.02; // to this long after it (its latency, the serial line, the host); later, the tag is in doubt
+const WRITE_S: f64 = 0.0032; // a DMR_DATA's time on the serial line at 115200 baud
 
 // a burst airs at least this long after its write (the modem takes it about 110 ms ahead): what was written later is
 // no match for it, though alike (the host's idle burst and the modem's own fill are the same)
@@ -100,6 +112,15 @@ pub struct Stats {
     pub slc_late: u32,  // as written for the cycle before
     pub slc_null: u32,  // Null
     pub slc_other: u32, // anything else
+    // no receiver: the grid from the modem's status
+    pub alone: bool,
+    pub clock_w: f64, // how far apart the bounds on its slot clock are, s
+    // no receiver used, one there all the same: bursts heard and matched, those over half a slot from where the status
+    // said, and the others' air time heard less that, s
+    pub chk_n: u32,
+    pub chk_off: u32,
+    pub chk_min: f64,
+    pub chk_max: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -107,10 +128,11 @@ struct Pending {
     k: i64,
     t: f64,
     lead: f64,
+    n: u32, // no receiver: its serial on its timeslot
     burst: [u8; BURST],
 }
 
-const NO_PENDING: Pending = Pending { k: 0, t: 0.0, lead: 0.0, burst: [0; BURST] };
+const NO_PENDING: Pending = Pending { k: 0, t: 0.0, lead: 0.0, n: 0, burst: [0; BURST] };
 
 #[derive(Clone, Copy, Default)]
 struct Ev {
@@ -129,21 +151,29 @@ fn floor(x: f64) -> f64 {
         i
     }
 }
-fn round(x: f64) -> i64 {
+pub fn round(x: f64) -> i64 {
     floor(x + 0.5) as i64
 }
 fn ceil(x: f64) -> i64 {
     -(floor(-x) as i64)
 }
-fn absf(x: f64) -> f64 {
+pub fn absf(x: f64) -> f64 {
     if x < 0.0 {
         -x
     } else {
         x
     }
 }
-fn maxf(a: f64, b: f64) -> f64 {
+pub fn maxf(a: f64, b: f64) -> f64 {
     if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn minf(a: f64, b: f64) -> f64 {
+    if a < b {
         a
     } else {
         b
@@ -155,6 +185,11 @@ pub fn bit_distance(a: &[u8; BURST], b: &[u8; BURST]) -> u32 {
 }
 
 pub struct Hat {
+    alone: bool,    // no receiver: the grid from f
+    f: Fetch,
+    gone: [Pending; GONE], // no receiver: the bursts taken last, t their air time (check)
+    gone_i: usize,
+    last_poll: f64,
     lead: [f64; 2], // by the AT wanted in the CACH before the other timeslot's next slot: 0 idle, 1 busy
     min_lead: f64,  // a burst due with less than this left is skipped
     // the receiver's clock: host time = off + position / 48000 (the earliest arrival, over 2 s windows)
@@ -188,6 +223,7 @@ pub struct Hat {
     slip_n: [u32; 2],
     // a timeslot airing a slot pair early: its next slot not written, so the modem fills it (at most once a REALIGN_S)
     skip_ts: [bool; 2],
+    last_reply: f64, // the last status reply
     skip_t: [f64; 2],
     abort: [c_int; 2], // a DMR_ABORT due before the timeslot's next write: 0 none, else 1 + why
     // the modem's status
@@ -197,6 +233,7 @@ pub struct Hat {
     slc_k: [i64; SLCQ],
     slc_v: [[u8; 9]; SLCQ],
     slc_i: usize,
+    lc_k: i64, // no receiver: the cycle (k % 4 == 0) whose short LC was written last, -1 none
     // inbound bursts placed by the receiver: trunk slot, burst
     inb_k: [i64; INB],
     inb_b: [[u8; BURST]; INB],
@@ -210,6 +247,11 @@ pub struct Hat {
 impl Hat {
     pub fn new(lead_idle: f64, lead_busy: f64) -> Hat {
         let mut h = Hat {
+            alone: false,
+            f: Fetch::new(),
+            gone: [NO_PENDING; GONE],
+            gone_i: 0,
+            last_poll: f64::NEG_INFINITY,
             lead: [lead_idle, lead_busy],
             min_lead: lead_idle - 0.01,
             off: 0.0,
@@ -239,6 +281,7 @@ impl Hat {
             slip: [0; 2],
             slip_n: [0; 2],
             skip_ts: [false; 2],
+            last_reply: f64::NEG_INFINITY,
             skip_t: [f64::NEG_INFINITY; 2],
             abort: [0; 2],
             keyed: -1,
@@ -247,6 +290,7 @@ impl Hat {
             slc_k: [-1; SLCQ],
             slc_v: [[0; 9]; SLCQ],
             slc_i: 0,
+            lc_k: -1,
             inb_k: [-1; INB],
             inb_b: [[0; BURST]; INB],
             inb_i: 0,
@@ -257,11 +301,19 @@ impl Hat {
                 delay_min: f64::INFINITY,
                 rx_delay_min: f64::INFINITY,
                 rx_delay_max: f64::NEG_INFINITY,
+                chk_min: f64::INFINITY,
+                chk_max: f64::NEG_INFINITY,
                 ..Stats::default()
             },
         };
         h.window();
         h
+    }
+
+    /// No receiver beside the modem: its slot grid from its GET_STATUS, the inbound from its own reports.
+    pub fn set_alone(&mut self) {
+        self.alone = true;
+        self.st.alone = true;
     }
 
     /// Start the report's detail over (Stats from e_n on, and depth_max).
@@ -301,8 +353,13 @@ impl Hat {
         self.abort = [5; 2];
     }
 
-    /// The short LC written for the modem's cycle whose LCSS 1 CACH comes before trunk slot k.
+    /// The short LC written for the modem's cycle whose LCSS 1 CACH comes before trunk slot k; with no receiver, for
+    /// the 4 slots k is in.
     pub fn slc_wrote(&mut self, k: i64, s9: &[u8; 9]) {
+        let k = if alone!(self) { k - k.rem_euclid(4) } else { k };
+        if alone!(self) {
+            self.lc_k = k;
+        }
         if let Some(i) = (0..SLCQ).find(|&i| self.slc_k[i] == k) {
             self.slc_v[i] = *s9;
             return;
@@ -318,10 +375,15 @@ impl Hat {
         if !self.placed {
             return;
         }
-        let k = m + self.d;
+        let mut k = m + self.d;
+        if alone!(self) {
+            k -= k.rem_euclid(4); // written for k % 4 == 0; the modem's cycle carries it from up to 3 slots later
+        }
         let find = |kk: i64| (0..SLCQ).find(|&i| self.slc_k[i] == kk);
         let (now, before) = (find(k), find(k - 4));
-        if now.is_some_and(|i| self.slc_v[i] == *s9) {
+        // alone, written at the AT-busy lead it can make a cycle that starts a slot before its own
+        let early = alone!(self) && find(k + 4).is_some_and(|i| self.slc_v[i] == *s9);
+        if early || now.is_some_and(|i| self.slc_v[i] == *s9) {
             self.st.slc_on += 1;
         } else if before.is_some_and(|i| self.slc_v[i] == *s9) {
             self.st.slc_late += 1;
@@ -384,7 +446,16 @@ impl Hat {
     }
 
     pub fn host_of(&self, pos48: f64) -> f64 {
-        self.off + pos48 / 48000.0
+        self.off_of() + pos48 / 48000.0
+    }
+
+    /// The grid's positions' offset to the host's time: the receiver's clock, or (no receiver) the host's own.
+    fn off_of(&self) -> f64 {
+        if alone!(self) {
+            0.0
+        } else {
+            self.off
+        }
     }
 
     fn pos_of_m(&self, m: i64) -> f64 {
@@ -423,6 +494,8 @@ impl Hat {
         self.lc_phase = -1;
         self.keyed = -1;
         self.last_key = f64::NEG_INFINITY;
+        self.last_poll = f64::NEG_INFINITY;
+        self.f.reset();
     }
 
     fn fit(&mut self) {
@@ -484,6 +557,9 @@ impl Hat {
         if slot != 1 && slot != 2 {
             return None;
         }
+        if alone!(self) {
+            return self.check(pos48, slot, burst).map(|k| k - self.d);
+        }
         // one key-up holds for the run: a gap in what's heard is the receiver's, and the grid carries over it
         if !self.grid || pos48 - self.last_pos > RESTART_GAP48 || pos48 < self.last_pos - RESTART_GAP48 {
             self.restart(pos48, slot);
@@ -536,6 +612,35 @@ impl Hat {
         Some(m)
     }
 
+    /// The site running on the modem alone and a receiver there all the same (a bench): a burst it heard against where
+    /// the modem's status said that one airs. A check of the clock, nothing placed from it. Its trunk slot, when it is
+    /// on it.
+    fn check(&mut self, pos48: i64, slot: c_int, burst: &[u8; BURST]) -> Option<i64> {
+        if !self.off_ok || !self.placed {
+            return None;
+        }
+        let t = self.off + pos48 as f64 / 48000.0;
+        let (mut best, mut k) = (f64::INFINITY, 0);
+        for a in self.gone.iter().filter(|a| (a.k & 1) + 1 == i64::from(slot)) {
+            let e = t - a.t;
+            if absf(e) < absf(best) && absf(e) < 0.3 && bit_distance(&a.burst, burst) <= MATCH_BITS {
+                best = e;
+                k = a.k;
+            }
+        }
+        if best == f64::INFINITY {
+            return None;
+        }
+        self.st.chk_n += 1;
+        if absf(best) > SLOT_S / 2.0 {
+            self.st.chk_off += 1;
+            return None;
+        }
+        self.st.chk_min = minf(self.st.chk_min, best);
+        self.st.chk_max = maxf(self.st.chk_max, best);
+        Some(k)
+    }
+
     fn match_heard(&mut self, m: i64, slot: c_int, at: c_int, burst: &[u8; BURST]) {
         let ts = (slot - 1) as usize;
         let air = self.host_of(self.pos_of_m(m));
@@ -573,6 +678,11 @@ impl Hat {
         let np = self.np[ts];
         self.pend[ts].copy_within(i + 1..np, 0);
         self.np[ts] = np - i - 1;
+        self.aired_on(ts, &p, m, air, at);
+    }
+
+    /// p, a burst written, aired on modem slot m of its timeslot at air: where that is against its own slot.
+    fn aired_on(&mut self, ts: usize, p: &Pending, m: i64, air: f64, at: c_int) {
         let e = m + self.d - p.k;
         let delay = air - p.t;
         self.st.matched += 1;
@@ -619,7 +729,106 @@ impl Hat {
                 self.slip_n[ts] = 0;
             }
         }
-        self.event(EV_AIR, slot, p.k, m, [e as f64, delay, p.lead, f64::from(at)]);
+        self.event(EV_AIR, ts as c_int + 1, p.k, m, [e as f64, delay, p.lead, f64::from(at)]);
+    }
+
+    /// The grid from the modem's clock (t3fetch.rs).
+    fn grid_of_fetch(&mut self) {
+        let (m, t) = self.f.slot();
+        self.a_m = m;
+        self.a_p = (t + FETCH_S) * 48000.0;
+        self.per = SLOT48;
+        self.last_m = m;
+        self.st.clock_w = self.f.width();
+        if let Some(x) = self.f.ppm() {
+            self.st.ppm = x;
+        }
+        if !self.grid && self.f.locked() {
+            self.grid = true;
+            self.st.grids += 1;
+            self.event(EV_GRID, (m & 1) as c_int + 1, 0, m, [self.a_p, SLOT48, t + FETCH_S, 0.0]);
+        }
+    }
+
+    /// A status reply with no receiver: the bursts the modem took since the last, each on the slot it was due to take
+    /// then.
+    fn took(&mut self, now: f64, space: [c_int; 2]) {
+        let r = self.f.reply(now, space);
+        if self.keyed != 1 || now < self.last_key + SETTLE_S {
+            return;
+        }
+        // the older first: the clock goes on in order
+        let order = if r[0].hi - r[0].lo > r[1].hi - r[1].lo { [0, 1] } else { [1, 0] };
+        for ts in order {
+            let x = r[ts];
+            if x.to == x.from {
+                continue;
+            }
+            if x.to == x.from + 1 {
+                if self.f.observe(ts, x.lo, x.hi, self.last_m + 1000) {
+                    self.bad = 0;
+                    self.grid_of_fetch();
+                } else {
+                    self.bad += 1;
+                    if self.bad >= 3 {
+                        // the modem's slots moved: a new grid, placed again
+                        self.bad = 0;
+                        self.lose_all();
+                        self.grid = false;
+                        self.placed = false;
+                        self.st.placed = false;
+                        self.f.unlock();
+                        return;
+                    }
+                }
+            }
+            while self.placed && self.np[ts] > 0 && self.pend[ts][0].n <= x.to {
+                let p = self.pend[ts][0];
+                let np = self.np[ts];
+                self.pend[ts].copy_within(1..np, 0);
+                self.np[ts] -= 1;
+                // its own slot's time inside the bounds: on it; else the slot nearest them
+                let own = p.k - self.d;
+                let t = self.f.at(own);
+                let m = if t >= x.lo - TOL_S && t <= x.hi + TOL_S {
+                    own
+                } else {
+                    self.f.nearest(ts, (x.lo + x.hi) / 2.0)
+                };
+                // the AT of the CACH before it, built 24 bits before it was taken: whether the other timeslot's next
+                // burst was in by then (worked out, not heard)
+                let built = self.f.at(m) - 24.0 / 9600.0;
+                let at = c_int::from(self.np[1 - ts] > 0 && self.pend[1 - ts][0].t + WRITE_S < built);
+                self.st.at_n[ts][at as usize] += 1;
+                let air = self.f.at(m) + FETCH_S;
+                self.gone[self.gone_i] = Pending { t: air, ..p };
+                self.gone_i = (self.gone_i + 1) % GONE;
+                self.aired_on(ts, &p, m, air, at);
+            }
+        }
+    }
+
+    /// The modem's own report of an inbound burst with no receiver, at now, slot its tag: the trunk slot it was under,
+    /// the last one of that timeslot whose burst can have ended by now. None before the grid is placed.
+    fn modem_in(&mut self, now: f64, slot: c_int) -> Option<i64> {
+        self.st.rx_n += 1;
+        if !self.placed || (slot != 1 && slot != 2) {
+            self.st.rx_unmatched += 1;
+            return None;
+        }
+        let k0 = self.d + self.a_m;
+        let k0 = k0 + i64::from((k0 & 1) + 1 != i64::from(slot));
+        let end = |k: i64| self.host_of(self.pos_of_m(k - self.d)) + INBOUND_END_S;
+        let k = k0 + 2 * floor((now + RX_EARLY_S - end(k0)) / (2.0 * SLOT_S)) as i64;
+        let delay = now - end(k);
+        if delay < RX_ON_S {
+            self.st.rx_same += 1;
+        } else {
+            self.st.rx_other += 1;
+        }
+        self.st.rx_delay_min = minf(self.st.rx_delay_min, delay);
+        self.st.rx_delay_max = maxf(self.st.rx_delay_max, delay);
+        Some(k)
     }
 
     /// The trunk slot an inbound burst at pos48 is under (aligned timing), None before the grid is placed.
@@ -640,7 +849,11 @@ impl Hat {
 
     /// The modem's own report of an inbound burst (DMR_DATA1/2 from it, slot its tag), at now: matched to one the
     /// receiver placed, a cross-check of the timeslot and a coarse check of the phase. Returns that one's trunk slot.
+    /// With no receiver, placed by its time and tag.
     pub fn modem_rx(&mut self, now: f64, slot: c_int, burst: &[u8; BURST]) -> Option<i64> {
+        if alone!(self) {
+            return self.modem_in(now, slot);
+        }
         self.st.rx_n += 1;
         // the same burst may come again (a call's repeats): the one whose end is nearest now
         let mut hit = None;
@@ -682,8 +895,9 @@ impl Hat {
     /// transmitter on, 2 and 3 an overflow), each timeslot's free space (bursts). A queue deeper than the leads
     /// allow is a backlog: flushed before its next write. The transmitter off while placed is a re-key: placed
     /// again on the grid its next key-up starts.
-    pub fn status(&mut self, state: c_int, flags: c_int, space: [c_int; 2]) {
+    pub fn status(&mut self, now: f64, state: c_int, flags: c_int, space: [c_int; 2]) {
         self.st.polls += 1;
+        self.last_reply = now;
         if state == 0 {
             self.st.idle += 1;
         }
@@ -694,7 +908,8 @@ impl Hat {
         let lead = maxf(self.lead[0], self.lead[1]);
         let allowed = ceil((lead - FETCH_S) / (2.0 * SLOT_S)).max(1);
         for (ts, sp) in space.iter().enumerate() {
-            let depth = (28 - sp).max(0) as u32; // empty reads 28 (its free bytes / 35)
+            // empty reads 28 (its free bytes / 35); with no receiver, the most it has read
+            let depth = if alone!(self) { self.f.depth(ts, *sp) } else { (28 - sp).max(0) as u32 };
             if depth > self.st.depth_max[ts] {
                 self.st.depth_max[ts] = depth;
             }
@@ -711,7 +926,57 @@ impl Hat {
             self.reset();
             self.event(EV_REKEY, 0, 0, 0, [0.0; 4]);
         }
+        if alone!(self) {
+            if !keyed && self.keyed == 1 {
+                self.grid = false;
+                self.f.unlock();
+            }
+            self.keyed = i8::from(keyed);
+            self.took(now, space);
+            return;
+        }
         self.keyed = i8::from(keyed);
+    }
+
+    /// Whether to send GET_STATUS now; true counts it sent. Every 250 ms with a receiver; without, as the modem's
+    /// clock needs.
+    pub fn poll(&mut self, now: f64) -> bool {
+        if alone!(self) {
+            if self.keyed == 1 && now - self.last_reply > SILENT_S {
+                // no answer: its watchdog has it off the air by now, or it is gone
+                self.st.unkeyed += 1;
+                self.keyed = 0;
+                self.reset();
+                self.grid = false;
+                self.f.unlock();
+                self.event(EV_REKEY, 0, 0, 0, [1.0, 0.0, 0.0, 0.0]);
+            }
+            return self.f.poll(now);
+        }
+        if now - self.last_poll < POLL_S {
+            return false;
+        }
+        self.last_poll = now;
+        true
+    }
+
+    /// The timeslot (1, 2) to write an idle burst to now, 0 none, while the grid isn't placed: TS1 to key the modem;
+    /// with no receiver, then each timeslot as its queue empties, for the clock to be read from.
+    pub fn feed(&mut self, now: f64) -> c_int {
+        let ts = if self.keep(now) {
+            0
+        } else if alone!(self) && !self.placed && self.keyed == 1 && !self.f.locked() {
+            match (0..2).find(|&t| self.f.queued(t) == 0) {
+                Some(t) => t,
+                None => return 0,
+            }
+        } else {
+            return 0;
+        };
+        if alone!(self) {
+            self.f.wrote(ts, now);
+        }
+        ts as c_int + 1
     }
 
     /// A write to timeslot slot NAKed (its queue full): flushed before its next write.
@@ -736,16 +1001,25 @@ impl Hat {
     /// may place on (the next after the last the controller gave). Slots too late to make are skipped here.
     pub fn next(&mut self, now: f64, k_min: i64) -> Option<(i64, f64)> {
         // wait for the short LC's cycle to place on it (a modem that sends none: 40 slots)
-        if !self.grid || self.nfit < 6 || !self.off_ok || (self.lc_phase < 0 && self.nfit < 40) {
+        let known = if alone!(self) {
+            self.grid // its short LC's cycle can't be heard
+        } else {
+            self.grid && self.nfit >= 6 && self.off_ok && (self.lc_phase >= 0 || self.nfit >= 40)
+        };
+        if !known {
             return None;
         }
         if !self.placed {
             let lead = maxf(self.lead[0], self.lead[1]);
-            let want48 = (now + lead + 0.01 - self.off) * 48000.0;
+            let want48 = (now + lead + 0.01 - self.off_of()) * 48000.0;
             let mut m = self.a_m + ceil((want48 - self.a_p) / self.per);
             m += m & 1; // TS1
             let mut k0 = k_min;
             k0 += k0 & 1;
+            if alone!(self) {
+                k0 += k0 & 2; // the first slot written carries a short LC (lc_start)
+                self.lc_k = -1;
+            }
             let mut d = k0 - m;
             // the modem's short LC cycle on trunk slots k % 4 == 0 when it starts before TS1, else k % 4 == 1
             if self.lc_phase >= 0 && (self.lc_phase + d).rem_euclid(4) >= 2 {
@@ -784,8 +1058,13 @@ impl Hat {
     }
 
     /// Whether the CACH before trunk slot k starts the modem's short LC cycle (LCSS 1): DMR_SHORTLC for that cycle
-    /// goes with slot k's write, before the modem latches it.
+    /// goes with slot k's write, before the modem latches it. With no receiver that isn't known: true on k % 4 == 0, so
+    /// the cycle that starts on any of the 4 slots from k carries k's short LC, up to 3 slots late. That slot not
+    /// written, the next one is true for it (until slc_wrote).
     pub fn lc_start(&self, k: i64) -> bool {
+        if alone!(self) {
+            return self.placed && k - k.rem_euclid(4) != self.lc_k;
+        }
         self.placed && self.lc_phase >= 0 && (k - self.d - self.lc_phase).rem_euclid(4) == 0
     }
 
@@ -800,11 +1079,23 @@ impl Hat {
         self.st.aborts += 1;
         // a timeslot n slot pairs behind holds n bursts more than it should, the newest written: those never air, and
         // left pending, alike ones heard after (a TSCC's repeats) would match them and read late
-        let n = if self.slip[ts] > 0 { ((self.slip[ts] + 1) / 2) as usize } else { 0 };
+        let n = if alone!(self) {
+            self.f.abort(ts);
+            self.np[ts] // all that isn't known taken
+        } else if self.slip[ts] > 0 {
+            ((self.slip[ts] + 1) / 2) as usize
+        } else {
+            0
+        };
         let n = n.min(self.np[ts]);
         self.np[ts] -= n;
         self.slip[ts] = 0;
         self.slip_n[ts] = 0;
+        // no receiver to hear a timeslot airing a slot pair early (H13): its next slot left unwritten after each flush,
+        // so the modem's fill there puts it back
+        if alone!(self) {
+            self.skip_ts[ts] = true;
+        }
         self.event(EV_ABORT, ts as c_int + 1, k, 0, [f64::from(why - 1), n as f64, 0.0, 0.0]);
         true
     }
@@ -819,12 +1110,28 @@ impl Hat {
             self.st.lost += 1;
             self.event(EV_LOST, ts as c_int + 1, old, 0, [0.0; 4]);
         }
-        self.pend[ts][self.np[ts]] = Pending { k, t: now, lead, burst: *burst };
+        let n = if alone!(self) { self.f.wrote(ts, now) } else { 0 };
+        self.pend[ts][self.np[ts]] = Pending { k, t: now, lead, n, burst: *burst };
         self.np[ts] += 1;
         self.st.written += 1;
         self.next_k = k + 1;
         let air = self.air(k).unwrap_or(0.0);
         self.event(EV_WRITE, ts as c_int + 1, k, k - self.d, [now, lead, air, 0.0]);
+    }
+
+    /// With no receiver: whether the modem's transmitter is running, as its slot clock tells (t3fetch.rs). One that
+    /// isn't still takes its bursts, in some runs on a clock 200 ppm off (tier3-hat.md H15).
+    pub fn watch(&mut self) -> Watch {
+        if alone!(self) && self.placed {
+            self.f.watch()
+        } else {
+            Watch::Unknown
+        }
+    }
+
+    /// The host's clock (now's) read just before and just after one nothing slews: for watch.
+    pub fn host_clock(&mut self, before: f64, raw: f64, after: f64) {
+        if cfg!(not(feature = "t3_no_alone")) { self.f.host_clock(before, raw, after) }
     }
 
     pub fn stats(&self) -> Stats {
@@ -848,6 +1155,7 @@ impl Hat {
 const SIM_FIFO_BYTES: usize = 1000; // each timeslot's queue; a burst takes 33
 const SIM_CAP_MAX: usize = SIM_FIFO_BYTES / BURST;
 const SIM_AIRQ: usize = 16;
+const SIM_DEAD_PPM: f64 = 200.0;
 const SIM_RXQ: usize = 8;
 const SIM_BYTE_S: f64 = 10.0 / 115200.0;
 const SIM_BIT_S: f64 = 1.0 / 9600.0;
@@ -888,6 +1196,8 @@ pub struct Sim {
     ppm: f64,
     fetch: f64,
     cap: usize,
+    dead: bool,       // tuned while keyed: no RF, its slot clock 200 ppm off, until tuned with the transmitter off
+    configured: bool, // false once restarted, until a SET_CONFIG: it refuses modes and bursts (assumed)
     dmr: bool,     // in DMR mode (else IDLE)
     dmr_t: f64,    // when it went to DMR
     status_t: f64, // the last GET_STATUS
@@ -928,6 +1238,7 @@ pub struct Sim {
     pub idles: u32,       // the watchdog fired
     pub nulls: u32,       // short LC cycles latched Null (both queues empty) while the host writes
     last_write: [f64; 2], // the host's last two writes
+    slip: (i64, f64),     // from this slot of a key-up on, its slots this much later (tier3-hat.md H12)
 }
 
 const ACK: u8 = 0x70;
@@ -939,6 +1250,8 @@ impl Sim {
             ppm,
             fetch,
             cap: if cap == 0 || cap > SIM_CAP_MAX { SIM_CAP_MAX } else { cap },
+            dead: false,
+            configured: true,
             dmr: false,
             dmr_t: 0.0,
             status_t: 0.0,
@@ -979,12 +1292,61 @@ impl Sim {
             idles: 0,
             nulls: 0,
             last_write: [f64::NEG_INFINITY; 2],
+            slip: (0, 0.0),
         }
     }
 
     /// Its short LC count, so a test can start a key-up at another phase of it.
     pub fn set_lc_count(&mut self, n: u64) {
         self.cach_n = n;
+    }
+
+    /// Its slots move s later at slot m of each key-up, or once from now on (m < 0).
+    pub fn set_slip(&mut self, m: i64, s: f64) {
+        if m < 0 {
+            self.t0 += s;
+        } else {
+            self.slip = (m, s);
+        }
+    }
+
+    /// Its clock ppm fast from its next slot on.
+    pub fn set_ppm(&mut self, ppm: f64) {
+        let t = self.slot_t(self.m_next);
+        self.ppm = ppm;
+        self.t0 = t - self.m_next as f64 * self.slot_len();
+    }
+
+    /// Its transmitter not running, all else as before (what SET_FREQ while keyed does).
+    pub fn set_dead(&mut self, dead: bool) {
+        if dead != self.dead {
+            self.dead = dead;
+            self.set_ppm(self.ppm + if dead { SIM_DEAD_PPM } else { -SIM_DEAD_PPM });
+        }
+    }
+
+    /// As another host left it a moment ago: in DMR, keyed.
+    pub fn left_keyed(&mut self, now: f64) {
+        self.dmr = true;
+        self.dmr_t = now;
+        self.status_t = now;
+        self.key(now, 0);
+    }
+
+    /// Started over (a power dip, a watchdog reset): off the air at once, its settings gone.
+    pub fn restart(&mut self) {
+        self.dmr = false;
+        self.keyed = false;
+        self.feeding = false;
+        self.configured = false;
+        self.qn = [0; 2];
+        self.abort = [false; 2];
+        self.cach_n = 0;
+        self.slc = [0; 9];
+        self.air_n = 0;
+        self.rx_n = 0;
+        self.nout = 0;
+        self.nrd = 0;
     }
 
     fn reply(&mut self, cmd: u8, p: &[u8]) {
@@ -1045,6 +1407,18 @@ impl Sim {
                 let s =
                     [0x02, if self.dmr { 2 } else { 0 }, flags, 0, space(self.qn[0]), space(self.qn[1]), 0, 0, 0, 0];
                 self.reply(0x01, &s);
+            }
+            0x02 => {
+                self.configured = true;
+                self.reply(ACK, &[cmd]);
+            }
+            0x04 => {
+                self.set_dead(self.keyed);
+                self.reply(ACK, &[cmd]);
+            }
+            0x03 | 0x18 | 0x1A if !self.configured => {
+                self.naks += 1;
+                self.reply(NAK, &[cmd, 4]);
             }
             0x03 => {
                 if p.first().copied() == Some(2) {
@@ -1206,10 +1580,15 @@ impl Sim {
             a.burst = IDLE_BURST;
             self.abort[ts] = false; // an idle fill clears a DMR_ABORT, nothing flushed
         }
-        self.air[(self.air_h + self.air_n) % SIM_AIRQ] = a;
-        self.air_n += 1;
+        if !self.dead {
+            self.air[(self.air_h + self.air_n) % SIM_AIRQ] = a;
+            self.air_n += 1;
+        }
         self.drain_end = a.t + SIM_BURST_S;
         self.m_next += 1;
+        if self.m_next == self.slip.0 {
+            self.t0 += self.slip.1;
+        }
         self.cach_built = false;
         self.new_jitter();
     }
@@ -1303,6 +1682,16 @@ pub unsafe extern "C" fn rdof_t3hat_init(h: *mut Hat, lead_idle_s: f64, lead_bus
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rdof_t3hat_set_alone(h: *mut Hat) {
+    (*h).set_alone();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hat_poll(h: *mut Hat, now: f64) -> bool {
+    (*h).poll(now)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rdof_t3hat_set_leads(h: *mut Hat, lead_idle_s: f64, lead_busy_s: f64, min_lead_s: f64) {
     (*h).set_leads(lead_idle_s, lead_busy_s, min_lead_s);
 }
@@ -1359,8 +1748,15 @@ pub unsafe extern "C" fn rdof_t3hat_modem_rx(h: *mut Hat, now: f64, slot: c_int,
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rdof_t3hat_status(h: *mut Hat, state: c_int, flags: c_int, space1: c_int, space2: c_int) {
-    (*h).status(state, flags, [space1, space2]);
+pub unsafe extern "C" fn rdof_t3hat_status(
+    h: *mut Hat,
+    now: f64,
+    state: c_int,
+    flags: c_int,
+    space1: c_int,
+    space2: c_int,
+) {
+    (*h).status(now, state, flags, [space1, space2]);
 }
 
 #[no_mangle]
@@ -1394,8 +1790,8 @@ pub unsafe extern "C" fn rdof_t3hat_slc_heard(h: *mut Hat, m: i64, s9: *const u8
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn rdof_t3hat_keep(h: *mut Hat, now: f64) -> bool {
-    (*h).keep(now)
+pub unsafe extern "C" fn rdof_t3hat_feed(h: *mut Hat, now: f64) -> c_int {
+    (*h).feed(now)
 }
 
 #[no_mangle]
@@ -1488,6 +1884,38 @@ pub unsafe extern "C" fn rdof_t3hatsim_output(s: *mut Sim, out: *mut u8, cap: us
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rdof_t3hat_host_clock(h: *mut Hat, before: f64, raw: f64, after: f64) {
+    (*h).host_clock(before, raw, after);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hat_watch(h: *mut Hat, ppm: *mut f64) -> c_int {
+    let (r, p) = match (*h).watch() {
+        Watch::Unknown => (0, 0.0),
+        Watch::Fine => (1, 0.0),
+        Watch::Off(p) => (2, p),
+        Watch::Dead(p) => (3, p),
+    };
+    *ppm = p;
+    r
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_left_keyed(s: *mut Sim, now: f64) {
+    (*s).left_keyed(now);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_dead(s: *mut Sim) {
+    (*s).set_dead(true);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_restart(s: *mut Sim) {
+    (*s).restart();
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rdof_t3hatsim_run(s: *mut Sim, now: f64) {
     (*s).run(now);
 }
@@ -1533,6 +1961,23 @@ pub unsafe extern "C" fn rdof_t3hatsim_aired(
     *frag = a.frag;
     true
 }
+
+// Whether a Hat's site runs with no receiver: never in a build that leaves that out (Cargo.toml). A macro, so that the
+// other builds' code is the plain field's.
+#[cfg(not(feature = "t3_no_alone"))]
+macro_rules! alone {
+    ($h:expr) => {
+        $h.alone
+    };
+}
+#[cfg(feature = "t3_no_alone")]
+macro_rules! alone {
+    ($h:expr) => {{
+        let _ = &$h.alone;
+        false
+    }};
+}
+use alone;
 
 #[cfg(test)]
 mod tests {
@@ -1627,7 +2072,7 @@ mod tests {
                 let len = out[i + 1] as usize;
                 let (cmd, p) = (out[i + 2], &out[i + 3..i + len]);
                 match cmd {
-                    0x01 => self.h.status(c_int::from(p[1]), c_int::from(p[2]), [p[4].into(), p[5].into()]),
+                    0x01 => self.h.status(self.now, c_int::from(p[1]), c_int::from(p[2]), [p[4].into(), p[5].into()]),
                     0x7F => self.h.nak(if p[0] == 0x18 { 1 } else { 2 }),
                     0x18 | 0x1A => {
                         let b: [u8; BURST] = p[1..1 + BURST].try_into().unwrap();
@@ -2118,5 +2563,541 @@ mod tests {
         send(&mut s, 0.2, 0x18, &data(&burst_for(99)));
         assert_eq!(s.queued(0), 1);
         assert_eq!(space(&mut s, 0.21).2, 27);
+    }
+
+    // ── no receiver ──
+
+    /// The host and the simulated modem with no receiver: the host wakes every `wake` s and at times stalls, reads the
+    /// modem's replies a serial line and a read delay late, polls, feeds and writes as the platform's thread does.
+    struct Alone {
+        h: Hat,
+        s: Sim,
+        now: f64,
+        wake: f64,
+        rng: u32,
+        read_s: f64,       // a reply read up to this long after it's in
+        stall: (f64, f64), // the share of wakes that stall, and for how long at most
+        lose: f64,         // the share of status replies lost
+        lag: (f64, f64),   // the share of replies read late, and how late
+        tick: f64,         // replies handed over only at multiples of this (a USB adapter's latency timer); 0 at once
+        inq: Vec<(f64, Vec<u8>)>,
+        wrote: Vec<(i64, f64, [u8; BURST], c_int)>, // k, its air time as thought, the burst, the AT wanted after k - 2
+        k_min: i64,
+        polls: u32,
+        on: u32,
+        off: u32,
+        at_ok: u32,
+        at_bad: u32,
+        err: (f64, f64), // air time less what it was thought, at the write
+        off_t: f64,      // the last one off its slot
+        slc: [u32; 5],   // short LC cycles by how many slots late they start; the last: older
+        slew: f64,       // how much the host's clock is slowed, ppm
+        raw_off: f64,    // its other clock stepped by this
+        nulls: u32,      // Null cycles, their last CACH sent once the site had placed its slots
+        rx: Vec<(i64, i64)>, // inbound: the slot it was under, the one it was placed under
+        heard: Vec<(i64, [u8; BURST])>,
+    }
+
+    impl Alone {
+        fn new(ppm: f64, seed: u32) -> Alone {
+            let mut s = Sim::new(ppm, FETCH_S, 0);
+            s.set_lc_count(u64::from(seed));
+            s.set_slip(4, 0.0123 * f64::from(seed % 5)); // the first slots don't hold their phase (H12)
+            send(&mut s, 0.0, 0x03, &[2]);
+            let mut h = Hat::new(0.132, 0.161);
+            h.set_alone();
+            Alone {
+                h,
+                s,
+                now: 0.0,
+                wake: 0.001,
+                rng: seed.wrapping_mul(7919).wrapping_add(1),
+                read_s: 0.002,
+                stall: (0.0, 0.0),
+                lose: 0.0,
+                lag: (0.0, 0.0),
+                tick: 0.0,
+                inq: Vec::new(),
+                wrote: Vec::new(),
+                k_min: 100,
+                polls: 0,
+                on: 0,
+                off: 0,
+                at_ok: 0,
+                at_bad: 0,
+                err: (f64::INFINITY, f64::NEG_INFINITY),
+                off_t: 0.0,
+                slc: [0; 5],
+                slew: 0.0,
+                raw_off: 0.0,
+                nulls: 0,
+                rx: Vec::new(),
+                heard: Vec::new(),
+            }
+        }
+
+        fn rnd(&mut self) -> f64 {
+            self.rng = self.rng.wrapping_mul(1103515245).wrapping_add(12345);
+            f64::from(self.rng >> 8 & 0xffff) / 65536.0
+        }
+
+        /// the modem run to t in small steps: its replies queued for when the host can have read them; what aired
+        fn modem_to(&mut self, t: f64) {
+            let mut x = self.now;
+            while x < t {
+                x = minf(x + 0.0002, t);
+                self.s.run(x);
+                let mut out = [0u8; 1024];
+                let n = self.s.output(&mut out);
+                if n > 0 {
+                    let mut d = n as f64 * SIM_BYTE_S + self.rnd() * self.read_s;
+                    if self.rnd() < self.lag.0 {
+                        d += self.lag.1;
+                    }
+                    let mut at = maxf(x + d, self.inq.last().map_or(0.0, |q| q.0));
+                    if self.tick > 0.0 {
+                        at = ceil(at / self.tick) as f64 * self.tick;
+                    }
+                    if out[2] != 0x01 || self.rnd() >= self.lose {
+                        self.inq.push((at, out[..n].to_vec()));
+                    }
+                }
+                while let Some(a) = self.s.aired(x) {
+                    let ours = self.wrote.first().is_some_and(|w| a.t > w.1);
+                    self.nulls += u32::from(ours && a.frag == 3 && a.slc == [0; 9]);
+                    if !a.host || a.burst == KEY_BURST {
+                        continue;
+                    }
+                    let i = self.wrote.iter().position(|w| w.2 == a.burst).expect("aired a burst never written");
+                    let w = self.wrote[i];
+                    let e = a.t - w.1;
+                    if absf(e) > 0.015 {
+                        self.off += 1;
+                        self.off_t = a.t;
+                    } else {
+                        self.on += 1;
+                        self.err = (minf(self.err.0, e), maxf(self.err.1, e));
+                        // the CACH before slot k: the AT after slot k - 1, set by when k + 1 was written
+                        if let Some(n) = self.wrote.iter().find(|n| n.0 == w.0 + 1) {
+                            if a.at == n.3 {
+                                self.at_ok += 1;
+                            } else {
+                                self.at_bad += 1;
+                            }
+                        }
+                        if a.lcss == 1 {
+                            let late = (0..4).find(|&i| a.slc == slc_for(w.0 - i) && (w.0 - i).rem_euclid(4) == 0);
+                            self.slc[late.unwrap_or(4) as usize] += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        fn wake(&mut self, at_of: &dyn Fn(i64) -> c_int) {
+            let mut dt = self.wake * (1.0 + 0.3 * self.rnd());
+            if self.rnd() < self.stall.0 {
+                dt += self.rnd() * self.stall.1;
+            }
+            let t = self.now + dt;
+            self.modem_to(t);
+            self.now = t;
+            while !self.inq.is_empty() && self.inq[0].0 <= t {
+                let (at, o) = self.inq.remove(0);
+                let mut i = 0;
+                while i + 3 <= o.len() {
+                    let len = o[i + 1] as usize;
+                    let (cmd, p) = (o[i + 2], &o[i + 3..i + len]);
+                    match cmd {
+                        0x01 => self.h.status(at, p[1].into(), p[2].into(), [p[4].into(), p[5].into()]),
+                        0x7F => self.h.nak(if p[0] == 0x18 { 1 } else { 2 }),
+                        0x18 | 0x1A => {
+                            let b: [u8; BURST] = p[1..1 + BURST].try_into().unwrap();
+                            let k = self.h.modem_rx(at, if cmd == 0x18 { 1 } else { 2 }, &b).unwrap_or(-1);
+                            let i = self.heard.iter().position(|x| x.1 == b).unwrap();
+                            self.rx.push((self.heard.remove(i).0, k));
+                        }
+                        _ => {}
+                    }
+                    i += len;
+                }
+            }
+            self.h.host_clock(t, t * (1.0 + self.slew * 1e-6) + self.raw_off, t);
+            if self.h.poll(t) {
+                self.polls += 1;
+                send(&mut self.s, t, 0x01, &[]);
+            }
+            let ts = self.h.feed(t);
+            if ts > 0 {
+                send(&mut self.s, t, if ts == 1 { 0x18 } else { 0x1A }, &data(&KEY_BURST));
+            }
+            while let Some((k, air)) = self.h.next(t, self.k_min) {
+                let at = at_of(k - 2);
+                if t < air - self.h.lead(at) {
+                    break;
+                }
+                if self.h.abort(k) {
+                    send(&mut self.s, t, 0x1E, &[(k & 1) as u8 + 1]);
+                }
+                if self.h.lc_start(k) {
+                    send(&mut self.s, t, 0x1C, &slc_for(k));
+                    self.h.slc_wrote(k, &slc_for(k));
+                }
+                let b = burst_for(k);
+                send(&mut self.s, t, if k & 1 == 0 { 0x18 } else { 0x1A }, &data(&b));
+                self.h.wrote(k, &b, t, air - t);
+                self.wrote.push((k, air, b, at));
+                if self.wrote.len() > 40 {
+                    self.wrote.remove(0);
+                }
+                self.k_min = k + 1;
+            }
+        }
+
+        fn run(&mut self, s: f64, at_of: &dyn Fn(i64) -> c_int) {
+            let end = self.now + s;
+            while self.now < end {
+                self.wake(at_of);
+            }
+        }
+
+        /// An MS's burst under trunk slot k, by the modem's real slots, dt late.
+        fn ms(&mut self, k: i64, dt: f64) {
+            let m = round((self.h.air(k).unwrap() - self.s.t0) / self.s.slot_len());
+            assert_eq!(m & 1, k & 1);
+            let mut b = burst_for(k);
+            b[0] ^= 0xA5;
+            self.heard.push((k, b));
+            self.s.hear(self.s.slot_t(m) - 0.00125 + dt + 156.0 * SIM_BIT_S, 0x40 | 6, &b);
+        }
+    }
+
+    #[test]
+    fn alone_every_burst_is_on_its_slot() {
+        for seed in 0..12 {
+            for ppm in [-50.0, -3.6, 0.0, 3.6, 50.0] {
+                let mut b = Alone::new(ppm, seed);
+                b.run(20.0, &|_| 0);
+                let st = b.h.stats();
+                let at = format!("seed {seed} ppm {ppm}: {} on {} off, err {:?}, w {}", b.on, b.off, b.err, st.clock_w);
+                assert!(st.placed && b.on > 590, "{at}"); // under 2 s to place
+                assert_eq!((b.off, st.late, st.early, st.lost, st.grids), (0, 0, 0, 0, 1), "{at}");
+                assert!(b.err.0 > -0.003 && b.err.1 < 0.003, "{at}");
+                assert!(b.at_bad == 0 && b.at_ok > 550, "{at}: AT {} bad", b.at_bad);
+                assert_eq!((b.s.keyups, b.s.unkeys, b.s.idles, b.s.naks), (1, 0, 0, 0), "{at}");
+                assert!(b.slc[4] <= 1, "{at}: short LC {:?}", b.slc);
+            }
+        }
+    }
+
+    #[test]
+    fn alone_the_lead_sets_the_at() {
+        let mut b = Alone::new(3.6, 4);
+        b.run(30.0, &|k| c_int::from(k % 8 == 4 || k % 6 == 1));
+        assert!(b.at_bad == 0 && b.at_ok > 800, "{} {}", b.at_ok, b.at_bad);
+        assert_eq!((b.off, b.h.stats().late), (0, 0));
+    }
+
+    #[test]
+    fn alone_host_stalls_and_late_reads() {
+        // 3% of wakes stall up to 15 ms, replies read up to 4 ms late: still every burst on its slot
+        for seed in 0..8 {
+            let mut b = Alone::new(12.0, seed);
+            b.read_s = 0.004;
+            b.stall = (0.03, 0.015);
+            b.run(60.0, &|_| 0);
+            let st = b.h.stats();
+            let at = format!("seed {seed}: {} on {} off {} skipped, err {:?}", b.on, b.off, st.skipped, b.err);
+            assert!(b.on > 1850 && b.off == 0 && st.grids == 1, "{at}");
+            assert!(b.err.0 > -0.004 && b.err.1 < 0.004, "{at}");
+        }
+        // up to 60 ms: slots missed, none left running late
+        for seed in 0..8 {
+            let mut b = Alone::new(-12.0, seed);
+            b.stall = (0.005, 0.06);
+            b.run(60.0, &|_| 0);
+            let st = b.h.stats();
+            let at = format!("seed {seed}: {} on {} off, {} skipped, err {:?}", b.on, b.off, st.skipped, b.err);
+            assert!(b.on > 1500 && b.off < 20 && st.grids == 1, "{at}");
+            b.stall = (0.0, 0.0);
+            b.run(0.5, &|_| 0);
+            let off = b.off;
+            b.run(5.0, &|_| 0);
+            assert_eq!(b.off, off, "{at}: still late");
+        }
+    }
+
+    #[test]
+    fn alone_each_cycle_has_a_short_lc() {
+        for seed in 0..8 {
+            for k_min in 100..104 {
+                let mut b = Alone::new(3.6, seed);
+                b.k_min = k_min;
+                while b.wrote.is_empty() {
+                    b.wake(&|_| 0);
+                }
+                assert_eq!(b.wrote[0].0 % 4, 0, "the controller has a short LC from here on");
+                b.run(8.0, &|_| 0);
+                // Null: the one latched before the slots were placed, and one that starts on a slot left to the modem
+                let at = format!("seed {seed} from {k_min}: {} Null, {:?}", b.nulls, b.slc);
+                assert!(b.nulls <= 2 && b.slc[4] == 0 && b.slc.iter().sum::<u32>() > 50, "{at}");
+                // slots missed: only a cycle starting on one is Null, and none carries a short LC over 3 slots old
+                let (nulls, skipped) = (b.nulls, b.h.stats().skipped);
+                b.stall = (0.01, 0.06);
+                b.run(20.0, &|_| 0);
+                let (n, sk) = (b.nulls - nulls, b.h.stats().skipped - skipped);
+                assert!(sk > 0 && n <= sk && b.slc[4] == 0, "{at}, then {n} in {sk} skipped, {:?}", b.slc);
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_moved_slot_clock_is_followed() {
+        for s in [0.007, 0.013, 0.021, 0.041] {
+            let mut b = Alone::new(3.6, 1);
+            b.run(5.0, &|_| 0);
+            b.s.set_slip(-1, s);
+            b.run(3.0, &|_| 0);
+            let (off, g) = (b.off, b.h.stats().grids);
+            b.run(5.0, &|_| 0);
+            assert!(b.off == off && g >= 1 && b.h.placed(), "{s}: off {off} -> {}, grids {g}", b.off);
+            assert!(b.now - b.off_t > 5.0);
+        }
+    }
+
+    /// Placed and every burst on its slot over the next s seconds.
+    fn alone_steady(b: &mut Alone, s: f64, what: &str) {
+        let (on, off, g) = (b.on, b.off, b.h.stats().grids);
+        b.run(s, &|_| 0);
+        let st = b.h.stats();
+        let (sk, ab, uk) = (st.skipped, st.aborts, st.unkeyed); let at = format!( "{what}: {} on {} off, {} grids, err {:?}; in all {sk} skipped {ab} flushed {uk} unkeyed", b.on - on, b.off - off, st.grids - g, b.err );
+        assert!(st.placed && b.off == off && st.grids == g && f64::from(b.on - on) > s * 32.0, "{at}");
+    }
+
+    #[test]
+    fn alone_lost_and_late_replies() {
+        for seed in 0..6 {
+            let mut b = Alone::new(3.6, seed);
+            b.run(4.0, &|_| 0);
+            b.lose = 0.2;
+            alone_steady(&mut b, 30.0, "a fifth of the replies lost");
+            b.lose = 0.0;
+            // a reply after its poll was given up: read against no other
+            for lag in [0.05, 0.31, 0.35, 0.45] {
+                b.lag = (0.002, lag);
+                b.run(20.0, &|_| 0);
+                b.lag.0 = 0.0;
+                b.run(1.0, &|_| 0);
+                alone_steady(&mut b, 5.0, &format!("seed {seed}: after replies {lag} s late"));
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_slow_serial_adapter() {
+        for seed in 0..6 {
+            for tick in [0.004, 0.008, 0.016] {
+                let mut b = Alone::new(3.6, seed);
+                b.tick = tick;
+                b.run(6.0, &|_| 0);
+                alone_steady(&mut b, 30.0, &format!("seed {seed}: replies every {tick} s"));
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_full_queue() {
+        // a queue that takes only one burst refuses the second: flushed, nothing left on another slot
+        for seed in 0..6 {
+            let mut b = Alone::new(3.6, seed);
+            b.run(4.0, &|_| 0);
+            let x = burst_for(7);
+            for _ in 0..40 {
+                send(&mut b.s, b.now, 0x18, &data(&x)); // not the site's: a backlog, then NAKs
+                b.wrote.push((-1000, 0.0, x, 0));
+            }
+            b.run(4.0, &|_| 0);
+            assert!(b.s.naks > 0);
+            alone_steady(&mut b, 10.0, &format!("seed {seed}: after a full queue"));
+        }
+    }
+
+    #[test]
+    fn alone_its_clock_drifts_for_hours() {
+        // 4 hours, its error moving between -8 and +8 ppm
+        let mut b = Alone::new(0.0, 5);
+        b.run(4.0, &|_| 0);
+        for i in 0..240 {
+            b.s.set_ppm(8.0 * (f64::from(i) * 0.05).sin());
+            alone_steady(&mut b, 60.0, &format!("minute {i}"));
+        }
+    }
+
+    #[test]
+    fn alone_a_dead_transmitter_shows_in_the_clock() {
+        // the least and the most a silent modem's clock was off (H15), and one on the air as far off as any was
+        for (seed, tick) in [(1, 0.0), (2, 0.0), (4, 0.0), (5, 0.0), (3, 0.016)] {
+            for (ppm, dead) in [(3.6, false), (23.0, false), (92.0, true), (112.0, true), (204.0, true)] {
+                let mut b = Alone::new(3.6, seed);
+                b.tick = tick;
+                b.s.set_dead(dead);
+                b.s.set_ppm(ppm);
+                // a slow adapter's wide bounds take many minutes to tell it
+                let (mut w, mut told) = (Vec::new(), 0);
+                for t in 1..=if tick > 0.0 { 4800 } else { 600 } {
+                    b.run(1.0, &|_| 0);
+                    match b.h.watch() {
+                        Watch::Unknown => {}
+                        x => w.push(x),
+                    }
+                    if told == 0 && matches!(w.last(), Some(Watch::Dead(_))) {
+                        told = t;
+                    }
+                }
+                let at = format!("seed {seed}, {tick} s, {ppm} ppm: told at {told} s, {:?}", w.first());
+                println!("{at}");
+                if dead {
+                    let off = |x: &Watch| matches!(x, Watch::Off(_) | Watch::Dead(_));
+                    assert!(told > 0 && w.iter().all(off) && matches!(w[0], Watch::Off(_)), "{at}");
+                } else {
+                    assert!(!w.is_empty() && w.iter().all(|x| *x == Watch::Fine), "{at}");
+                }
+                assert!(b.h.placed(), "nothing else shows it");
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_host_held_up_never_looks_like_a_dead_transmitter() {
+        // held up for so long between reading its two clocks, once a second from then on
+        for (seed, held) in [0.001, 0.004, 0.016, 0.06].into_iter().enumerate() {
+            for from in [1.0, 14.0, 50.0] {
+                // its own clock slewed, or the other one's crystal far off
+                for (ppm, slew) in [(3.6, 0.0), (-296.4, -300.0), (303.6, 300.0), (3.6, -90.0), (3.6, 90.0)] {
+                    let mut b = Alone::new(ppm, seed as u32);
+                    b.slew = slew;
+                    b.stall = (0.01, 0.03);
+                    let mut fine = 0;
+                    for _ in 0..120 {
+                        b.run(1.0, &|_| 0);
+                        if b.now > from {
+                            b.h.host_clock(b.now, (b.now + held) * (1.0 + slew * 1e-6), b.now + held);
+                        }
+                        let w = b.h.watch();
+                        assert!(matches!(w, Watch::Unknown | Watch::Fine), "{held} s from {from}, slew {slew}: {w:?}");
+                        fine += u32::from(w == Watch::Fine);
+                    }
+                    assert!(fine > 0, "{held} s from {from}, slew {slew}: fine {fine}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alone_one_odd_measurement_ends_nothing() {
+        // its clock off for one measurement, right again before the next
+        for seed in 0..4 {
+            let mut b = Alone::new(204.0, seed);
+            let mut t = 0;
+            while !matches!(b.h.watch(), Watch::Off(_)) {
+                b.run(1.0, &|_| 0);
+                t += 1;
+                assert!(t < 60, "seed {seed}: not seen");
+            }
+            b.s.set_ppm(3.6);
+            let mut fine = 0;
+            for _ in 0..200 {
+                b.run(1.0, &|_| 0);
+                let w = b.h.watch();
+                assert!(matches!(w, Watch::Unknown | Watch::Fine), "seed {seed}: {w:?}");
+                fine += u32::from(w == Watch::Fine);
+            }
+            assert!(fine > 0, "seed {seed}");
+        }
+        // one of the host's clocks stepped: the other still says it is right
+        for step in [-0.05, 0.05] {
+            let mut b = Alone::new(3.6, 1);
+            b.run(20.0, &|_| 0);
+            b.raw_off = step;
+            for _ in 0..200 {
+                b.run(1.0, &|_| 0);
+                let w = b.h.watch();
+                assert!(matches!(w, Watch::Unknown | Watch::Fine), "{step}: {w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn alone_a_silent_modem_is_noticed() {
+        let mut b = Alone::new(3.6, 2);
+        b.run(4.0, &|_| 0);
+        b.lose = 1.0;
+        b.run(2.0, &|_| 0);
+        assert!(!b.h.placed());
+        b.lose = 0.0;
+        b.run(4.0, &|_| 0);
+        alone_steady(&mut b, 5.0, "after it answers again");
+    }
+
+    #[test]
+    fn alone_the_watchdog_places_again() {
+        let mut b = Alone::new(3.6, 2);
+        b.run(5.0, &|_| 0);
+        b.modem_to(b.now + 1.6); // the host gone: IDLE after 1 s, unkeyed
+        b.now += 1.6;
+        assert!(!b.s.keyed());
+        b.run(4.0, &|_| 0);
+        assert!(b.h.placed() && b.s.keyups == 2, "key-ups {}", b.s.keyups);
+        let (on, off) = (b.on, b.off);
+        b.run(5.0, &|_| 0);
+        assert!(b.on > on + 160 && b.off == off);
+    }
+
+    #[test]
+    fn alone_a_bench_job_and_back() {
+        let mut b = Alone::new(3.6, 2);
+        b.run(5.0, &|_| 0);
+        // the job has the modem 3 s: it unkeys it
+        b.h.reset();
+        send(&mut b.s, b.now, 0x1D, &[0]);
+        for _ in 0..15 {
+            b.modem_to(b.now + 0.2);
+            b.now += 0.2;
+            send(&mut b.s, b.now, 0x01, &[]);
+        }
+        b.inq.clear();
+        assert!(!b.s.keyed() && b.h.feed(b.now) == 1);
+        b.h.reset();
+        b.run(4.0, &|_| 0);
+        let (on, off) = (b.on, b.off);
+        b.run(5.0, &|_| 0);
+        assert!(b.h.placed() && b.on > on + 160 && b.off == off);
+    }
+
+    #[test]
+    fn alone_the_inbound_is_placed_by_time_and_tag() {
+        for ppm in [-20.0, 3.6] {
+            let mut b = Alone::new(ppm, 3);
+            b.read_s = 0.004;
+            b.run(3.0, &|_| 0);
+            let mut n = 0;
+            let mut k = b.k_min + 6;
+            while n < 300 {
+                // an MS's timing: up to 1.5 ms off (its distance, its own clock)
+                let dt = (b.rnd() - 0.3) * 0.0025;
+                b.ms(k, dt);
+                n += 1;
+                k += [1, 2, 3][n % 3];
+                while b.h.air(k).unwrap() - b.now > 0.12 {
+                    b.run(0.005, &|_| 0);
+                }
+            }
+            b.run(0.5, &|_| 0);
+            assert_eq!(b.rx.len(), n);
+            let bad: Vec<_> = b.rx.iter().filter(|x| x.0 != x.1).take(5).collect();
+            assert!(bad.is_empty(), "{bad:?}");
+            let st = b.h.stats();
+            assert_eq!((st.rx_same, st.rx_other), (n as u32, 0), "{} {}", st.rx_delay_min, st.rx_delay_max);
+        }
     }
 }

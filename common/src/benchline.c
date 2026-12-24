@@ -19,6 +19,7 @@
 #include "rdof/benchenv.h"
 #include "rdof/benchramp.h"
 #include "rdof/benchjob.h"
+#include "rdof/benchtx.h"
 #include "rdof/ipgw.h"
 #include "rdof/jsonp.h"
 #include "rdof/layer2.h"
@@ -3033,6 +3034,28 @@ static const char *family_why(rdof_bl_t *bl, const rdof_bj_job_t *j)
 
 static double lead_s(const job_t *J);
 
+/* The longest key-up the bench allows (info.tx); no limit known: INFINITY. */
+static double tx_max_key_s(rdof_bl_t *bl)
+{
+    double max_key_s = INFINITY, max_dbm = NAN;
+    int power = -1;
+    if (bl->p.tx_limits)
+        bl->p.tx_limits(bl->p.ctx, &max_key_s, &max_dbm, &power);
+    return max_key_s;
+}
+
+/* A transmit job's key-up (each of its parts is as long): the most it may come to, and past the limit its bursts
+ * counted, built into J->b (run_build builds them again). */
+static double longest_key_s(job_t *J, double limit)
+{
+    const double most = lead_s(J) + J->maxb * RDOF_BENCHTX_BURST_S;
+    if (most <= limit + 1e-9)
+        return most;
+    char err[200];
+    const int n = rdof_bj_build(&J->job, 0, J->b, J->maxb, J->note, J->done, sizeof J->note, err, sizeof err);
+    return n < 0 ? 0 : lead_s(J) + n * RDOF_BENCHTX_BURST_S; /* can't be built: the job says why when it runs */
+}
+
 /* A voice job's lead and lead_ms (bench-api.md 14.3) into l: false when refused (said). */
 static bool lead_of(rdof_bl_t *bl, conn_t *c, int obj, const rdof_bj_job_t *j, rdof_keylead_t *l)
 {
@@ -3167,6 +3190,14 @@ static void op_run(rdof_bl_t *bl, conn_t *c, int ci, int root, double now)
             return;
         }
         J->nparts = rdof_bj_parts(j);
+        const double max_key_s = tx_max_key_s(bl), key_s = longest_key_s(J, max_key_s);
+        if (key_s > max_key_s + 1e-9) { /* refused here, not cut on the air */
+            free(J->b);
+            free(J);
+            fail(bl, c, "refused", "%.2f s of key time is longer than this bench's max_key_s %.1f s (info.tx)", key_s,
+                 max_key_s);
+            return;
+        }
     }
     c->job = J;
     c->op = OP_RUN;
