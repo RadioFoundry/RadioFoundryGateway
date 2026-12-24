@@ -2612,6 +2612,9 @@ static struct {
 static uint64_t ch_from[RDOF_CHZFX_MAX_CH];
 static long long ch_at[RDOF_CHZFX_MAX_CH];
 static atomic_uint ch_pending; /* a bit a channel */
+/* The same with the channelizer here, which takes a change at once: the channel sample it came at. A burst begun
+ * before it was heard where the channel pointed then. */
+static int64_t ch_soft[RDOF_SDR_MAX_CHANNELS];
 static int64_t fx_from(void);
 
 /* The channel hz is in on a receive port: port 2's are its taps' (P2.fx), port 1's the rest */
@@ -5324,6 +5327,8 @@ static void chan_point(int c)
     if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH) {
         ch_at[c] = fx_from() + CH_SETTLE_N;
         atomic_fetch_or(&ch_pending, 1u << c);
+    } else if (!FX.on && c >= 0 && c < RDOF_SDR_MAX_CHANNELS) {
+        ch_soft[c] = R.rx.out_index + RDOF_DEMOD_LAG;
     }
     const double off = CH[c].freq_hz - R.rx.center_hz;
     if (FX.on)
@@ -5980,7 +5985,8 @@ static bool echo_drop(void *ctx, int c, const rdof_sdr_burst_t *b)
         return true;
     /* a re-pointed channel's burst from before the block took the change: heard where it pointed before (a tap that
        just ended: the job's call, never the site's; a tap just taken: the site's, not the job's) */
-    if (FX.on && c >= 0 && c < RDOF_CHZFX_MAX_CH && b->position < ch_at[c])
+    if (FX.on ? c >= 0 && c < RDOF_CHZFX_MAX_CH && b->position < ch_at[c]
+              : c >= 0 && c < RDOF_SDR_MAX_CHANNELS && b->position < ch_soft[c])
         return true;
     const bool ours = echo_drop_(c, b);
     if (ours)
