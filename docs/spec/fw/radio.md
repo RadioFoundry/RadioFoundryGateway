@@ -674,7 +674,8 @@ voice sync → `0x20` and the voice count restarts; data sync → `0x40 | dt` fr
 or the next position after the last voice sync, else refused). A `bursts` frame that would exceed `max_key_s` (on
 air + queued + new) is refused. Keying ends on `end` (non-voice last), `underrun` (voice last, queue empty),
 `unkey`, `max_key`, `deadman`, `stopped`; all but `end` and `underrun` send SET_MODE idle (and DMR again before the
-next burst). `max_key` and `deadman` end the job too. A NAK of a burst stops the job. Acks always say `"timed": false`
+next burst). `max_key` and `deadman` end the job too. While keyed, a modem whose GET_STATUS leaves room for 2 bursts
+or fewer gets no more until it has room: it's behind the clock (a transmit stream that stalled). A NAK of a burst stops the job. Acks always say `"timed": false`
 (a modem can't place a burst on the sample clock).
 
 ## 7. Limits
