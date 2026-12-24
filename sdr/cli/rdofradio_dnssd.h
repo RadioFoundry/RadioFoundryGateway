@@ -10,7 +10,8 @@
 
 /* name: the instance ("pluto"); type: "_rfgbench._tcp"; txt: "key=value" items, NULL-terminated (or NULL). */
 void rdofdnssd_publish(const char *name, const char *type, int port, const char *const *txt);
-/* Every service this process listed, taken down (also at exit, and when the process dies on Linux). */
+/* Every service this process listed, taken down (also at exit, and when the process dies on Linux): before an
+ * exec too, which does neither. */
 void rdofdnssd_stop(void);
 
 #endif
