@@ -82,10 +82,37 @@ open(settings, "w").write(SETTINGS)
 port = free_port()
 err = open(os.path.join(d, "rdofradio.err"), "w+")
 env = dict(os.environ, TMPDIR=d)
+# on Linux, the bench line past loopback, listed over DNS-SD by a stand-in for avahi's publisher that notes its PID
+addr = "127.0.0.1"
+pids = os.path.join(d, "publishers")
+if sys.platform.startswith("linux"):
+    addr = "0.0.0.0"
+    os.mkdir(os.path.join(d, "bin"))
+    pub = os.path.join(d, "bin", "avahi-publish-service")
+    with open(pub, "w") as f:
+        f.write("#!/bin/sh\necho $$ >> '%s'\nexec sleep 200\n" % pids)
+    os.chmod(pub, 0o755)
+    env["PATH"] = os.path.dirname(pub) + ":" + env.get("PATH", "")
 radio = subprocess.Popen(
     [RDOF, "--sim-sdr", "-r", "960000", "--allow-tx", "--tx-power", "7", "--config", settings,
-     "--bench", "127.0.0.1:%d" % port, "--bench-tx", "438.25,438.5,438.625,438.75", "--seconds", "110"],
+     "--bench", "%s:%d" % (addr, port), "--bench-tx", "438.25,438.5,438.625,438.75", "--seconds", "110"],
     stderr=err, stdout=subprocess.DEVNULL, env=env)
+
+
+def publishers():
+    """[started, still running]"""
+    try:
+        started = [int(x) for x in open(pids).read().split()]
+    except OSError:
+        return [0, 0]
+    running = 0
+    for p in started:
+        try:
+            os.kill(p, 0)
+            running += 1
+        except OSError:
+            pass
+    return [len(started), running]
 
 
 def log():
@@ -169,6 +196,9 @@ try:
     check("the bench's site: its time is up" in log(), "the log says why")
     check(not [f for f in os.listdir(d) if f.endswith(".json") and f.startswith("rdof-bench-site")],
           "no site file left")
+    if addr != "127.0.0.1":
+        n = publishers()
+        check(n[0] == 5 and n[1] == 1, "five starts listed the bench, the last alone still does: %s" % n)
 finally:
     radio.terminate()
     try:

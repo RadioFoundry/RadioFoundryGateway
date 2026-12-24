@@ -5064,6 +5064,7 @@ static int site_after(int argc, char **argv, int rc)
     av[n] = NULL;
     fprintf(stderr, "the bench's site: starting again %s\n", SITE.next == 1 ? "with it" : "with the settings");
     fflush(NULL);
+    rdofdnssd_stop(); /* the same process goes on: its publishers would, with nothing left to stop them */
     execvp(av[0], av);
     fprintf(stderr, "the bench's site: %s: %s\n", av[0], strerror(errno));
     free(av);
