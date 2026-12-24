@@ -17,7 +17,7 @@ build/rel/rdofradio ... --web 8080          # http://127.0.0.1:8080/
 
 ## What it serves
 
-- `/`, `/netclock.js`, `/wifilist.js`: the firmware's own files (`esp_idf/main/web/index.html` and the two
+- `/`, `/netclock.js`, `/wifilist.js`: the firmware's own files (`web/index.html` and the two
   components' scripts), embedded at build time by `embed.cmake`, not copied. The page loads the two scripts only
   when the status says the server has them, so here it doesn't.
 - `/lang/<code>.js`: a language pack of the page, sent gzipped, for each language of the build's `RDOF_WEB_LANGS`

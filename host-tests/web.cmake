@@ -33,7 +33,7 @@ if(NOT WIN32)
         add_executable(rdof_weblang_${v}_tests ../hostweb/test/test_weblang.c)
         target_link_libraries(rdof_weblang_${v}_tests PRIVATE rdof_hostweb_${v})
         target_compile_definitions(rdof_weblang_${v}_tests PRIVATE
-            PAGE="${CMAKE_CURRENT_SOURCE_DIR}/../esp_idf/main/web/index.html")
+            PAGE="${CMAKE_CURRENT_SOURCE_DIR}/../web/index.html")
         set_target_properties(rdof_weblang_${v}_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
         target_compile_options(rdof_weblang_${v}_tests PRIVATE -Wall -Wno-unused-parameter)
         if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")

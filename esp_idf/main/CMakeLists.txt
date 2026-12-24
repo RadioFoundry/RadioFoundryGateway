@@ -49,9 +49,9 @@ endif()
 
 # The web page, gzipped at build time and embedded: the full one or the minimal one (CONFIG_RDOF_WEB_FULL).
 if(CONFIG_RDOF_WEB_FULL)
-    set(page ${CMAKE_CURRENT_SOURCE_DIR}/web/index.html)
+    set(page ${CMAKE_CURRENT_SOURCE_DIR}/../../web/index.html)
 else()
-    set(page ${CMAKE_CURRENT_SOURCE_DIR}/web/mini.html)
+    set(page ${CMAKE_CURRENT_SOURCE_DIR}/../../web/mini.html)
 endif()
 idf_build_get_property(python PYTHON)
 # With a language pack in the image (CONFIG_RDOF_WEB_LANGS): the page with the language picker, and the packs.

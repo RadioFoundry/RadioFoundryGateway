@@ -24,8 +24,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WEB = os.path.join(ROOT, "esp_idf", "main", "web")
-LANG_DIR = os.path.join(ROOT, "web", "lang")
+WEB = os.path.join(ROOT, "web")
+LANG_DIR = os.path.join(WEB, "lang")
 PAGES = [os.path.join(WEB, "index.html"), os.path.join(WEB, "mini.html")]
 SCRIPTS = [os.path.join(ROOT, "components", "netclock", "web", "netclock.js"),
            os.path.join(ROOT, "components", "wifilist", "web", "wifilist.js")]
