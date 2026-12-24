@@ -6,7 +6,7 @@
 find_package(Threads REQUIRED)
 set(RDOF_HOSTWEB_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 set(RDOF_HOSTWEB_PAGES
-    "/=${RDOF_HOSTWEB_ROOT}/esp_idf/main/web/index.html"
+    "/=${RDOF_HOSTWEB_ROOT}/web/index.html"
     "/netclock.js=${RDOF_HOSTWEB_ROOT}/components/netclock/web/netclock.js"
     "/wifilist.js=${RDOF_HOSTWEB_ROOT}/components/wifilist/web/wifilist.js")
 set(RDOF_HOSTWEB_ASSETS_C ${CMAKE_CURRENT_BINARY_DIR}/hostweb_assets.c)

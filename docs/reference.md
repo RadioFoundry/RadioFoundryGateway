@@ -247,6 +247,7 @@ Flashing each board for the first time: [esp32-boards.md](esp32-boards.md). Each
 | `sdr/` | `rdof_sdr`: the SDR receive and transmit path on top of `common/`, and the host tools in `cli/` |
 | `rtlsdr/` | the RTL2832U + R820T / R828D driver: portable register logic, and `esp/rtl_usb.c`, the ESP-IDF USB host glue |
 | `hostweb/` | the firmware's web page served from a host tool ([hostweb/README.md](../hostweb/README.md)) |
+| `web/` | the web page, for the firmware and the host tools: `index.html`, and the small `mini.html` (`CONFIG_RDOF_WEB_FULL=n`) |
 | `components/` | ESP-IDF components with nothing of the gateway in them, each with its own README and its logic in plain C the host tests build: [netclock](../components/netclock/README.md) (a disciplined UTC clock), [wifilist](../components/wifilist/README.md) (a prioritized Wi-Fi list with a setup access point), [tinysctp](../components/tinysctp/README.md) (SCTP over UDP), [lr2021](../components/lr2021/README.md) (the Semtech LR2021), [gnss](../components/gnss/README.md) (NMEA) |
 | `esp_idf/` | the ESP-IDF project (`radiofoundry_gateway`) |
 | `host-tests/` | the host build of `common/`, `sdr/`, `rtlsdr/` and the components' portable parts, the tests, the golden fixtures, the fake radios (`fake_radio.c`) |
@@ -1589,7 +1590,7 @@ network is left off and `/api/status` `settings_warning` (the page's banner) say
 
 ### Host web page
 
-`hostweb/` serves the firmware's page (embedded from `esp_idf/main/web/index.html` and the components' scripts) from
+`hostweb/` serves the firmware's page (embedded from `web/index.html` and the components' scripts) from
 a host tool ([hostweb/README.md](../hostweb/README.md)). Build with `-DRDOF_HOST_WEB=ON`, run with `--web
 [ADDR:]PORT` (127.0.0.1 unless ADDR is given).
 
