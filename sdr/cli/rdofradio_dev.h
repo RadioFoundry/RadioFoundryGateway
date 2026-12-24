@@ -7,6 +7,7 @@
  *   --iio URI     an AD9361 (the PlutoSDR family) through libiio straight (rdofradio_iio.c): only the libraries a
  *                 stock PlutoSDR already has, and with libad9361 its own FIR decimation below 2.083 MS/s (the
  *                 FPGA's decimator, which SoapyPlutoSDR uses there, is broken on some boards)
+ *                 A device with no multiple of 48 kS/s runs behind a resampler (rdofradio_resamp.c), itself a device.
  *   --file RX[,TX] a recording played in real time, the transmitted samples written out (rdofradio_file.c): tests
  * Opened receive only (rx_only), any receiver does (an RTL-SDR through SoapySDR): write and stop_tx do nothing.
  * Samples are complex floats, full scale 1.0. TX gain is in dB above the device's least: the PlutoSDR's 0..89 is
@@ -20,7 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "rdof/sdr/chzhw.h" /* rdof_chzhw_io_t */
+#include "rdof/sdr/chzhw.h"   /* rdof_chzhw_io_t */
+#include "rdof/sdr/devrate.h" /* rdof_devrate_range_t */
 #include "rdof/sdr/fft.h"   /* rdof_cf_t */
 #include "rdof/sdr/txguard.h"
 
@@ -57,6 +59,8 @@ struct rdofradio_dev {
     double tx_rate; /* the transmit stream's: rate, or rate / tx_interp */
     double tx_gain_min, tx_gain_max;
     double lo_min_hz, lo_max_hz; /* the RX LO's range (0: not known); a measure's sweep stays in it */
+    bool no_agc;     /* the driver has no gain control of its own: with no --gain, the gain stays where the driver
+                        put it */
     float iq_scale;  /* the bench history's cs8 gain (rdof_bl_ring_scale): 1 for an 8-bit ADC (an RTL-SDR), 16 for an
                         AD9361's 12 */
     char error[200]; /* the last failure */
@@ -129,15 +133,29 @@ struct rdofradio_dev {
 /* A device opened, its TX gain at the least, set up as asked, its streams ready to start. NULL with the reason
  * in err. */
 rdofradio_dev_t *rdofradio_soapy_open(const char *args, const rdofradio_dev_setup_t *s, char *err, size_t cap);
+/* Before the open: the device made (the next rdofradio_soapy_open with the same args takes it) and asked what it runs
+ * at. rates: its receive rates, how many (0: it doesn't say). takes: whether it runs at rate, by its list or else by
+ * trying it (tx: the transmitter too); true too when it doesn't list any. release: let go of one no open took. */
+int rdofradio_soapy_probe(const char *args, char *err, size_t cap); /* 0, or -1 with why in err */
+int rdofradio_soapy_rates(rdof_devrate_range_t *r, int cap);
+bool rdofradio_soapy_takes(double rate, bool tx);
+void rdofradio_soapy_release(void);
 rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t *s, char *err, size_t cap);
 /* --file RX[,TX]: a recording in, the transmitted samples out (rdofradio_file.c), for tests without a radio */
 rdofradio_dev_t *rdofradio_file_open(const char *spec, const rdofradio_dev_setup_t *s, char *err, size_t cap);
+/* in, opened at dev_rate, as a device at rate, a multiple of 48000 at or under it (rdofradio_resamp.c; Rust builds
+ * only). It has in from here on: closed with it, or at once on failure. in NULL: NULL, err left as it is. */
+rdofradio_dev_t *rdofradio_resamp_open(rdofradio_dev_t *in, double dev_rate, double rate, char *err, size_t cap);
 /* --sim-sdr: a receiver of noise, or of --sim-iq's recording, and a transmitter paced by the clock (--sim-tx keeps
  * what it sends), for no-RF tests (rdofradio_sim.c). */
 rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *s, char *err, size_t cap);
 /* --sim-iq FILE:MHZ: what it hears, a cu8 recording at the device's rate centered on MHZ (before the open). 0, or -1
  * with why in err. */
 int rdofradio_sim_source(const char *spec, char *err, size_t cap);
+/* --sim-rates A,B,...: the only rates (S/s) the simulated SDR takes, as an SDR with a few (before the open); 0, or -1
+ * with why in err. rates_get: them, how many (0: any rate). */
+int rdofradio_sim_rates(const char *spec, char *err, size_t cap);
+int rdofradio_sim_rates_get(rdof_devrate_range_t *r, int cap);
 /* --sim-iq2 FILE:MHZ: the same for a second receive port; the simulated SDR then streams both (read2). */
 int rdofradio_sim_source2(const char *spec, char *err, size_t cap);
 /* --sim-sdr --fpga-chz: the simulated FPGA channelizer's registers (rdof/sdr/chzhw.h); a device opened after with

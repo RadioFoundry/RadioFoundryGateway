@@ -33,11 +33,12 @@
  *
  * --sim-sdr in place of DEVICE: a device for tests with no RF (rdofradio_sim.c). It hears noise, or --sim-iq
  * FILE:MHZ, a cu8 recording at -r centered on MHZ, looped (--sim-iq2 FILE:MHZ: a second receive port that hears
- * another, both streaming); it transmits at the clock's pace, into --sim-tx FILE (cf32) if given. With --fpga-chz
+ * another, both streaming; --sim-rates A,B,...: the only rates it takes, S/s); it transmits at the clock's pace, into --sim-tx FILE (cf32) if given. With --fpga-chz
  * and --fpga-duc, a simulated FPGA channelizer and TX interpolator too: their registers and the channelizer's
  * frames, the board's path with no Pluto (--sim-chz-ports: a block that takes both ports, port 2 on its channels).
  *
- * DEVICE is --soapy ARGS (SoapySDR; -r defaults to 2.4 MS/s) or --iio URI (an AD9361 through libiio: "local:" on a
+ * DEVICE is --soapy ARGS (SoapySDR; -r defaults to 2.4 MS/s, or to what a device that can't has: docs/reference.md,
+ * "Device rates") or --iio URI (an AD9361 through libiio: "local:" on a
  * PlutoSDR, "ip:192.168.2.1" from a host; -r defaults to 768 kS/s, which the chip's own FIR makes with
  * libad9361), or --file RX[,TX] for tests (a recording in, the transmitted samples out: rdofradio_file.c).
  * --ppm PPM: the device's crystal error (positive: fast, fractions too), measured elsewhere: rdofradio
@@ -151,6 +152,7 @@
 #include "rdof/txpower.h"
 #include "rdof/split.h"
 #include "rdof/sdr/chzhw.h"
+#include "rdof/sdr/devrate.h"
 #include "rdof/sdr/dualport.h"
 #if RDOF_MEAS
 #include "rdof/sdr/meas.h"
@@ -183,6 +185,7 @@ static int no_sim(char *err, size_t cap)
 }
 #define rdofradio_sim_source(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_source2(spec, err, cap) no_sim(err, cap)
+#define rdofradio_sim_rates(spec, err, cap) no_sim(err, cap)
 #define rdofradio_sim_tx(path, err, cap) no_sim(err, cap)
 #define rdofradio_sim_tx2(path, err, cap) no_sim(err, cap)
 #define rdofradio_sim_tx_stall(spec, err, cap) no_sim(err, cap)
@@ -664,7 +667,7 @@ static void usage(void)
             "                 [--sim-ext PATH [--sim-fast] [--sim-ext-loss P] [--sim-ext-err P]]\n"
             "                 [--state-dir DIR] [--seconds S] [-v] (a trunked site's air simulated, rdofradio_t3.h)\n"
             "--soapy takes --setting KEY=VALUE, repeated: the driver's own (an RTL-SDR's biastee=true)\n"
-            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-iq2 FILE:MHZ] [--sim-tx FILE [--sim-tx2 FILE]] [--sim-tx-stall AT_S:MS]: for tests with no RF)\n",
+            "DEVICE: %s (or --sim-sdr [--sim-iq FILE:MHZ] [--sim-iq2 FILE:MHZ] [--sim-rates A,B,...] [--sim-tx FILE [--sim-tx2 FILE]] [--sim-tx-stall AT_S:MS]: for tests with no RF)\n",
 #if defined(RDOF_SOAPY) && defined(RDOF_IIO)
             "--soapy ARGS | --iio URI | --file RX[,TX]"
 #elif defined(RDOF_SOAPY)
@@ -832,6 +835,15 @@ static bool fx_plan(int step, int *R, int *D)
         }
     return false;
 }
+/* A device whose rates aren't all multiples of 48 kS/s (docs/reference.md "Device rates"): its list, or -r's alone,
+ * to pick from. n 0: any rate, as asked (what a PlutoSDR or an RTL-SDR gets). */
+#define SOAPY_USUAL 2400000.0 /* the least tried first through SoapySDR */
+#define SOAPY_MOST 3200000.0  /* and the most */
+static struct {
+    rdof_devrate_range_t r[64];
+    int n;
+    double dev; /* the device's rate for the receive rate plan_rate gave last */
+} RS;
 static double span_of(const rdof_sdr_channel_t *c, int n)
 {
     double lo = c[0].freq_hz, hi = c[0].freq_hz;
@@ -851,6 +863,47 @@ static struct {
     long in_hi, in_lo; /* the transmit stream's rates it takes: 192 kS/s, else 96; 384 only for two carriers */
 } DX = {.addr = DX_ADDR, .in_hi = 192000, .in_lo = 96000};
 static long dx_r(double rate);
+/* Whether the ARM's channelizer takes channels at f in one window of r S/s: its FFT is 64 times the decimation, which
+ * the FFT may not do (pffft: factors 2, 3 and 5 only) */
+static bool plan_fits(const double *f, int n, double r)
+{
+    double off[RDOF_SDR_MAX_CHANNELS], center;
+    if (rdof_plan_center(f, n, r, &center))
+        return false;
+    for (int i = 0; i < n; i++)
+        off[i] = f[i] - center;
+    rdof_chz_t z;
+    const int bad = rdof_chz_init(&z, r, off, n, (int)(r / 48000), RDOF_CHZ_OUT_FFT, RDOF_CHZ_CUTOFF_HZ);
+    rdof_chz_free(&z);
+    return !bad;
+}
+/* plan_rate out of RS's rates: the best way the device has that holds the channels */
+static double plan_listed(const double *f, int n, char *why, size_t cap)
+{
+#if RDOF_RUST
+    rdof_devrate_t way[256];
+    const int nway = rdof_devrate_list(RS.r, RS.n, SOAPY_MOST, way, 256);
+    for (int i = 0; i < nway; i++)
+        if (plan_fits(f, n, way[i].rx)) {
+            RS.dev = way[i].dev;
+            return way[i].rx;
+        }
+    double flo = f[0], fhi = f[0];
+    for (int i = 1; i < n; i++)
+        flo = fmin(flo, f[i]), fhi = fmax(fhi, f[i]);
+    if (!nway && rate_flag)
+        snprintf(why, cap, "-r %.0f: the receiver can't run on it (%d S/s or more, in a small ratio to a multiple of "
+                           "48000)", rate_flag, RDOF_DEVRATE_MIN);
+    else if (!nway)
+        snprintf(why, cap, "none of this device's rates runs the receiver (%d S/s or more, in a small ratio to a "
+                           "multiple of 48000)", RDOF_DEVRATE_MIN);
+    else
+        snprintf(why, cap, "receive channels %.4f to %.4f MHz: wider than the %.3f MS/s receiver holds (%s %.3f MS/s); "
+                           "fewer channels%s", flo / 1e6, fhi / 1e6, way[0].rx / 1e6,
+                 rate_flag ? "-r" : "this device's most here,", way[0].dev / 1e6, rate_flag ? ", or a wider -r" : "");
+#endif
+    return 0;
+}
 static double plan_rate(const rdof_sdr_channel_t *c, int n, char *why, size_t cap)
 {
     double f[RDOF_SDR_MAX_CHANNELS], center;
@@ -860,10 +913,16 @@ static double plan_rate(const rdof_sdr_channel_t *c, int n, char *why, size_t ca
         snprintf(why, cap, "%d receive channels: the FPGA channelizer has %d", n, FX.h.channels);
         return 0;
     }
+    if (RS.n)
+        return plan_listed(f, n, why, cap);
+    if (rate_flag && fmod(rate_flag, 48000) != 0) {
+        snprintf(why, cap, "-r %.0f: not a multiple of 48000 (S/s)", rate_flag);
+        return 0;
+    }
     int fx_r, fx_d;
     const int fx_most = FX.h.max_cic > 1 ? RDOF_CHZFX_MAX_STEP : FX.h.max_decim; /* R D at most */
-    const double lo = rate_flag ? rate_flag : dev_iio ? 768000 : 2400000;
-    const double hi = rate_flag ? rate_flag : FX.on ? 48000.0 * fx_most : dev_local ? 2400000 : dev_iio ? 3840000 : 3200000;
+    const double lo = rate_flag ? rate_flag : dev_iio ? 768000 : SOAPY_USUAL;
+    const double hi = rate_flag ? rate_flag : FX.on ? 48000.0 * fx_most : dev_local ? 2400000 : dev_iio ? 3840000 : SOAPY_MOST;
     for (double r = ceil(lo / 48000) * 48000; r <= hi; r += 48000) {
         if (rdof_plan_center(f, n, r, &center))
             continue;
@@ -874,15 +933,7 @@ static double plan_rate(const rdof_sdr_channel_t *c, int n, char *why, size_t ca
                 return r;
             continue;
         }
-        /* and one the channelizer takes: its FFT is 64 times the decimation, which the FFT may not do (pffft:
-           factors 2, 3 and 5 only) */
-        double off[RDOF_SDR_MAX_CHANNELS];
-        for (int i = 0; i < n; i++)
-            off[i] = f[i] - center;
-        rdof_chz_t z;
-        const int bad = rdof_chz_init(&z, r, off, n, (int)(r / 48000), RDOF_CHZ_OUT_FFT, RDOF_CHZ_CUTOFF_HZ);
-        rdof_chz_free(&z);
-        if (!bad)
+        if (plan_fits(f, n, r)) /* and one the channelizer takes */
             return r;
     }
     double flo = f[0], fhi = f[0];
@@ -9191,6 +9242,9 @@ static int listen_main(int argc, char **argv, double seconds)
  * them, exits 2 (a supervisor that restarts it gets the same reason each time). */
 static int hold(int argc, char **argv, const char *why)
 {
+#ifdef RDOF_SOAPY
+    rdofradio_soapy_release(); /* probed, not opened: the next start's */
+#endif
     fprintf(stderr, "%s\n", why);
 #ifdef RDOF_HOST_WEB
     if (web_port < 0 || !config_path)
@@ -9292,6 +9346,13 @@ static int run(int argc, char **argv)
                 return 2;
             }
             sim_iq = true;
+        } else if (!strcmp(a, "--sim-rates")) {
+            NEXT();
+            char e[160];
+            if (rdofradio_sim_rates(v, e, sizeof e)) {
+                fprintf(stderr, "%s\n", e);
+                return 2;
+            }
         } else if (!strcmp(a, "--sim-chz-ports")) {
             rdofradio_sim_chz_ports();
             sim_iq = true;
@@ -10011,6 +10072,33 @@ static int run(int argc, char **argv)
             return mmdvm_main(argc, argv, mmdvm, baud, seconds, mm_rx_off, mm_tx_off, mm_rx_level, mm_tx_level);
         }
     }
+    /* The rates to pick from: -r's alone when it isn't a multiple of 48000, or with no -r a device's own when it
+       doesn't run at the usual ones (an SX1255's most is 600 kS/s). Else none: the rate as it always was. */
+    const bool rx_only_dev = split_tx || mmdvm || listen_only;
+#if RDOF_RUST
+    if (rate_flag && fmod(rate_flag, 48000) != 0 && !iio && !FX.on && !DX.on) {
+        RS.r[0] = (rdof_devrate_range_t){rate_flag, rate_flag, 0}, RS.n = 1;
+    } else if (!rate_flag && !FX.on && !DX.on) {
+#ifdef RDOF_SOAPY
+        if (soapy) {
+            char e[256];
+            if (rdofradio_soapy_probe(soapy, e, sizeof e)) {
+                fprintf(stderr, "%s\n", e);
+                return 1;
+            }
+            if (!rdofradio_soapy_takes(SOAPY_USUAL, !rx_only_dev))
+                RS.n = rdofradio_soapy_rates(RS.r, 64);
+        }
+#endif
+#ifdef RDOF_SIM
+        if (sim_sdr) {
+            RS.n = rdofradio_sim_rates_get(RS.r, 64);
+            if (rdof_devrate_takes(RS.r, RS.n, SOAPY_USUAL))
+                RS.n = 0;
+        }
+#endif
+    }
+#endif
     /* the receiver's channels: the settings' (the SDR's, as the board's SDR resolves them; the unit's among them), in
        their order; then --monitor's TX (our own outbound, heard back) and --mmdvm's modem RX when no channel is on
        them. Without the FPGA's bitstream, the ones that fit the ARM's window, the unit's kept. */
@@ -10092,12 +10180,28 @@ static int run(int argc, char **argv)
                 fprintf(stderr, "--fpga-duc: no rate it makes holds these channels: off, the transmit stream at "
                                 "%.0f S/s\n", fit);
         }
+#if RDOF_RUST && defined(RDOF_SOAPY)
+        if (fit && soapy && !rate && !RS.n && fit != SOAPY_USUAL && !rdofradio_soapy_takes(fit, !rx_only_dev)) {
+            RS.n = rdofradio_soapy_rates(RS.r, 64);
+            fit = plan_rate(CH, NCH, why, sizeof why);
+        }
+#endif
         if (!fit)
             return hold(argc, argv, why);
-        if (!rate)
+        if (RS.n && RS.dev != fit)
+            fprintf(stderr, "receiver: %.0f S/s, resampled from the device's %.0f (%d channels over %.4f MHz)\n", fit,
+                    RS.dev, NCH, span_of(CH, NCH) / 1e6);
+        else if (!rate)
             fprintf(stderr, "receiver: %.0f S/s (%d channels over %.4f MHz)\n", fit, NCH, span_of(CH, NCH) / 1e6);
         rate = fit;
         R.rate = rate;
+    }
+    const double dev_rate = RS.n ? RS.dev : rate;
+    /* the TX LO 100 kHz above the carrier is past a slow stream's reach (io_tune): as far as it goes, a kHz inside, in
+       steps of a half channel */
+    if (!tx_lo_given && !t3_sdr2 && !rx_only_dev && 0.4 * rate - 12.5e3 < 100e3) {
+        R.lo_off = fmax(0, floor((0.4 * rate - 13.5e3) / 6250) * 6250);
+        tx_lo = tx + R.lo_off, R.tx_lo = tx_lo;
     }
     /* --fpga-chz: the receiver takes the block's channel samples (rdof_sdr_rx_channels_in), FX_MAX a call */
     const rdof_sdr_rx_config_t rc = {rate, center, -55.0, 0.0, true, FX.on ? FX_MAX : CHUNK, FX.on};
@@ -10172,7 +10276,7 @@ static int run(int argc, char **argv)
             return 1;
         }
 #endif
-    const rdofradio_dev_setup_t su = {rate, R.rx.center_hz, tx_lo, gain, bw, stream_args, R.split || R.mmdvm || listen_only,
+    const rdofradio_dev_setup_t su = {dev_rate, R.rx.center_hz, tx_lo, gain, bw, stream_args, R.split || R.mmdvm || listen_only,
                                       FX.on ? 48000.0 * (double)rdof_chzfx_frame_words(FX.C) : 0, R.txr, settings,
                                       n_settings, .tx_ports = !DX.on || DX.d.tx2 ? 2 : 1};
 #ifdef RDOF_IIO
@@ -10187,6 +10291,10 @@ static int run(int argc, char **argv)
         dev = rdofradio_file_open(file_dev, &su, derr, sizeof derr);
     if (sim_sdr)
         dev = rdofradio_sim_open(&su, derr, sizeof derr);
+#if RDOF_RUST
+    if (dev_rate != rate)
+        dev = rdofradio_resamp_open(dev, dev_rate, rate, derr, sizeof derr);
+#endif
     if (!dev) {
         fprintf(stderr, "%s\n", derr);
         return 1;
@@ -10196,6 +10304,10 @@ static int run(int argc, char **argv)
         rdof_chzhw_duc_set_lanes(&DX.d, 1u); /* TX2's lane off: the DMA has no samples for it */
     if (dev->tx_ports >= 2)
         fprintf(stderr, "transmit: two ports; a bench job's tx_port picks one\n");
+    if (dev->no_agc && isnan(gain)) { /* where the driver has it: that's what a bench tune's end goes back to */
+        gain = dev->rx_gain(dev);
+        fprintf(stderr, "receive gain: %s has no AGC: %.1f dB, the driver's own; set it with --gain\n", dev->name, gain);
+    }
     WS.agc = isnan(gain);
     rx_gain_set = gain;
     WS.tx_gain = dev->tx_gain_min;
@@ -10353,13 +10465,15 @@ static int run(int argc, char **argv)
         dev->close(dev);
         return 1;
     }
+    char bw_text[32] = "not given by the driver";
+    const double abw = dev->bandwidth(dev);
+    if (abw > 0)
+        snprintf(bw_text, sizeof bw_text, "%.2f MHz", abw / 1e6);
     fprintf(stderr, "%s: %s, RX %.4f MHz (center %.4f), TX %.4f MHz (LO %.4f), cc %d, %.0f S/s, TX %.1f dBm at the "
-                    "antenna (nominal: %.1f at full gain), gain %.1f (%.1f..%.1f), RX gain %s, analog bandwidth "
-                    "%.2f MHz\n",
+                    "antenna (nominal: %.1f at full gain), gain %.1f (%.1f..%.1f), RX gain %s, analog bandwidth %s\n",
             R.full ? "repeater" : "transceiver", R.client.version, rx / 1e6, R.rx.center_hz / 1e6, tx / 1e6,
             tx_lo / 1e6, cc, got, gain_dbm(txg), tx_max_dbm, txg, dev->tx_gain_min, dev->tx_gain_max,
-            isnan(gain) ? "auto" : "set",
-            dev->bandwidth(dev) / 1e6);
+            isnan(gain) ? "auto" : "set", bw_text);
     fprintf(stderr, "device: %s; FFT: %s\n", dev->name,
 #ifdef RDOF_PFFFT
             fft && !strcmp(fft, "builtin") ? "built-in" : "pffft"
