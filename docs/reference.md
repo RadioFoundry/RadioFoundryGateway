@@ -1311,7 +1311,8 @@ each way (`sdr/cli/rdofradio_resamp.c`), 24/25 and 25/24 for one at 600 kS/s:
 - The band the channels use is flat within 0.001 dB; aliases and images are 80 dB down.
 - **The TX LO** is 100 kHz above the carrier. Where the stream doesn't reach that far (under 288 kS/s) it's as far as
   it does: 43.75 kHz at 144 kS/s. `--tx-lo` sets it.
-- `--iio`, `--fpga-chz` and `rdofsdr` take multiples of 48000 only, and so does a build without Rust.
+- `--iio`, `--fpga-chz` and `rdofsdr` take multiples of 48000 only, and so does a build without Rust, or with
+  neither SoapySDR nor the simulators (a Pluto's).
 
 #### An SX1255
 

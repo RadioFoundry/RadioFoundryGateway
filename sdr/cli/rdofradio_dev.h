@@ -23,6 +23,13 @@
 
 #include "rdof/sdr/chzhw.h"   /* rdof_chzhw_io_t */
 #include "rdof/sdr/devrate.h" /* rdof_devrate_range_t */
+/* Whether a device off 48 kS/s can be there: through SoapySDR, or simulated. A Pluto's flash build has neither, and
+ * no room for the resampler. */
+#if RDOF_RUST && (defined(RDOF_SOAPY) || defined(RDOF_SIM))
+#define RDOFRADIO_RESAMP 1
+#else
+#define RDOFRADIO_RESAMP 0
+#endif
 #include "rdof/sdr/fft.h"   /* rdof_cf_t */
 #include "rdof/sdr/txguard.h"
 
@@ -143,8 +150,8 @@ void rdofradio_soapy_release(void);
 rdofradio_dev_t *rdofradio_iio_open(const char *uri, const rdofradio_dev_setup_t *s, char *err, size_t cap);
 /* --file RX[,TX]: a recording in, the transmitted samples out (rdofradio_file.c), for tests without a radio */
 rdofradio_dev_t *rdofradio_file_open(const char *spec, const rdofradio_dev_setup_t *s, char *err, size_t cap);
-/* in, opened at dev_rate, as a device at rate, a multiple of 48000 at or under it (rdofradio_resamp.c; Rust builds
- * only). It has in from here on: closed with it, or at once on failure. in NULL: NULL, err left as it is. */
+/* in, opened at dev_rate, as a device at rate, a multiple of 48000 at or under it (rdofradio_resamp.c; with
+ * RDOFRADIO_RESAMP only). It has in from here on: closed with it, or at once on failure. in NULL: NULL, err left as it is. */
 rdofradio_dev_t *rdofradio_resamp_open(rdofradio_dev_t *in, double dev_rate, double rate, char *err, size_t cap);
 /* --sim-sdr: a receiver of noise, or of --sim-iq's recording, and a transmitter paced by the clock (--sim-tx keeps
  * what it sends), for no-RF tests (rdofradio_sim.c). */

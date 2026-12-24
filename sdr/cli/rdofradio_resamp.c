@@ -22,7 +22,7 @@
 #include "rdof/sdr/resample.h"
 #include "rdofradio_dev.h"
 
-#if RDOF_RUST
+#if RDOFRADIO_RESAMP
 
 #define RS_IN 32768 /* most samples a block into either resampler */
 

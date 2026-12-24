@@ -880,7 +880,7 @@ static bool plan_fits(const double *f, int n, double r)
 /* plan_rate out of RS's rates: the best way the device has that holds the channels */
 static double plan_listed(const double *f, int n, char *why, size_t cap)
 {
-#if RDOF_RUST
+#if RDOFRADIO_RESAMP
     rdof_devrate_t way[256];
     const int nway = rdof_devrate_list(RS.r, RS.n, SOAPY_MOST, way, 256);
     for (int i = 0; i < nway; i++)
@@ -10075,7 +10075,7 @@ static int run(int argc, char **argv)
     /* The rates to pick from: -r's alone when it isn't a multiple of 48000, or with no -r a device's own when it
        doesn't run at the usual ones (an SX1255's most is 600 kS/s). Else none: the rate as it always was. */
     const bool rx_only_dev = split_tx || mmdvm || listen_only;
-#if RDOF_RUST
+#if RDOFRADIO_RESAMP
     if (rate_flag && fmod(rate_flag, 48000) != 0 && !iio && !FX.on && !DX.on) {
         RS.r[0] = (rdof_devrate_range_t){rate_flag, rate_flag, 0}, RS.n = 1;
     } else if (!rate_flag && !FX.on && !DX.on) {
@@ -10180,7 +10180,7 @@ static int run(int argc, char **argv)
                 fprintf(stderr, "--fpga-duc: no rate it makes holds these channels: off, the transmit stream at "
                                 "%.0f S/s\n", fit);
         }
-#if RDOF_RUST && defined(RDOF_SOAPY)
+#if RDOFRADIO_RESAMP && defined(RDOF_SOAPY)
         if (fit && soapy && !rate && !RS.n && fit != SOAPY_USUAL && !rdofradio_soapy_takes(fit, !rx_only_dev)) {
             RS.n = rdofradio_soapy_rates(RS.r, 64);
             fit = plan_rate(CH, NCH, why, sizeof why);
@@ -10291,7 +10291,7 @@ static int run(int argc, char **argv)
         dev = rdofradio_file_open(file_dev, &su, derr, sizeof derr);
     if (sim_sdr)
         dev = rdofradio_sim_open(&su, derr, sizeof derr);
-#if RDOF_RUST
+#if RDOFRADIO_RESAMP
     if (dev_rate != rate)
         dev = rdofradio_resamp_open(dev, dev_rate, rate, derr, sizeof derr);
 #endif
