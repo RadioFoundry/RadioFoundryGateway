@@ -4,7 +4,7 @@
  * The firmware's web page on a host (Linux / macOS) tool: a small HTTP server in its own thread, for watching a
  * running rdofradio (or any host tool built on rdof_common) live in a browser. POSIX sockets and pthreads only.
  *
- * The page is the firmware's own (esp_idf/main/web/index.html, with the netclock and wifilist scripts), embedded
+ * The page is the firmware's own (web/index.html, with the netclock and wifilist scripts), embedded
  * at build time. The API is the firmware's too: the server hands /api/status, /api/config, /api/resolved,
  * /api/log, /api/lastheard and /api/restart to the shared code (rdof/webapi.h), with the host as the platform:
  * the process's and the system's memory, the OS's clock, the log and last heard kept here, and the settings and
