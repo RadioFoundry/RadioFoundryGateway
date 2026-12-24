@@ -530,6 +530,13 @@ static void setup_tick(rdof_benchtx_t *t, double now)
     }
 }
 
+/* max_key_s reached with bursts left: the job ends there. Keyed again, it would go out with a hole in it. */
+static void key_time_out(rdof_benchtx_t *t, double now)
+{
+    unkey(t, "max_key", now);
+    rdof_benchtx_stop(t, "refused", "the key time ran out (max_key_s)", now);
+}
+
 void rdof_benchtx_tick(rdof_benchtx_t *t, double now)
 {
     if (t->state == RDOF_TXS_DONE)
@@ -551,13 +558,13 @@ void rdof_benchtx_tick(rdof_benchtx_t *t, double now)
         return;
     }
     if (t->keyed && t->air_free - t->key_start > t->max_key_s + 1e-9) {
-        unkey(t, "max_key", now);
+        key_time_out(t, now);
         return;
     }
     watch(t, now);
     while (t->qn && t->air_free - now < RDOF_BENCHTX_LEAD * RDOF_BENCHTX_BURST_S) {
         if (t->keyed && t->air_free + RDOF_BENCHTX_BURST_S - t->key_start > t->max_key_s + 1e-9) {
-            unkey(t, "max_key", now);
+            key_time_out(t, now);
             return;
         }
         const rdof_benchtx_item_t *it = &t->q[t->qh];

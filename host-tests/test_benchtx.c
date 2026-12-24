@@ -423,6 +423,20 @@ static void t_max_key(void)
     tool_says(f);
     CHECK(rdof_benchtx_done(&tb.t) && said("\"code\":\"refused\""), "refused over the keying: %s", tb.frames);
     CHECK(tb.modes[tb.nmodes - 1] == RDOF_MODE_IDLE, "the modem idle");
+    /* a job that fills the queue itself (the bench line's): the key time ends the job, never keyed again with a hole
+     * in the call */
+    start(0.5);
+    run(0.2, true);
+    for (int i = 0; i < 20; i++) { /* 1.2 s */
+        rdof_benchtx_item_t it = {.control = i % 6 ? (uint8_t)(i % 6) : RDOF_SYNC_AUDIO};
+        tb.t.q[(tb.t.qh + tb.t.qn++) % RDOF_BENCHTX_QUEUE] = it;
+    }
+    run(1.5, true);
+    CHECK(rdof_benchtx_done(&tb.t) && said("\"why\":\"max_key\"") && said("\"code\":\"refused\"") &&
+              strstr(tb.t.error, "max_key_s"), "the key time ran out: %s", tb.frames);
+    CHECK(tb.ndata == 8 && tb.t.keyings == 1 && !strcmp(tb.last_why, "max_key"), "keyed once, 0.48 s: %d bursts, %ld "
+          "keyings, %s", tb.ndata, tb.t.keyings, tb.last_why);
+    CHECK(tb.modes[tb.nmodes - 1] == RDOF_MODE_IDLE, "the modem idle after it");
 }
 
 static void t_deadman(void)

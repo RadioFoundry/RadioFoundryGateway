@@ -113,6 +113,30 @@ static void test_offsets(void)
     rdof_sdrmodem_free(&m);
 }
 
+/* SET_MODE idle drops what's queued on both slots, as an MMDVM's buffer goes with its mode: a host that aborts and
+ * starts again has the whole queue. */
+static void test_idle_drops_queue(void)
+{
+    static rdof_sdrmodem_t m;
+    const rdof_sdrmodem_io_t io = {no_reply, NULL, NULL, NULL, NULL};
+    CHECK(rdof_sdrmodem_init(&m, &io, 48000, 48000, false) == 0, "init: %s", m.error);
+    m.mode = RDOF_MODE_DMR;
+    m.tuned = true;
+    uint8_t p[34] = {RDOF_SYNC_AUDIO}, f[64];
+    const uint8_t idle = RDOF_MODE_IDLE, dmr = RDOF_MODE_DMR;
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 5; i++)
+            rdof_sdrmodem_write(&m, f, rdof_mmdvm_frame(RDOF_MMDVM_DMR_DATA2, p, sizeof p, f, sizeof f));
+        CHECK(m.qn[1] == 5, "round %d: %d queued", round, m.qn[1]);
+        rdof_sdrmodem_write(&m, f, rdof_mmdvm_frame(RDOF_MMDVM_SET_MODE, &dmr, 1, f, sizeof f));
+        CHECK(m.qn[1] == 5, "DMR again keeps them: %d", m.qn[1]);
+        rdof_sdrmodem_write(&m, f, rdof_mmdvm_frame(RDOF_MMDVM_SET_MODE, &idle, 1, f, sizeof f));
+        CHECK(!m.qn[0] && !m.qn[1] && !rdof_sdrmodem_transmitting(&m), "idle drops them: %d", m.qn[1]);
+        rdof_sdrmodem_write(&m, f, rdof_mmdvm_frame(RDOF_MMDVM_SET_MODE, &dmr, 1, f, sizeof f));
+    }
+    rdof_sdrmodem_free(&m);
+}
+
 static void test_cach(void)
 {
     static rdof_sdrmodem_t m;
@@ -2664,6 +2688,7 @@ int main(void)
 #if RDOF_FEATURE_REPEATER
     test_cach();
     test_offsets();
+    test_idle_drops_queue();
     test_split_matrix();
     test_sdrsplits();
     test_split_rx_solo();

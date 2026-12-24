@@ -983,6 +983,12 @@ fn setup_tick(t: &mut RdofBenchtx, now: f64) {
     }
 }
 
+/// max_key_s reached with bursts left: the job ends there. Keyed again, it would go out with a hole in it.
+fn key_time_out(t: &mut RdofBenchtx, now: f64) {
+    unkey(t, c"max_key", now);
+    stop(t, Some(b"refused"), b"the key time ran out (max_key_s)", now);
+}
+
 #[no_mangle]
 pub extern "C" fn rdof_benchtx_tick(t: &mut RdofBenchtx, now: f64) {
     if t.state == DONE {
@@ -1004,12 +1010,12 @@ pub extern "C" fn rdof_benchtx_tick(t: &mut RdofBenchtx, now: f64) {
         return request(t, now);
     }
     if t.keyed && t.air_free - t.key_start > t.max_key_s + 1e-9 {
-        return unkey(t, c"max_key", now);
+        return key_time_out(t, now);
     }
     watch(t, now);
     while t.qn != 0 && t.air_free - now < LEAD * BURST_S {
         if t.keyed && t.air_free + BURST_S - t.key_start > t.max_key_s + 1e-9 {
-            return unkey(t, c"max_key", now);
+            return key_time_out(t, now);
         }
         let it = t.q[t.qh as usize % QUEUE];
         if !t.keyed {
