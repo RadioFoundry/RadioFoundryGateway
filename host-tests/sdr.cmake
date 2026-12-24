@@ -333,6 +333,10 @@ endif()
 add_executable(rdof_soapy_tests test_soapy.c ../sdr/cli/rdofradio_soapy.c)
 target_include_directories(rdof_soapy_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim ../sdr/cli)
 target_link_libraries(rdof_soapy_tests PRIVATE rdof_sdr m)
+if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC") # rdof_sdr is built with them
+    target_compile_options(rdof_soapy_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(rdof_soapy_tests PRIVATE -fsanitize=address,undefined)
+endif()
 add_test(NAME rdof_soapy_tests COMMAND rdof_soapy_tests)
 
 # rdofradio's libiio device against a fake libiio: a raw capture's receive port (the second port's gain, its samples).
