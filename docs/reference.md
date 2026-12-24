@@ -911,11 +911,13 @@ transmitter ([transmitters.md](spec/fw/transmitters.md)).
   tuned channel hears goes up as DMR_DATA2 (idle bursts don't). A heard burst within half a slot of one it sent is
   its own and is dropped; the AFC and the ppm learning skip those too (`rdof_sdr_rx_t.muted`). DMR_LOST2 half a
   second after a call stops without a terminator.
-- **Full duplex:** DMR_START keys a continuous BS downlink, slot 1 first: each slot a CACH and the slot's queued
-  burst or an idle burst. The CACH carries the short LC (Null until DMR_SHORTLC; a new one starts on a slot counter
-  that's a multiple of 4) and its AT bit is the other channel's busy state. Heard bursts go up as DMR_DATA1 or 2 by
-  their slot (aligned timing: a burst under outbound TSx is TSx). Needs `RDOF_FE_FULL_DUPLEX`: `sim` on a board, a
-  Pluto or another I/Q device in `rdofradio`.
+- **Full duplex:** DMR_START keys a continuous BS downlink, slot 1 first (but a quick re-key goes on with the next
+  slot): each slot a CACH and the slot's queued burst or an idle burst. The CACH carries the short LC (Null until
+  DMR_SHORTLC; a new one starts on a slot counter that's a multiple of 4) and its AT bit is the other channel's busy
+  state. Heard bursts go up as DMR_DATA1 or 2 by their slot (aligned timing: a burst under outbound TSx is TSx). For
+  1 s after an unkey, and through a call begun then, bursts are still labeled that way
+  ([repeater.md](spec/repeater.md) R2.6). Needs `RDOF_FE_FULL_DUPLEX`: `sim` on a board, a Pluto or another I/Q
+  device in `rdofradio`.
 - **Dual capacity direct mode** (SET_CONFIG simplex with 0x40; [repeater.md](spec/repeater.md) §13,
   [radio.md](spec/fw/radio.md) 1.6): two simplex calls on one frequency, one a slot. DMR_DATA1 and DMR_DATA2 queue
   TS1 and TS2, each burst ramped on its own, TS2 30 ms after TS1. The slot timing follows the TS1 / TS2 bursts it

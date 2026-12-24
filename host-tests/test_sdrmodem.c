@@ -982,6 +982,161 @@ static int utc_keyed(double secs, double settle, double *worst, int64_t *max_ste
     return slots;
 }
 
+/* A handheld's burst under outbound slot k of the key with this base: the slot it goes up as. */
+static int rekey_label(int64_t base, long k)
+{
+    rdof_sdr_burst_t b;
+    memset(&b, 0, sizeof b);
+    b.b.family = RDOF_FAMILY_MS, b.b.slot = 2, b.b.dt = RDOF_DT_VOICE_LC_HEADER;
+    b.position = base + k * rdof_mod_slot_samples(&U.m.mod) + 100; /* 40 the receiver's delay, 60 the guard */
+    U.last_cmd = 0;
+    rdof_sdrmodem_heard(&U.m, 0, &b);
+    return U.last_cmd == RDOF_MMDVM_DMR_DATA1 ? 1 : U.last_cmd == RDOF_MMDVM_DMR_DATA2 ? 2 : 0;
+}
+
+/* repeater.md R2.6: a repeater that unkeys and keys again keeps its slots for the radios that still have its timing.
+ * gap: 20 ms steps between the unkey and the key-up */
+static void test_rekey_slots(void)
+{
+    static const int gaps[] = {0, 1, 2, 5, 8, 13, 27, 45, 75};
+    const uint8_t on = 1, off = 0;
+    for (int g = 0; g < (int)(sizeof gaps / sizeof gaps[0]); g++) {
+        for (int odd = 0; odd < 2; odd++) { /* the last slot on air: either */
+            const bool kept = gaps[g] <= 45;
+            utc_init(0);
+            U.map = false;
+            rdof_sdrmodem_grid(&U.m, false, 0);
+            for (int i = 0; i < 5; i++)
+                utc_step();
+            utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+            for (int i = 0; i < 50 || (U.m.slot_k & 1) != odd; i++)
+                utc_step();
+            const int64_t slot = rdof_mod_slot_samples(&U.m.mod), base = U.m.base;
+            utc_cmd(RDOF_MMDVM_DMR_START, &off, 1);
+            for (int i = 0; i < gaps[g]; i++) {
+                utc_step();
+                const long k = (long)((U.m.pos - base) / slot);
+                for (long j = k - 1; j <= k && kept; j++)
+                    CHECK(rekey_label(base, j) == (int)(j & 1) + 1, "gap %d step %d: slot %ld labeled %d", gaps[g], i,
+                          j, rekey_label(base, j));
+            }
+            const unsigned sent = (unsigned)U.m.cach_bursts;
+            utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+            CHECK(U.m.keyed && !U.m.unkey, "gap %d: keyed again", gaps[g]);
+            for (int i = 0; i < 20; i++)
+                utc_step();
+            const int64_t d = U.m.base + U.m.slot_k * slot - base; /* the next slot, by the first key's timing */
+            const bool same = d % slot == 0 && ((d / slot ^ U.m.slot_k) & 1) == 0;
+            CHECK(U.m.keyed && U.m.cach_bursts - sent >= 12, "gap %d: %u slots sent", gaps[g],
+                  (unsigned)U.m.cach_bursts - sent);
+            CHECK(same || !kept, "gap %d, odd %d: the slots changed (%lld samples on, next slot %ld)", gaps[g], odd,
+                  (long long)d, U.m.slot_k);
+            CHECK(kept || (U.m.base != base && U.m.slot_k < 20), "gap %d: new slots, from TS1", gaps[g]);
+            CHECK(!kept || rekey_label(base, (long)(d / slot) - 2) == (int)((d / slot) & 1) + 1, "labels go on");
+
+            /* samples skipped while keyed: the slots after them are the same ones */
+            const int64_t base2 = U.m.base;
+            U.t += 0.25, U.m.pos = utc_pos(&U, U.t);
+            for (int i = 0; i < 10; i++)
+                utc_step();
+            const int64_t d2 = U.m.base + U.m.slot_k * slot - base2;
+            CHECK(d2 % slot == 0 && ((d2 / slot ^ U.m.slot_k) & 1) == 0, "after a skip: %lld samples on", (long long)d2);
+
+            /* another frequency: nobody there has the timing */
+            utc_cmd(RDOF_MMDVM_DMR_START, &off, 1);
+            for (int i = 0; i < 5; i++)
+                utc_step();
+            uint8_t fq[9] = {0};
+            fq[5] = 1;
+            utc_cmd(RDOF_MMDVM_SET_FREQ, fq, sizeof fq);
+            CHECK(rekey_label(base2, 101) == 2 && rekey_label(base2, 100) == 2, "after a retune: as the receiver has it");
+            rdof_sdrmodem_free(&U.m);
+        }
+    }
+}
+
+/* Keyed on the modem's own timing for 1 s, then DMR_START 0 and steps of 20 ms. The key's base. */
+static int64_t rekey_tail(int steps)
+{
+    const uint8_t on = 1, off = 0;
+    utc_init(0);
+    U.map = false;
+    rdof_sdrmodem_grid(&U.m, false, 0);
+    for (int i = 0; i < 5; i++)
+        utc_step();
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    for (int i = 0; i < 50; i++)
+        utc_step();
+    const int64_t base = U.m.base;
+    utc_cmd(RDOF_MMDVM_DMR_START, &off, 1);
+    for (int i = 0; i < steps; i++)
+        utc_step();
+    return base;
+}
+
+/* R2.6's edges: a call through the 1 s, a retune before the last slot went out, UTC slots
+ * from then on, and a retune while keyed */
+static void test_rekey_edges(void)
+{
+    const uint8_t on = 1;
+    int64_t base = rekey_tail(40);
+    const int64_t slot = rdof_mod_slot_samples(&U.m.mod);
+    int wrong = 0;
+    long k = 0;
+    for (int i = 0; i < 100; i++) { /* a TS1 call from 0.8 s after the unkey on, 2 s of it */
+        utc_step();
+        for (k = k ? k : (long)(U.m.pos / slot - base / slot) & ~1l; base + k * slot < U.m.pos; k += 2)
+            wrong += rekey_label(base, k) != 1;
+    }
+    CHECK(!wrong, "a call through the 1 s: %d bursts labeled TS2", wrong);
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    utc_step();
+    CHECK(U.m.base == base && U.m.slot_k > 100, "keyed for it: the same slots");
+    rdof_sdrmodem_free(&U.m);
+
+    uint8_t fq[9] = {0};
+    fq[5] = 1;
+    base = rekey_tail(0);
+    utc_cmd(RDOF_MMDVM_SET_FREQ, fq, sizeof fq);
+    for (int i = 0; i < 5; i++)
+        utc_step();
+    k = (long)((U.m.pos - base) / slot) & ~1l;
+    CHECK(!U.m.keyed && rekey_label(base, k) == 2, "retuned before the last slot was queued: no timing kept");
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    utc_step();
+    CHECK(U.m.base != base && U.m.slot_k < 5, "and new slots");
+    rdof_sdrmodem_free(&U.m);
+
+    base = rekey_tail(8);
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    utc_step();
+    /* retuned while keyed: the slots went on there, and its radios have them */
+    utc_cmd(RDOF_MMDVM_SET_FREQ, fq, sizeof fq);
+    for (int i = 0; i < 20; i++)
+        utc_step();
+    base = U.m.base;
+    const uint8_t off = 0;
+    utc_cmd(RDOF_MMDVM_DMR_START, &off, 1);
+    for (int i = 0; i < 8; i++)
+        utc_step();
+    k = (long)((U.m.pos - base) / slot) & ~1l;
+    CHECK(rekey_label(base, k) == 1, "retuned while keyed: labeled by the timing there");
+    rdof_sdrmodem_free(&U.m);
+
+    base = rekey_tail(8);
+    k = (long)((U.m.pos - base) / slot) & ~1l;
+    U.map = true;
+    rdof_sdrmodem_grid(&U.m, true, 0);
+    for (int i = 0; i < 3; i++)
+        utc_step();
+    rdof_sdr_burst_t b;
+    memset(&b, 0, sizeof b);
+    b.b.family = RDOF_FAMILY_MS, b.position = base + (k + 4) * slot + 100;
+    int64_t n;
+    CHECK(U.m.grid_placed && !rdof_sdrmodem_inbound_k(&U.m, &b, &n), "UTC slots now: the old count is gone");
+    rdof_sdrmodem_free(&U.m);
+}
+
 /* A duplex key still up when the host sets simplex (a split repeater job's end): the key drops, and the modem stops
  * saying it transmits once what was queued has played out */
 static void test_duplex_to_simplex_unkeys(void)
@@ -2696,6 +2851,8 @@ int main(void)
     test_split_tx_utc();
     test_utc_tx();
     test_duplex_to_simplex_unkeys();
+    test_rekey_slots();
+    test_rekey_edges();
     test_simplex_hold();
     test_utc_rx();
     test_pair_utc(RADIO);
