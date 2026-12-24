@@ -1,7 +1,7 @@
 # Translating the web page
 
 The web page ([interfaces-http.md](spec/fw/interfaces-http.md) section 9) is written in English. A language is one
-gettext catalog, `esp_idf/main/web/lang/<code>.po`, the format RadioFoundry's radio catalogs use, with the English as
+gettext catalog, `web/lang/<code>.po`, the format RadioFoundry's radio catalogs use, with the English as
 the key. The build turns each catalog into a pack the page loads when a reader picks that language. The languages are
 the catalogs that exist: there is no list to edit. The Spanish one, `es.po`, is a complete example.
 
@@ -10,7 +10,7 @@ the catalogs that exist: there is no list to edit. The Spanish one, `es.po`, is 
 1. Start the catalog with what the pages say. `<code>` is the ISO 639 code (`zh`, `pt_BR`):
 
    ```sh
-   python3 tools/i18n.py --missing esp_idf/main/web/lang/zh.po >> esp_idf/main/web/lang/zh.po
+   python3 tools/i18n.py --missing web/lang/zh.po >> web/lang/zh.po
    ```
 
 2. In its header, put the language's own name in place of `NAME` (the picker shows `X-Language-Name`). `Language` is

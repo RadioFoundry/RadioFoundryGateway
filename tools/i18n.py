@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
-"""The web page's translations (docs/translating.md): a gettext catalog a language, esp_idf/main/web/lang/<code>.po,
+"""The web page's translations (docs/translating.md): a gettext catalog a language, web/lang/<code>.po,
 with the English as the key (msgid). The languages are the catalogs that exist.
 
     tools/i18n.py --check [FILE.po...]    exit 1 when a catalog can't be built; also says what isn't translated, what
@@ -25,7 +25,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "esp_idf", "main", "web")
-LANG_DIR = os.path.join(WEB, "lang")
+LANG_DIR = os.path.join(ROOT, "web", "lang")
 PAGES = [os.path.join(WEB, "index.html"), os.path.join(WEB, "mini.html")]
 SCRIPTS = [os.path.join(ROOT, "components", "netclock", "web", "netclock.js"),
            os.path.join(ROOT, "components", "wifilist", "web", "wifilist.js")]

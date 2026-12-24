@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
-# The web page's language packs, for the firmware (../../CMakeLists.txt) and the host tools (hostweb/CMakeLists.txt).
+# The web page's language packs, for the firmware (esp_idf/main/CMakeLists.txt) and the host tools
+# (hostweb/CMakeLists.txt).
 # A language is a catalog, <code>.po, in this folder. Only an image that carries one needs Python.
-get_filename_component(i18n_py ${CMAKE_CURRENT_LIST_DIR}/../../../../tools/i18n.py ABSOLUTE)
+get_filename_component(i18n_py ${CMAKE_CURRENT_LIST_DIR}/../../tools/i18n.py ABSOLUTE)
 set(RDOF_WEB_LANG_DIR ${CMAKE_CURRENT_LIST_DIR} CACHE INTERNAL "") # the functions' callers can be in another folder
 set(RDOF_I18N_PY ${i18n_py} CACHE INTERNAL "")
 

@@ -8,7 +8,7 @@ set(RDOF_HOSTWEB_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 set(RDOF_HOSTWEB_DIR ${CMAKE_CURRENT_LIST_DIR} CACHE INTERNAL "") # for a call from another folder
 set(RDOF_WEB_LANGS "all" CACHE STRING
     "The web page's languages besides English: all, none, or codes (\"zh es\"; docs/translating.md)")
-include(${RDOF_HOSTWEB_ROOT}/esp_idf/main/web/lang/packs.cmake)
+include(${RDOF_HOSTWEB_ROOT}/web/lang/packs.cmake)
 
 # The library as target, its page with the packs of langs, from the catalogs in lang_dir. Its files go in
 # <binary dir>/<target>. (host-tests/web.cmake makes two more, for the tests.)

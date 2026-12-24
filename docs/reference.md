@@ -248,6 +248,7 @@ Flashing each board for the first time: [esp32-boards.md](esp32-boards.md). Each
 | `sdr/` | `rdof_sdr`: the SDR receive and transmit path on top of `common/`, and the host tools in `cli/` |
 | `rtlsdr/` | the RTL2832U + R820T / R828D driver: portable register logic, and `esp/rtl_usb.c`, the ESP-IDF USB host glue |
 | `hostweb/` | the firmware's web page served from a host tool ([hostweb/README.md](../hostweb/README.md)) |
+| `web/` | `lang/`: the web page's translations, for the firmware and the host tools ([translating.md](translating.md)). The page itself is in `esp_idf/main/web/` |
 | `components/` | ESP-IDF components with nothing of the gateway in them, each with its own README and its logic in plain C the host tests build: [netclock](../components/netclock/README.md) (a disciplined UTC clock), [wifilist](../components/wifilist/README.md) (a prioritized Wi-Fi list with a setup access point), [tinysctp](../components/tinysctp/README.md) (SCTP over UDP), [lr2021](../components/lr2021/README.md) (the Semtech LR2021), [gnss](../components/gnss/README.md) (NMEA) |
 | `esp_idf/` | the ESP-IDF project (`radiofoundry_gateway`) |
 | `host-tests/` | the host build of `common/`, `sdr/`, `rtlsdr/` and the components' portable parts, the tests, the golden fixtures, the fake radios (`fake_radio.c`) |
@@ -371,7 +372,7 @@ transmitter). One image, one settings document, one page.
 | `CONFIG_RDOF_MQTT`, `_RAW`, `_TLS` | y, y, n (y in `16mb`) | esp-mqtt; raw bursts on `.../raw`; TLS with the CA bundle |
 | `CONFIG_MQTT_PROTOCOL_5` (esp-mqtt's) | y | MQTT 5 and topic aliases, falling back to 3.1.1 |
 | `CONFIG_RDOF_WEB_FULL` | y | the full page; off: a settings form only. Both carry the Wi-Fi and clock sections |
-| `CONFIG_RDOF_WEB_LANGS` | `all` | the page's languages besides English: `all`, `none` or codes (`"zh es"`), from the catalogs in `esp_idf/main/web/lang` ([translating.md](translating.md)). Each is a gzipped pack in flash, no RAM |
+| `CONFIG_RDOF_WEB_LANGS` | `all` | the page's languages besides English: `all`, `none` or codes (`"zh es"`), from the catalogs in `web/lang` ([translating.md](translating.md)). Each is a gzipped pack in flash, no RAM |
 | `CONFIG_RDOF_OTA` | y | image upload from the page; needs two OTA slots |
 | `CONFIG_RDOF_SOFTAP` | y | the setup access point |
 | `CONFIG_RDOF_GNSS_EN_GPIO`, `_LEVEL` | -1 (48, 0 in `w12`) | a GNSS receiver's power switch; its PPS goes to netclock (`CONFIG_NETCLOCK_PPS_GPIO`, 41 in `w12`) |

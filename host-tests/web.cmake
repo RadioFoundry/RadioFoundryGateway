@@ -15,7 +15,7 @@ if(NOT WIN32)
         target_link_options(rdof_hostweb_tests PRIVATE -fsanitize=address,undefined)
     endif()
     add_test(NAME rdof_hostweb_tests COMMAND rdof_hostweb_tests)
-    # The page's language packs (tools/i18n.py, esp_idf/main/web/lang): the server with the test catalogs' packs, and
+    # The page's language packs (tools/i18n.py, web/lang): the server with the test catalogs' packs, and
     # English only, whose page is the file as it is; the picker and the packs' script on the page as built
     find_program(RDOF_PYTHON3 python3)
     set(weblang_variants en)

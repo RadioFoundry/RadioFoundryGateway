@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 /* The web page's language packs, a C table tools/i18n.py makes at build time from the catalogs
- * (esp_idf/main/web/lang). Only in a build that carries one, with RDOF_WEB_PACKS defined. The servers send a pack
+ * (web/lang). Only in a build that carries one, with RDOF_WEB_PACKS defined. The servers send a pack
  * as it is, from flash. */
 #ifndef RDOF_WEBPACKS_H
 #define RDOF_WEBPACKS_H

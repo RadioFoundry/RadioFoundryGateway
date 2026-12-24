@@ -43,7 +43,7 @@ menu "RadioFoundry Gateway"
         string "Web page languages besides English (all, none, or codes: \"zh es\")"
         default "all"
         help
-            The language packs the image carries, from the catalogs in main/web/lang
+            The language packs the image carries, from the catalogs in web/lang
             (docs/translating.md). all: every catalog there. With none the page is English and has
             no language picker.
 
