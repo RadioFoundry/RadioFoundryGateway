@@ -3497,6 +3497,7 @@ static void ob_clock(double now)
  * full duplex repeater stops, the modem goes simplex on the repeater's RX channel, and the TX LO may move for the job
  * (io_tune). Only an MMDVM modem's call is waited for (10 s at most): its queue isn't the program's to drop.
  * 1: the job may start; 0: not yet, the owner paused while the key-down ramps out; -1: not yet, the owner runs. */
+static bool mm_unkey(void);
 static int owner_yield_(double now, double asked)
 {
 #ifdef RDOF_TIER3
@@ -3517,6 +3518,10 @@ static int owner_yield_(double now, double asked)
                 RP.lo = R.tx_lo;
                 rdof_repeater_stop(&R.r);
                 say("bench: a job stops the repeater on the modem\n");
+                /* it may be keyed for the repeater just started (after the job before): the job's setup then leaves it
+                   sending nothing, with every reply as if it did */
+                if (!mm_unkey())
+                    say("bench: the modem before the job: %s\n", R.client.error);
             }
             return 1;
         }
@@ -8829,8 +8834,7 @@ static bool mm_unkey(void)
         known = rdof_modem_status(&R.client, &st) || known;
         if (known && !st.transmitting) {
             if (keyed)
-                fprintf(stderr, "modem: it was still keyed, off the air %.0f ms after it was set idle\n",
-                        (now_s() - t0) * 1e3);
+                say("modem: it was still keyed, off the air %.0f ms after it was set idle\n", (now_s() - t0) * 1e3);
             return true;
         }
         keyed = keyed || known;

@@ -136,6 +136,9 @@ receiver's own latency.
   tell, -5 to 22 on the air. A report reads +0.00 for the first 60 s, as no figure is known yet. No silent run with a
   right clock has been seen. Which of the three commands does it isn't known.
 
+  A bench job that took the modem 0.3 to 0.6 s after a repeater got it back failed the same way, every time; the job
+  now sets it idle and waits for its transmitter to go off first, as a start does.
+
 ### 2.2 Expected
 
 How the stock modem is expected to behave in duplex DMR, at 9600 b/s (a slot 288 bits, 264 burst and 24 CACH,
