@@ -80,6 +80,20 @@ void rdof_resamp_free(rdof_resamp_t *r)
     r->buf = NULL;
 }
 
+void rdof_resamp_align(rdof_resamp_t *r)
+{
+    const int mid = r->L * r->K / 2; /* the prototype's middle, (L K - 1) / 2, rounded */
+    r->next += mid / r->L;
+    r->phase = mid % r->L;
+}
+
+int rdof_resamp_need(const rdof_resamp_t *r, int n)
+{
+    const long newest = r->next + (r->phase + (long)(n - 1) * r->M) / r->L; /* the last one's newest input */
+    const long need = newest - (r->K - 1) + 1;
+    return need > 0 ? (int)need : 0;
+}
+
 int rdof_resamp_max_out(const rdof_resamp_t *r, int n) { return (int)((long)n * r->L / r->M) + 2; }
 
 int rdof_resamp_run(rdof_resamp_t *r, const rdof_cf_t *in, int n, rdof_cf_t *out)
