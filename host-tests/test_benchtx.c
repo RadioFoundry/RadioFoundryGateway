@@ -389,6 +389,37 @@ static void t_measured(void)
     rdof_benchtx_stop(&tb.t, NULL, "closed", clock_now);
 }
 
+/* A modem that falls behind the clock (its stream stalled): the bursts wait for its room, none are lost; one that says
+ * nothing more isn't waited for. */
+static void t_behind(void)
+{
+    static char f[8192];
+    for (int silent = 0; silent < 2; silent++) {
+        start(10);
+        tb.status_on = true, tb.st_tx = false, tb.st_space = 8;
+        run(0.3, true);
+        call_frame(f, sizeof f, true, 30, true); /* 32 bursts, 1.92 s */
+        tool_says(f);
+        tb.st_tx = true, tb.st_space = 5;
+        run(0.5, true);
+        const int before = tb.ndata;
+        CHECK(before >= 9 && before <= 12, "by the clock while it has room: %d", before);
+        tb.st_space = 0; /* its queue is full */
+        run(0.14, true);
+        const int full = tb.ndata;
+        tb.silent = silent;
+        run(silent ? 1.0 : 0.6, true);
+        CHECK(silent ? tb.ndata > full : tb.ndata == full, "%s: %d bursts, %d when it was full",
+              silent ? "silent: by the clock again" : "full: none handed over", tb.ndata, full);
+        CHECK(full - before <= 3 && !rdof_benchtx_done(&tb.t), "%d more before it said so", full - before);
+        tb.silent = false, tb.st_space = 7;
+        run(2.0, true);
+        CHECK(tb.ndata == 32 && said("\"why\":\"end\"") && tb.t.keyings == 1 && !tb.t.underruns,
+              "the whole call in one keying: %d bursts, %ld keyings", tb.ndata, tb.t.keyings);
+        rdof_benchtx_stop(&tb.t, NULL, "closed", clock_now);
+    }
+}
+
 static void t_underrun(void)
 {
     start(10);
@@ -423,6 +454,20 @@ static void t_max_key(void)
     tool_says(f);
     CHECK(rdof_benchtx_done(&tb.t) && said("\"code\":\"refused\""), "refused over the keying: %s", tb.frames);
     CHECK(tb.modes[tb.nmodes - 1] == RDOF_MODE_IDLE, "the modem idle");
+    /* a job that fills the queue itself (the bench line's): the key time ends the job, never keyed again with a hole
+     * in the call */
+    start(0.5);
+    run(0.2, true);
+    for (int i = 0; i < 20; i++) { /* 1.2 s */
+        rdof_benchtx_item_t it = {.control = i % 6 ? (uint8_t)(i % 6) : RDOF_SYNC_AUDIO};
+        tb.t.q[(tb.t.qh + tb.t.qn++) % RDOF_BENCHTX_QUEUE] = it;
+    }
+    run(1.5, true);
+    CHECK(rdof_benchtx_done(&tb.t) && said("\"why\":\"max_key\"") && said("\"code\":\"refused\"") &&
+              strstr(tb.t.error, "max_key_s"), "the key time ran out: %s", tb.frames);
+    CHECK(tb.ndata == 8 && tb.t.keyings == 1 && !strcmp(tb.last_why, "max_key"), "keyed once, 0.48 s: %d bursts, %ld "
+          "keyings, %s", tb.ndata, tb.t.keyings, tb.last_why);
+    CHECK(tb.modes[tb.nmodes - 1] == RDOF_MODE_IDLE, "the modem idle after it");
 }
 
 static void t_deadman(void)
@@ -1003,6 +1048,7 @@ void test_benchtx(void)
     t_control();
     t_call();
     t_measured();
+    t_behind();
     t_underrun();
     t_max_key();
     t_deadman();

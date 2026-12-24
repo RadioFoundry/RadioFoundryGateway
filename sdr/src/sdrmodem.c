@@ -828,6 +828,8 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
             break;
         }
         m->mode = p[0];
+        if (m->mode == RDOF_MODE_IDLE)
+            m->qn[0] = m->qn[1] = 0; /* what's queued goes with the mode, as on an MMDVM: a host's abort counts on it */
         ack(m, cmd);
         break;
     case RDOF_MMDVM_SET_FREQ: {

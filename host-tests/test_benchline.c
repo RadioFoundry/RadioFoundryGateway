@@ -3153,6 +3153,29 @@ static void test_outbound(void)
         CHECK(strstr(out, "\"code\":\"refused\"") && strstr(out, "max_key_s 20.0") && !strstr(out, "started") && !ob.open,
               "30 s over a 20 s limit: %s", out);
         rdof_bl_closed(lb, k, now);
+        /* a voice call the same, by its bursts: 3 headers, 6 a superframe and 8 terminators. 53 superframes: 19.74 s,
+         * 54: 20.10 s */
+        static const struct {
+            const char *job;
+            bool fits;
+        } KEY[] = {{"\"cmd\":\"voice\",\"superframes\":53", true},
+                   {"\"cmd\":\"voice\",\"superframes\":54", false},
+                   {"\"cmd\":\"voice\",\"superframes\":200", false},
+                   {"\"cmd\":\"voice\",\"superframes\":30,\"calls\":3", true}, /* each call a key-up of its own */
+                   {"\"cmd\":\"csbk\",\"count\":20", true}};
+        for (size_t i = 0; i < sizeof KEY / sizeof KEY[0]; i++) {
+            char req[256];
+            snprintf(req, sizeof req, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"freq\":438.1125,\"cc\":2,%s}}",
+                     KEY[i].job);
+            k = ask(lb, req, now);
+            for (int t = 0; t < 5; t++)
+                rdof_bl_tick(lb, now += 0.01);
+            drain(lb, k, out, sizeof out);
+            const bool refused = strstr(out, "\"code\":\"refused\"") && strstr(out, "max_key_s 20.0");
+            CHECK(KEY[i].fits ? !refused && strstr(out, "started") : refused && !strstr(out, "started"),
+                  "%s with a 20 s limit: %.300s", KEY[i].job, out);
+            rdof_bl_closed(lb, k, now);
+        }
         rdof_bl_free(lb);
     }
     rdof_bl_closed(bl, c, now);
