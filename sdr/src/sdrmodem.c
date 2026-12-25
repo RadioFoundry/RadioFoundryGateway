@@ -40,6 +40,7 @@ enum { NAK_UNKNOWN = 1, NAK_WRONG_MODE = 2, NAK_INVALID = 4, NAK_NO_SPACE = 5 };
 #define LEASE_S 10                 /* SET_ROLE's default */
 #define EPOCH_VALID_48K (120 * 48000) /* an epoch older than this labels nothing (split-duplex.md 7) */
 #define TAIL_48K 48000             /* radios stay on the slot timing this long after an unkey (repeater.md R2.6): 1 s */
+#define TAIL_OFF 0.25              /* ... for bursts this near their slot's place, in slots */
 #define SLOT_GUARD_US 1250         /* an inbound burst starts this long after its slot (30 ms less 27.5, halved) */
 
 #define RX_DELAY_48K(m) (40 + ((m)->rx_fs > 48000 ? 8 : 0)) /* the receiver reports a burst this late */
@@ -1075,6 +1076,12 @@ static bool tail_at(const rdof_sdrmodem_t *m, int64_t at)
     return m->tail_k > 0 && m->tail_hz == m->tx_hz && !m->align_target && !mapped(m) && at >= m->tail_from &&
            at <= m->tail_to;
 }
+
+/* The last key's base, moved with the transmit path's delay since: the radios keep the slots as they were on air. */
+static int64_t tail_base(const rdof_sdrmodem_t *m)
+{
+    return m->tail_base + (m->tail_late48 - m->tx_late48) * (int64_t)m->tx_fs / 48000;
+}
 #endif
 
 /* Duplex, keyed or just unkeyed (R2.6): a handheld's burst (MS sync, no CACH) is in the inbound slot its timing
@@ -1090,9 +1097,12 @@ bool rdof_sdrmodem_inbound_k(rdof_sdrmodem_t *m, const rdof_sdr_burst_t *sb, int
     if (!on && !tail_at(m, tx_at(m, sb->position)))
         return false;
     const double slot48 = (double)rdof_mod_slot_samples(&m->mod) * 48000 / m->tx_fs;
-    const double dt = (double)(sb->position - heard_at(m, on ? m->base : m->tail_base)) - SLOT_GUARD_US * 48 / 1000;
+    const double dt = (double)(sb->position - heard_at(m, on ? m->base : tail_base(m))) - SLOT_GUARD_US * 48 / 1000;
     const int64_t k = (int64_t)floor(dt / slot48 + 0.5); /* outbound slot k: even TS1; -1 and less before base */
-    m->inbound_off = dt / slot48 - (double)k;
+    const double off = dt / slot48 - (double)k;
+    if (!on && fabs(off) > TAIL_OFF)
+        return false; /* a radio on other timing */
+    m->inbound_off = off;
     if (!on) {
         const int64_t to = tx_at(m, sb->position + TAIL_48K); /* its call goes on by the same timing */
         m->tail_to = to > m->tail_to ? to : m->tail_to;
@@ -1524,7 +1534,9 @@ static void queue_duplex(rdof_sdrmodem_t *m, int64_t pos, int n)
         }
     } else if (m->slot_k < 0) {
         const bool tail = !tx_half && tail_at(m, pos + lead);
-        m->base = tail ? m->tail_base : pos + lead;
+        if (!tail)
+            m->grid_placed = false; /* off the UTC grid: its slot numbers are over */
+        m->base = tail ? tail_base(m) : pos + lead;
         m->slot_k = tail ? m->tail_k : 0; /* keyed again: the slots run on as the radios have them */
         if (tail && m->base + m->slot_k * slot < pos + lead)
             m->slot_k = (long)((pos + lead - m->base + slot - 1) / slot);
@@ -1656,6 +1668,7 @@ static void queue_duplex(rdof_sdrmodem_t *m, int64_t pos, int n)
             if (!tx_half) {
                 const int64_t end = m->base + m->slot_k * slot, hold = TAIL_48K * (int64_t)m->tx_fs / 48000;
                 m->tail_base = m->base;
+                m->tail_late48 = m->tx_late48;
                 m->tail_from = end - hold; /* earlier: the front end's sample count began again */
                 m->tail_to = end + hold;
                 m->tail_hz = m->key_hz;

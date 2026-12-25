@@ -219,6 +219,7 @@ typedef struct rdof_sdrmodem {
     long slot_k;                /* duplex: the next slot to queue */
     bool ramp_up;               /* duplex: the next slot queued is the key-up's first */
     int64_t tail_base;          /* duplex: base of the last key, for a radio still on its timing (repeater.md R2.6) */
+    int64_t tail_late48;        /* ... tx_late48 then */
     int64_t tail_from, tail_to; /* ... the modulator samples it holds for */
     long tail_k;                /* ... the slot after its last, 0: none */
     uint32_t key_hz, tail_hz;   /* the TX frequency the key's slots went to, and the tail's */

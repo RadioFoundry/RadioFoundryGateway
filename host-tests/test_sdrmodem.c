@@ -1134,6 +1134,35 @@ static void test_rekey_edges(void)
     b.b.family = RDOF_FAMILY_MS, b.position = base + (k + 4) * slot + 100;
     int64_t n;
     CHECK(U.m.grid_placed && !rdof_sdrmodem_inbound_k(&U.m, &b, &n), "UTC slots now: the old count is gone");
+
+    /* the map lost while keyed, and new slots a long time after */
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    for (int i = 0; i < 10; i++)
+        utc_step();
+    U.map = false;
+    rdof_sdrmodem_grid_map(&U.m, false, 0, 0, 0);
+    utc_cmd(RDOF_MMDVM_DMR_START, &off, 1);
+    for (int i = 0; i < 75; i++)
+        utc_step();
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    utc_step();
+    CHECK(U.m.slot_k < 5 && !U.m.grid_placed, "off the grid: no UTC slot numbers");
+    rdof_sdrmodem_free(&U.m);
+
+    /* the transmit path 20 ms shorter after the unkey: on air, the slots stay where the radios have them */
+    base = rekey_tail(0);
+    U.m.tx_late48 += 960;
+    for (int i = 0; i < 5; i++)
+        utc_step();
+    U.m.tx_late48 -= 960;
+    k = (long)((U.m.pos - base) / slot) & ~1l;
+    b.position = base + k * slot + 100 + 960; /* heard under the old key's TS1 */
+    CHECK(rdof_sdrmodem_inbound(&U.m, &b) == 1, "a shorter path: labeled by the slots on air");
+    b.position += slot / 2;
+    CHECK(rdof_sdrmodem_inbound(&U.m, &b) == 0, "half a slot off: not on that timing");
+    utc_cmd(RDOF_MMDVM_DMR_START, &on, 1);
+    utc_step();
+    CHECK(U.m.base == base + 960 && U.m.slot_k > 3, "keyed again: 960 samples on, in step on air");
     rdof_sdrmodem_free(&U.m);
 }
 
