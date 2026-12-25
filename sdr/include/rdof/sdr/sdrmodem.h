@@ -381,8 +381,9 @@ bool rdof_sdrmodem_transmitting(const rdof_sdrmodem_t *m);
  * owner (a transceiver's call, a repeater's) loses the rest of its transmission. */
 void rdof_sdrmodem_preempt(rdof_sdrmodem_t *m);
 /* Simplex: the key held through a call, as a hotspot holds it: the slot between bursts and the CACH gaps get a
- * filler with no sync, and the key drops a few slots after the last burst. Off: each burst keyed on its own. A
- * radio's slot lock rides on the carrier: some lose it in a 30 ms gap and miss a call's header. */
+ * filler with no sync, and the key drops a few slots after the last burst; a call with a lead held from its header
+ * on. Off: each burst keyed on its own, as an MS keys them (a lead joins the header only). A radio's slot lock rides
+ * on the carrier: some lose it in a 30 ms gap and miss a call's header. */
 void rdof_sdrmodem_simplex_hold(rdof_sdrmodem_t *m, bool on);
 /* The receiver's 48 kS/s position p: inside a span this modem keyed (half duplex: what the receiver heard there
  * is its own signal or nothing, so AFC and ppm learning skip it). */
