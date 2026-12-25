@@ -53,6 +53,7 @@ Modules with no C twin (new code is written in Rust only; its C callers build wi
 | `sigiq.rs` | `rdof/sigiq.h`: the bench's `iq` transmit mode, the client's cs16 baseband (`sdr/src/modes.c`) |
 | `signoise.rs` | `rdof/signoise.h`: noise on a bench transmit job (its fields, levels and generator) and the `noise` mode |
 | `dualport.rs` | `rdof/sdr/dualport.h`: two ports with the FPGA channelizer (the NCO steps, frames from the float channelizer, port 2's FIFO) |
+| `devrate.rs` | `rdof/sdr/devrate.h`: a device's sample rates and the receiver's for them, best first, and the resampler's taps between the two (`rdofradio`) |
 | `keylead.rs` | `rdof/keylead.h`: a bench voice job's lead before its first header (its fields and the segments the SDR modem sends) |
 | `benchsite.rs` | `rdof/benchsite.h`: the bench's `site` op's request made into the settings rdofradio restarts with (tier3 feature) |
 

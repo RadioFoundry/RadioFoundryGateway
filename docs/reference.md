@@ -124,6 +124,7 @@ What runs:
 | `rdof_sdr_tests`, `rdof_sdr_tests_min`, `rdof_sdr_edge_tests` | the SDR receive path against golden vectors; the corners they don't reach ([SDR tests](#sdr-tests)) |
 | `rdof_mod_tests`, `sdrmodem_tests`, `rdof_loopback_edge_tests`, `ipgw_sdr_tests` | the modulator, the SDR modem, its loopbacks, the IP gateway on the SDR modem |
 | `rdof_chzfx_tests`, `rdof_chzhw_tests`, `rdof_chzrx_tests`, `rdof_plutofpga_tests` | the PlutoSDR FPGA channelizer's model, its driver, the receiver on its frames, the board and bitstream checks |
+| `devrate`, `rdofradio_e2e_devrate` | rdofradio on a device whose rate isn't a multiple of 48 kS/s ([Device rates](#device-rates)): the resampler both ways in virtual time (flatness, images, delay, a long run in odd pieces, a stalled writer), DMR received and transmitted at 600, 300 and 150 kS/s with every burst on its place; then `--sim-sdr --sim-rates` end to end, a call to the parrot in and its echo out |
 | `rtlsdr_tests`, `rtlsdr_gaps_tests`, `rdof_soapy_tests` | the RTL-SDR driver against a fake dongle, its USB gap filler; rdofradio's SoapySDR device against a fake SoapySDR |
 | `sdr_selftest_tests`, `rdof_power_tests`, `rdof_txseam_tests` | the firmware's self-test check, its power key and battery numbers, where a long key-up's seams fall on the LR2021 |
 | `rdof_hostweb_tests`, `rdof_webapi_tests`, `rdof_radiocfg_tests` | the host web server, the shared web API (byte for byte against the firmware's status), `rdofradio --config` |
@@ -313,6 +314,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `sdrmodem`, `loopback` | the SDR as an MMDVM modem, and its end-to-end check |
 | `receiver` | one tuner: channelizer, a demod and a call tracker per channel, AFC |
 | `resample` | a rational polyphase resampler |
+| `devrate` | Rust only: a device's rates and the receiver's, which to run ([Device rates](#device-rates)) |
 | `ppm`, `rate` | the crystal's error from the AFC and from the sample clock |
 | `txguard` | the transmit stream's timekeeper for a host device |
 | `spectrum`, `bench` | the page's spectrum; the bench's wideband history and taps |
@@ -816,7 +818,7 @@ device's `driver` picks one.
 | `rtlsdr` | the default (`fe_rtlsdr.c` over `rtl_usb.c`); receive only |
 | `lr2021` | the W12: receive, half duplex transmit (`w12` overlay; below) |
 | `sim` | the self-test clip in a loop, in real time (`fe_sim.c`); full duplex into its own samples |
-| `sx1255` | a plan: Semtech's 400 to 510 MHz I/Q transceiver with separate RX and TX synthesizers (full duplex), I/Q over I2S. Nothing written |
+| `sx1255` | a plan: Semtech's 400 to 510 MHz I/Q transceiver with separate RX and TX synthesizers (full duplex), I/Q over I2S. Nothing written here; on a host, through SoapySDR ([An SX1255](#an-sx1255)) |
 | `soapy`, `iio` | host only (`rdofradio`, `rdofsdr`) |
 
 Provenance: the front-end interface, the drivers, the resampler (a textbook design), the LR2021 driver (Semtech's
@@ -1209,7 +1211,7 @@ rate must be a multiple of 48000 the device runs at exactly (`rdofsdr` warns whe
 | SDRplay RSP | SoapySDRPlay3 | 2400000 | untested; 2 MS/s or more |
 | Airspy Mini | SoapyAirspy | 6000000 | untested; 3 and 10 MS/s aren't multiples of 48000 |
 
-The Airspy R2 (2.5 and 10 MS/s only) doesn't fit. On the tested Pluto, SoapyPlutoSDR turns the FPGA's x8 decimator
+The Airspy R2 (2.5 and 10 MS/s only) doesn't fit `rdofsdr`; `rdofradio` resamples ([Device rates](#device-rates)). On the tested Pluto, SoapyPlutoSDR turns the FPGA's x8 decimator
 on below about 2.08 MS/s, and the board then streams a constant (through libiio too): run it at 2.4 MS/s or more.
 
 ### rdofradio
@@ -1285,7 +1287,56 @@ transmitting, the outbound on the 30 ms grid; half duplex sent back a whole call
 - **The rate** without `-r` is the least multiple of 48 kS/s, from the device's usual rate (768 kS/s through libiio,
   2.4 MS/s through SoapySDR), whose window holds every receive channel and which the channelizer takes (its FFT is 64
   times the decimation; pffft does factors 2, 3 and 5). The most: 2.4 MS/s on a Pluto's own ARM, 3.84 MS/s from a
-  host through libiio, 3.2 MS/s through SoapySDR. With the FPGA channelizer: [FPGA channelizer](#fpga-channelizer).
+  host through libiio, 3.2 MS/s through SoapySDR. With the FPGA channelizer: [FPGA channelizer](#fpga-channelizer). A SoapySDR device
+  that can't run at that rate: [Device rates](#device-rates).
+
+#### Device rates
+
+The receiver and the modulator run at a multiple of 48 kS/s. A SoapySDR device with none runs behind a resampler
+each way (`sdr/cli/rdofradio_resamp.c`), 24/25 and 25/24 for one at 600 kS/s:
+
+| Device | Receiver | Window for channels |
+|---|---|---|
+| 600 kS/s | 576 kS/s | 435 kHz |
+| 300 kS/s | 288 kS/s | 205 kHz |
+| 150 kS/s | 144 kS/s | 90 kHz |
+
+- **Without `-r`**, a device that refuses 2.4 MS/s (or the rate the channels need) is asked for its list, and the
+  widest that works is used, up to 3.2 MS/s. A device that takes the rate runs as it always did.
+- **With `-r`**, a multiple of 48000 is used as given, with no resampler. Any other rate is the device's, resampled:
+  `-r 600000`. The receiver needs 96 kS/s or more, in a small ratio to a multiple of 48000.
+- The start's log says so: "receiver: 576000 S/s, resampled from the device's 600000". Every other rate shown (the
+  page, the bench's `hello`) is the receiver's.
+- **Timing** is the same as without: the filters' delay is taken out of the count, so slots, measured delays and
+  `--tx-offset` don't change. A sample waits 27 us each way at 600 kS/s, 67 us at 300, 160 us at 150.
+- The band the channels use is flat within 0.001 dB; aliases and images are 80 dB down.
+- **The TX LO** is 100 kHz above the carrier. Where the stream doesn't reach that far (under 288 kS/s) it's as far as
+  it does: 43.75 kHz at 144 kS/s. `--tx-lo` sets it.
+- `--iio`, `--fpga-chz` and `rdofsdr` take multiples of 48000 only, and so does a build without Rust, or with
+  neither SoapySDR nor the simulators (a Pluto's).
+
+#### An SX1255
+
+A HAT with Semtech's SX1255, through SoapySDR's `sx` driver (SoapySX). Tested against simulated devices only, not on
+the hardware.
+
+```sh
+rdofradio --soapy driver=sx --gain 50 --tx-gain 30 --allow-tx --config config.json -v
+```
+
+- **Rates.** From a 38.4 MHz clock the driver offers 25, 50, 75, 150, 300 and 600 kS/s. Without `-r` it runs at 600;
+  `-r 300000` takes less CPU, with half the window.
+- **Frequencies.** The chip's synthesizers run from 400 to 510 MHz. rdofradio refuses others: the driver doesn't check.
+- **Receive gain.** The chip has no AGC. Without `--gain` it stays where the driver puts it, its most (78 dB): a strong
+  radio nearby overloads it. The 50 above is a place to start, not a measured value.
+- **Transmit power** isn't calibrated: set `--tx-gain` (0 to 39 dB), or give the HAT's measured output at its most
+  gain as `--tx-max-dbm` before using `--tx-power` or `power_dbm`. The chip alone gives about +5 dBm; a HAT's
+  amplifier adds its own.
+- **The TX LO.** The chip leaks some of its transmit LO: 8 dB under the carrier, typical, by its datasheet, before
+  its DC offset is calibrated. It falls 100 kHz above the carrier. Look at the output on a spectrum analyzer or a
+  second receiver before using an antenna. `--tx-lo` at the transmit frequency puts it under the carrier instead.
+- **Lost samples.** The driver skips over an overrun or an underrun and logs a warning; rdofradio isn't told. After an
+  underrun what follows goes out late, until rdofradio takes the delay out ([Timing](#timing)).
 
 #### Settings file
 

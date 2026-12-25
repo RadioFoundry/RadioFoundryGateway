@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 /*
  * rdofradio's device on SoapySDR (rdofradio_dev.h): any SoapySDR device that transmits, CF32 both ways; receive
- * only, any that receives.
+ * only, any that receives. A device with a few rates (an SX1255 HAT's six) says which before the open
+ * (rdofradio_soapy_rates).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <math.h>
@@ -29,8 +30,20 @@ static void fail(rdofradio_dev_t *d, const char *what)
     snprintf(d->error, sizeof d->error, "%s: %s", what, SoapySDRDevice_lastError());
 }
 
+/* a driver that doesn't check (SoapySX) tunes the chip past where its synthesizer runs, and nothing is heard */
+static bool out_of_range(rdofradio_dev_t *d, const char *what, double hz)
+{
+    if (!(d->lo_max_hz > 0) || (hz >= d->lo_min_hz && hz <= d->lo_max_hz))
+        return false;
+    snprintf(d->error, sizeof d->error, "%s: %.4f MHz is outside this device's %.0f to %.0f MHz", what,
+             hz / 1e6, d->lo_min_hz / 1e6, d->lo_max_hz / 1e6);
+    return true;
+}
+
 static int set_rx_freq(rdofradio_dev_t *d, double hz)
 {
+    if (out_of_range(d, "RX frequency", hz))
+        return -1;
     if (SoapySDRDevice_setFrequency(((soapy_t *)d)->dev, SOAPY_SDR_RX, 0, hz, NULL)) {
         fail(d, "RX frequency");
         return -1;
@@ -40,6 +53,8 @@ static int set_rx_freq(rdofradio_dev_t *d, double hz)
 
 static int set_tx_freq(rdofradio_dev_t *d, double hz)
 {
+    if (out_of_range(d, "TX frequency", hz))
+        return -1;
     if (SoapySDRDevice_setFrequency(((soapy_t *)d)->dev, SOAPY_SDR_TX, 0, hz, NULL)) {
         fail(d, "TX frequency");
         return -1;
@@ -132,6 +147,93 @@ static void close_dev(rdofradio_dev_t *d)
     free(s);
 }
 
+/* The device probed, for the open that follows: made once (a driver may reset and retune its chip each time) */
+static struct {
+    SoapySDRDevice *dev;
+    char args[512];
+} held;
+
+void rdofradio_soapy_release(void)
+{
+    if (held.dev)
+        SoapySDRDevice_unmake(held.dev);
+    held.dev = NULL;
+}
+
+static SoapySDRDevice *make(const char *args, char *err, size_t cap)
+{
+    SoapySDRDevice *dev = held.dev;
+    held.dev = NULL;
+    if (dev && !strcmp(args, held.args))
+        return dev;
+    if (dev)
+        SoapySDRDevice_unmake(dev);
+    SoapySDRKwargs kw = SoapySDRKwargs_fromString(args);
+    dev = SoapySDRDevice_make(&kw);
+    SoapySDRKwargs_clear(&kw);
+    if (!dev)
+        snprintf(err, cap, "soapy %s: %s", args, SoapySDRDevice_lastError());
+    return dev;
+}
+
+int rdofradio_soapy_probe(const char *args, char *err, size_t cap)
+{
+    if (strlen(args) >= sizeof held.args) {
+        snprintf(err, cap, "soapy: the arguments are too long");
+        return -1;
+    }
+    SoapySDRDevice *dev = make(args, err, cap);
+    if (!dev)
+        return -1;
+    held.dev = dev;
+    snprintf(held.args, sizeof held.args, "%s", args);
+    return 0;
+}
+
+static int rates_of(SoapySDRDevice *dev, rdof_devrate_range_t *r, int cap)
+{
+    size_t n = 0;
+    SoapySDRRange *s = SoapySDRDevice_getSampleRateRange(dev, SOAPY_SDR_RX, 0, &n);
+    if (!s)
+        return 0;
+    if (n > (size_t)cap)
+        n = (size_t)cap;
+    for (size_t i = 0; i < n; i++)
+        r[i] = (rdof_devrate_range_t){s[i].minimum, s[i].maximum, s[i].step};
+    free(s);
+    return (int)n;
+}
+
+int rdofradio_soapy_rates(rdof_devrate_range_t *r, int cap) { return held.dev ? rates_of(held.dev, r, cap) : 0; }
+
+#if RDOF_RUST
+bool rdofradio_soapy_takes(double rate, bool tx)
+{
+    rdof_devrate_range_t r[64];
+    const int n = rdofradio_soapy_rates(r, 64);
+    /* a list isn't the last word: SoapyRTLSDR's leaves out 2.4 MS/s, which it runs at */
+    return !n || rdof_devrate_takes(r, n, rate) ||
+           (!SoapySDRDevice_setSampleRate(held.dev, SOAPY_SDR_RX, 0, rate) &&
+            (!tx || !SoapySDRDevice_setSampleRate(held.dev, SOAPY_SDR_TX, 0, rate)));
+}
+#endif
+
+/* " (its rates: 0.15, 0.3, 0.6 MS/s)", for a rate it refused */
+static void rates_text(SoapySDRDevice *dev, char *out, size_t cap)
+{
+    rdof_devrate_range_t r[64];
+    const int n = rates_of(dev, r, 64);
+    size_t k = 0;
+    out[0] = 0;
+    for (int i = 0; i < n && k < cap; i++) {
+        k += (size_t)snprintf(out + k, cap - k, "%s%g", i ? ", " : " (its rates: ", r[i].min / 1e6);
+        if (r[i].max > r[i].min && k < cap)
+            k += (size_t)snprintf(out + k, cap - k, " to %g", r[i].max / 1e6);
+    }
+    if (n && k < cap)
+        snprintf(out + k, cap - k, " MS/s)");
+}
+
 rdofradio_dev_t *rdofradio_soapy_open(const char *args, const rdofradio_dev_setup_t *su, char *err, size_t cap)
 {
     soapy_t *s = calloc(1, sizeof *s);
@@ -151,11 +253,7 @@ rdofradio_dev_t *rdofradio_soapy_open(const char *args, const rdofradio_dev_setu
     d->write = wr;
     d->stop_tx = stop_tx;
     d->close = close_dev;
-    SoapySDRKwargs kw = SoapySDRKwargs_fromString(args);
-    s->dev = SoapySDRDevice_make(&kw);
-    SoapySDRKwargs_clear(&kw);
-    if (!s->dev) {
-        snprintf(err, cap, "soapy %s: %s", args, SoapySDRDevice_lastError());
+    if (!(s->dev = make(args, err, cap))) {
         free(s);
         return NULL;
     }
@@ -163,6 +261,8 @@ rdofradio_dev_t *rdofradio_soapy_open(const char *args, const rdofradio_dev_setu
     snprintf(d->name, sizeof d->name, "SoapySDR %s", driver ? driver : "");
     const bool pluto = driver && !strcasecmp(driver, "plutosdr");
     const bool rtl = driver && !strcasecmp(driver, "rtlsdr");
+    if (driver && !strcasecmp(driver, "sx")) /* SoapySX gives no range: the SX1255's, from its datasheet */
+        d->lo_min_hz = 400e6, d->lo_max_hz = 510e6;
     free(driver);
     for (int i = 0; i < su->n_settings; i++) { /* a bias tee nobody turned on looks like a dead antenna: not ignored */
         char key[64];
@@ -182,9 +282,24 @@ rdofradio_dev_t *rdofradio_soapy_open(const char *args, const rdofradio_dev_setu
         d->tx_gain_min = tr.minimum, d->tx_gain_max = tr.maximum;
         set_tx_gain(d, d->tx_gain_min);
     }
+    if (out_of_range(d, "RX frequency", su->rx_hz) || (tx && out_of_range(d, "TX frequency", su->tx_hz))) {
+        snprintf(err, cap, "soapy setup: %s", d->error);
+        SoapySDRDevice_unmake(s->dev);
+        free(s);
+        return NULL;
+    }
+    d->no_agc = !SoapySDRDevice_hasGainMode(s->dev, SOAPY_SDR_RX, 0);
     if (SoapySDRDevice_setSampleRate(s->dev, SOAPY_SDR_RX, 0, su->rate) ||
-        (tx && SoapySDRDevice_setSampleRate(s->dev, SOAPY_SDR_TX, 0, su->rate)) ||
-        SoapySDRDevice_setFrequency(s->dev, SOAPY_SDR_RX, 0, su->rx_hz, NULL) ||
+        (tx && SoapySDRDevice_setSampleRate(s->dev, SOAPY_SDR_TX, 0, su->rate))) {
+        char why[160], rates[160];
+        snprintf(why, sizeof why, "%s", SoapySDRDevice_lastError()); /* before the next call clears it */
+        rates_text(s->dev, rates, sizeof rates);
+        snprintf(err, cap, "soapy setup: %s: %.0f S/s%s", why, su->rate, rates);
+        SoapySDRDevice_unmake(s->dev);
+        free(s);
+        return NULL;
+    }
+    if (SoapySDRDevice_setFrequency(s->dev, SOAPY_SDR_RX, 0, su->rx_hz, NULL) ||
         (tx && SoapySDRDevice_setFrequency(s->dev, SOAPY_SDR_TX, 0, su->tx_hz, NULL)) ||
         SoapySDRDevice_setGainMode(s->dev, SOAPY_SDR_RX, 0, isnan(su->gain)) ||
         (!isnan(su->gain) && SoapySDRDevice_setGain(s->dev, SOAPY_SDR_RX, 0, su->gain)) ||

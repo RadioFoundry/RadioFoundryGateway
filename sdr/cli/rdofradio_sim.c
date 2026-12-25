@@ -223,6 +223,33 @@ int rdofradio_sim_tx_stall(const char *spec, char *err, size_t cap)
     return 0;
 }
 
+static rdof_devrate_range_t sim_rate[16];
+static int sim_nrate;
+
+int rdofradio_sim_rates(const char *spec, char *err, size_t cap)
+{
+    const char *p = spec;
+    for (sim_nrate = 0; sim_nrate < 16; p++) {
+        char *e;
+        const double r = strtod(p, &e);
+        if (e == p || r <= 0 || (*e && *e != ','))
+            break;
+        sim_rate[sim_nrate++] = (rdof_devrate_range_t){r, r, 0};
+        p = e;
+        if (!*e)
+            return 0;
+    }
+    snprintf(err, cap, "--sim-rates A,B,... (the only rates the simulated SDR takes, S/s, 16 at most)");
+    return -1;
+}
+
+int rdofradio_sim_rates_get(rdof_devrate_range_t *r, int cap)
+{
+    const int n = sim_nrate < cap ? sim_nrate : cap;
+    memcpy(r, sim_rate, sizeof *r * (size_t)n);
+    return n;
+}
+
 static int sim_source(int port, const char *spec, char *err, size_t cap)
 {
     const char *colon = strrchr(spec, ':');
@@ -649,6 +676,13 @@ rdofradio_dev_t *rdofradio_sim_open(const rdofradio_dev_setup_t *su, char *err, 
 {
     if (su->tx_interp > 1 && !(X.made && (X.reg[RDOF_CHZHW_DUC_CTRL / 4] & 1u))) {
         snprintf(err, cap, "--sim-sdr: a transmit stream at rate / %d with no TX interpolator on", su->tx_interp);
+        return NULL;
+    }
+    bool has = !sim_nrate;
+    for (int i = 0; i < sim_nrate; i++)
+        has |= sim_rate[i].min == su->rate;
+    if (!has) {
+        snprintf(err, cap, "--sim-sdr: %.0f S/s isn't one of --sim-rates", su->rate);
         return NULL;
     }
     if (tx_path[0] && su->rx_only) {

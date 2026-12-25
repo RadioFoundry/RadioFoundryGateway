@@ -309,10 +309,35 @@ if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
     target_link_options(rdof_plan_tests PRIVATE -fsanitize=address,undefined)
 endif()
 
+# rdofradio on a device whose rate isn't a multiple of 48 kS/s, in virtual time (rust's devrate.rs; Rust only).
+if(RDOF_RUST)
+    add_executable(rdof_devrate_tests test_devrate.c ../sdr/cli/rdofradio_resamp.c)
+    target_include_directories(rdof_devrate_tests PRIVATE ../sdr/cli)
+    target_compile_definitions(rdof_devrate_tests PRIVATE RDOF_SIM) # with it the resampler is built (rdofradio_dev.h)
+    target_link_libraries(rdof_devrate_tests PRIVATE rdof_sdr m)
+    set_target_properties(rdof_devrate_tests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(rdof_devrate_tests PRIVATE -Wall -Wno-unused-parameter)
+    if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(rdof_devrate_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(rdof_devrate_tests PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_test(NAME devrate COMMAND rdof_devrate_tests)
+    if(TARGET rdofradio AND RDOF_SIM AND UNIX)
+        # no RF: a simulated SDR with an SX1255's rates, a call to the parrot in and its echo out
+        add_test(NAME rdofradio_e2e_devrate COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/e2e_devrate.sh
+                 $<TARGET_FILE_DIR:rdofradio>)
+        set_tests_properties(rdofradio_e2e_devrate PROPERTIES TIMEOUT 180)
+    endif()
+endif()
+
 # rdofradio's SoapySDR device against a fake SoapySDR: --setting reaches the driver.
 add_executable(rdof_soapy_tests test_soapy.c ../sdr/cli/rdofradio_soapy.c)
-target_include_directories(rdof_soapy_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim ../sdr/cli ../sdr/include ../common/include)
-target_link_libraries(rdof_soapy_tests PRIVATE m)
+target_include_directories(rdof_soapy_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim ../sdr/cli)
+target_link_libraries(rdof_soapy_tests PRIVATE rdof_sdr m)
+if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC") # rdof_sdr is built with them
+    target_compile_options(rdof_soapy_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(rdof_soapy_tests PRIVATE -fsanitize=address,undefined)
+endif()
 add_test(NAME rdof_soapy_tests COMMAND rdof_soapy_tests)
 
 # rdofradio's libiio device against a fake libiio: a raw capture's receive port (the second port's gain, its samples).

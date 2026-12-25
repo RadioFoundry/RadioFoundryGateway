@@ -344,6 +344,10 @@ if(NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
     add_test(NAME rdof_benchsite_cargo_tests
         COMMAND ${RDOF_CARGO} test --features tier3,meas_full --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
                 --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_benchsite-cargo-test benchsite)
+    # A device's rates and the receiver's (rust's devrate.rs, rdof/sdr/devrate.h; Rust only).
+    add_test(NAME rdof_devrate_cargo_tests
+        COMMAND ${RDOF_CARGO} test --features tier3,meas_full --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
+                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_benchsite-cargo-test devrate)
 endif()
 
 # The pages' scripts parse (a syntax error leaves a page section empty, and nothing else says so).
