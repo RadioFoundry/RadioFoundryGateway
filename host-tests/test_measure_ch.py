@@ -4,8 +4,10 @@
 """The measure op's channel steps ("source": "channel", docs/spec/bench-api.md 14.12), end to end with no RF: the
 simulated Pluto with a two-input block and two TX ports (--sim-sdr --fpga-chz --sim-chz-ports --fpga-duc --sim-tx2).
 A channel step on port 1 agrees with a raw capture of the same carrier; one on port 2 measures an FM tone on a tuned
-tap; a channel plan runs during a port-2 key; and the refusals. Run by ctest; argument:
-rdofradio's path."""
+tap; a channel plan runs during a port-2 key; and the refusals. Those run half duplex: full duplex calibrates after
+every raw capture, and the simulated receiver never hears the pulse (port 1's carrier is on its frequency), so each took
+five tries, and a step could run out of its own. Full duplex has its own check: a channel step the calibration
+interrupts starts over. Run by ctest; argument: rdofradio's path."""
 import cmath
 import json
 import math
@@ -40,15 +42,16 @@ def recording(path, f, amp, dev):
 
 
 class Bench:
-    def __init__(self, d):
+    def __init__(self, d, duplex):
         self.err = open(os.path.join(d, "rdofradio.err"), "w+")
         self.radio = subprocess.Popen(
             [RDOF, "--allow-tx", "--sim-sdr", "--fpga-chz", "--sim-chz-ports", "--fpga-duc",
              "--sim-iq", os.path.join(d, "p1.cu8") + ":%.4f" % (CENTER / 1e6),
              "--sim-iq2", os.path.join(d, "p2.cu8") + ":%.4f" % (CENTER / 1e6),
              "--sim-tx", os.path.join(d, "a.cf32"), "--sim-tx2", os.path.join(d, "b.cf32"),
-             "-r", str(RATE), "--rx", "438.5", "--tx", "438.5", "--cc", "2", "--bench", "127.0.0.1:0",
-             "--bench-tx", "438.5", "--seconds", "90"], stderr=self.err, stdout=subprocess.DEVNULL)
+             "-r", str(RATE), "--rx", "438.5", "--tx", "438.5", "--duplex", duplex, "--cc", "2",
+             "--bench", "127.0.0.1:0", "--bench-tx", "438.5", "--seconds", "90"],
+            stderr=self.err, stdout=subprocess.DEVNULL)
         self.port = None
         for _ in range(100):
             m = re.search(r"bench: 127\.0\.0\.1:(\d+)", self.log())
@@ -83,6 +86,12 @@ class Bench:
         s.close()
         return out
 
+    def ready(self):
+        for _ in range(50):
+            if "center" in self.ask({"op": "info"})[0].get("window", {}):
+                break
+            time.sleep(0.1)
+
     def session(self, label):
         s = socket.create_connection(("127.0.0.1", self.port), timeout=8)
         s.sendall(json.dumps({"op": "session", "label": label}).encode() + b"\n")
@@ -115,12 +124,9 @@ def records(out):
 d = tempfile.mkdtemp(prefix="rdof-measch-")
 recording(os.path.join(d, "p1.cu8"), F1, 100, 0)
 recording(os.path.join(d, "p2.cu8"), F2, 50, DEV)
-b = Bench(d)
+b = Bench(d, "half")
 try:
-    for _ in range(50):
-        if "center" in b.ask({"op": "info"})[0].get("window", {}):
-            break
-        time.sleep(0.1)
+    b.ready()
 
     # port 1: a channel step, then a raw step of the same carrier: the same level, and the receiver given back between
     plan = {"defaults": {"threshold_dbfs": -40},
@@ -142,7 +148,7 @@ try:
         check(near(fm.get("cfo_hz"), 0, 30) and near(fm.get("dev_rms_hz"), 0, 60), "port 1's fm: %s" % fm)
         check(near(recs[2].get("power", {}).get("mean_dbfs"), pc if pc is not None else 99, 0.5),
               "a channel step after the raw one: %s" % recs[2].get("power"))
-    # each step's capture line (a channel step's again when the duplex calibration starts it over: the last stands)
+    # each step's capture line
     caps = {x["capture"]["step"]: x["capture"] for x in out if "capture" in x}
     check(len(caps) == 3 and caps[0]["fs"] == 48000 and caps[1]["fs"] == RATE and caps[2]["fs"] == 48000,
           "the capture lines: %s" % caps)
@@ -216,6 +222,21 @@ try:
     check(done.get("failed") == 1 and recs and "no channel hears" in json.dumps(recs[0]),
           "no channel there: %s" % json.dumps(out[-2:])[:300])
     check(b.radio.poll() is None, "rdofradio still runs")
+    b.stop()
+
+    # full duplex, a channel step while the receiver still calibrates (five tries from the start, 1.3 s each): it starts
+    # over, a capture line each time, and what it measures is the carrier, never the receiver on the TX LO. Out of
+    # tries (a busy host calibrates again) it says so.
+    b = Bench(d, "full")
+    b.ready()
+    out = b.ask({"op": "measure", "plan": {"steps": [{"freq_hz": F1, "source": "channel", "seconds": 0.5,
+                                                       "threshold_dbfs": -40, "analyses": ["power"]}]}}, 30)
+    recs = records(out)
+    r = recs[0] if recs else {}
+    check(sum("capture" in x for x in out) >= 2, "a step the calibration interrupts starts over: %s"
+          % json.dumps(out)[:400])
+    check(near(r.get("power", {}).get("mean_dbfs"), pc if pc is not None else 99, 0.5)
+          or "calibrat" in r.get("error", ""), "a step the calibration interrupted: %s" % json.dumps(r)[:300])
 finally:
     b.stop()
     if failures:
