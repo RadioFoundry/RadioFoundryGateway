@@ -3105,6 +3105,7 @@ static struct {
     uint32_t base;    /* the SDR modem's DMR_DATA count when the job took it */
     struct { uint32_t from; double hz; } off[RDOF_SDRMODEM_OFFSETS]; /* carrier offsets not yet handed to it */
     int noff;
+    bool held;        /* a simplex job's bursts on one carrier, else each its own key-up (bl_tx_hold) */
 #if RDOF_SDRMODEM_LEAD
     rdof_keylead_t lead; /* a key-up's lead not yet handed to it (lead_new), before burst lead_from pushed */
     uint32_t lead_from;
@@ -3128,6 +3129,7 @@ static bool bl_tx_open(void *ctx, uint32_t freq, int cc, rdof_bench_power_t powe
         BT.ready = BT.failed = BT.idle = false;
         BT.nin = BT.queued = 0;
         BT.pushed = 0, BT.noff = 0;
+        BT.held = true;
 #if RDOF_SDRMODEM_LEAD
         BT.lead_new = false;
 #endif
@@ -3140,6 +3142,13 @@ static bool bl_tx_open(void *ctx, uint32_t freq, int cc, rdof_bench_power_t powe
     if (!busy)
         BT.power = bench_level(power), BT.pw = power;
     return !busy;
+}
+
+static void bl_tx_hold(void *ctx, bool held)
+{
+    pthread_mutex_lock(&BT.mu);
+    BT.held = held;
+    pthread_mutex_unlock(&BT.mu);
 }
 
 static int bl_tx_space(void *ctx, char *why, size_t cap)
@@ -3941,6 +3950,7 @@ static bool bench_tx_poll(double now)
         BT.active = false, BT.want = 0;
         bench_power_off();
         R.m.off_n = 0, R.m.off_now = 0;
+        rdof_sdrmodem_simplex_hold(&R.m, true); /* the transceiver's own simplex calls: held */
         pthread_mutex_unlock(&BT.mu);
         owner_resume(true);
         return true;
@@ -3958,6 +3968,8 @@ static bool bench_tx_poll(double now)
             say("bench: the SDR modem can't send a lead now (not simplex, or one still going)\n");
     }
 #endif
+    if (BT.nin) /* set before the job's first push, the same to its end */
+        rdof_sdrmodem_simplex_hold(&R.m, BT.held);
     for (int i = 0; i < BT.nin && BT.tx.qn < RDOF_BENCHTX_QUEUE; i++)
         BT.tx.q[(BT.tx.qh + BT.tx.qn++) % RDOF_BENCHTX_QUEUE] = BT.in[i];
     BT.nin = 0;
@@ -5144,7 +5156,7 @@ static void bench_start(void)
                                           .sig_rate = bl_sig_rate, .ob_open = bl_ob_open, .ob_state = bl_ob_state,
                                           .ob_unkey = bl_ob_unkey, .ob_close = bl_ob_close, .ob_can = bl_ob_can,
                                           .ob_push = bl_ob_push, .tune = bl_tune, .tune_state = bl_tune_state,
-                                          .untune = bl_untune, .tx_port = bl_tx_port};
+                                          .untune = bl_untune, .tx_port = bl_tx_port, .tx_hold = bl_tx_hold};
     rdof_bl_platform_t p = pf;
     p.tx_noise = RDOF_SDRMODEM_NOISE && dev && !R.mmdvm; /* I/Q to the SDR: noise on a job (rdof/signoise.h) */
     if (!p.tx_noise)

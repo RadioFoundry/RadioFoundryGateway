@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "rdof/jsonp.h"
+#include "rdof/duplex.h"
 #include "rdof/keylead.h"
 #include "rdof/layer2.h"
 #include "rdof/mmdvm.h"
@@ -209,6 +210,73 @@ static run_t run(const rdof_keylead_t *l, int family)
     return r;
 }
 
+/* A simplex call of n bursts 60 ms apart, the key held or not, the lead l before it (NULL: none): the times the key
+ * drops for over a millisecond between the first sample with power and the last. */
+static int call_gaps(const rdof_keylead_t *l, int n, bool hold)
+{
+    static rdof_sdrmodem_t m;
+    static rdof_cf_t iq[CHUNK];
+    const rdof_sdrmodem_io_t io = {no_reply, NULL, tune, NULL, NULL};
+    CHECK(rdof_sdrmodem_init(&m, &io, FS, FS, false) == 0, "init: %s", m.error);
+    m.mode = RDOF_MODE_DMR, m.tuned = true, m.cc = CC;
+    rdof_mod_set_offset(&m.mod, (double)CH - CENTER);
+    rdof_sdrmodem_simplex_hold(&m, hold);
+    for (int c = 0; c < FS / 10 / CHUNK; c++)
+        rdof_sdrmodem_pull_iq(&m, m.pos, iq, CHUNK);
+    const uint64_t sync = rdof_data_sync(RDOF_MS_VOICE);
+    static const uint8_t lc9[9] = {0, 0, 0, 0, 0, 0xD7, 0x98, 0x70, 0x9D};
+    uint8_t p[34], f[64];
+    if (l)
+        CHECK(rdof_sdrmodem_lead_from(&m, m.data_in, l), "the modem takes the lead");
+    for (int i = 0; i < n; i++) {
+        const int dt = i == n - 1 ? RDOF_DT_TERMINATOR_WITH_LC : RDOF_DT_VOICE_LC_HEADER;
+        rdof_lc_burst(lc9, dt, CC, sync, p + 1);
+        p[0] = 0x40 | dt;
+        rdof_sdrmodem_write(&m, f, rdof_mmdvm_frame(RDOF_MMDVM_DMR_DATA2, p, 34, f, sizeof f));
+    }
+    int gaps = 0;
+    int64_t first = -1, off_from = -1;
+    for (int c = 0; c < (int)(2.0 * FS / CHUNK); c++) {
+        const int64_t at = m.pos;
+        rdof_sdrmodem_pull_iq(&m, at, iq, CHUNK);
+        for (int i = 0; i < CHUNK; i++) {
+            if (hypotf(iq[i].re, iq[i].im) > 1e-3f) {
+                if (first < 0)
+                    first = at + i;
+                if (off_from >= 0 && at + i - off_from > FS / 1000)
+                    gaps++;
+                off_from = -1;
+            } else if (first >= 0 && off_from < 0) {
+                off_from = at + i;
+            }
+        }
+    }
+    rdof_sdrmodem_free(&m);
+    return gaps;
+}
+
+/* Held: a lead whose burst is dropped halfway (an abort) doesn't keep the next one from going. */
+static void test_aborted_lead(void)
+{
+    static rdof_sdrmodem_t m;
+    static rdof_cf_t iq[CHUNK];
+    const rdof_sdrmodem_io_t io = {no_reply, NULL, tune, NULL, NULL};
+    CHECK(rdof_sdrmodem_init(&m, &io, FS, FS, false) == 0, "init: %s", m.error);
+    m.mode = RDOF_MODE_DMR, m.tuned = true, m.cc = CC;
+    rdof_sdrmodem_simplex_hold(&m, true);
+    const rdof_keylead_t l = lead_of("{\"lead\":\"idle\",\"lead_ms\":600}", RDOF_FAMILY_MS);
+    uint8_t p[34] = {0x40 | RDOF_DT_IDLE}, f[64];
+    rdof_duplex_idle(CC, p + 1);
+    CHECK(rdof_sdrmodem_lead_from(&m, m.data_in, &l), "the modem takes the lead");
+    rdof_sdrmodem_write(&m, f, rdof_mmdvm_frame(RDOF_MMDVM_DMR_DATA2, p, 34, f, sizeof f));
+    rdof_sdrmodem_pull_iq(&m, m.pos, iq, CHUNK);
+    CHECK(m.lead_i >= 0, "the lead has begun");
+    rdof_sdrmodem_preempt(&m);
+    rdof_sdrmodem_pull_iq(&m, m.pos, iq, CHUNK);
+    CHECK(rdof_sdrmodem_lead_from(&m, m.data_in, &l), "the next lead is taken after an abort");
+    rdof_sdrmodem_free(&m);
+}
+
 static void test_case(const char *json, int family, int idle_want)
 {
     const rdof_keylead_t l = lead_of(json, family);
@@ -254,6 +322,15 @@ int main(void)
     test_case("{\"lead\":\"idle\",\"lead_ms\":100}", RDOF_FAMILY_MS, 2);
     test_case("{\"lead\":\"idle\",\"lead_ms\":600}", RDOF_FAMILY_MS, 10);
     test_case("{\"lead\":\"idle\",\"lead_ms\":600}", RDOF_FAMILY_TS2, 10);
+    /* held: one carrier, a lead's from its key-up on (no gap after the header); not held: each burst on its own, a
+     * lead joined to the first */
+    const rdof_keylead_t cl = lead_of("{\"lead\":\"carrier\",\"lead_ms\":100}", RDOF_FAMILY_MS);
+    const int g[4] = {call_gaps(NULL, 8, false), call_gaps(&cl, 8, false), call_gaps(NULL, 8, true),
+                      call_gaps(&cl, 8, true)};
+    CHECK(g[0] == 7 && g[1] == 7, "not held: each of 8 bursts keyed on its own: %d gaps, %d with a lead", g[0], g[1]);
+    CHECK(g[2] == 0 && g[3] == 0, "held: one carrier: %d gaps, %d with a lead", g[2], g[3]);
+    printf("simplex, 8 bursts: not held %d gaps (with a lead %d), held %d (with a lead %d)\n", g[0], g[1], g[2], g[3]);
+    test_aborted_lead();
     /* the lead as sent: rounded to a symbol, a slot, two */
     CHECK(fabs(rdof_keylead_ms(&(rdof_keylead_t){RDOF_LEAD_CARRIER, 1, CC, 480, 4, -1}) - 100.0) < 1e-9 &&
               lead_of("{\"lead\":\"idle\",\"lead_ms\":100}", RDOF_FAMILY_MS).symbols == 576 &&

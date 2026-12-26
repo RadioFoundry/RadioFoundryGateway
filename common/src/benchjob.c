@@ -740,6 +740,20 @@ static int voice_headers(const rdof_bj_job_t *j)
 
 bool rdof_bj_offsets(const rdof_bj_job_t *j) { return j->steps > 0 || j->offset_hz != 0; }
 
+bool rdof_bj_held(const rdof_bj_job_t *j, const rdof_bj_burst_t *b, int n)
+{
+    if (j->cmd != RDOF_BJ_RAW)
+        return j->family == RDOF_FAMILY_BS;
+    for (int i = 0; i < n; i++) {
+        rdof_family_t f;
+        bool data;
+        int err;
+        if (rdof_detect_sync(b[i].burst, 4, &f, &data, &err))
+            return f == RDOF_FAMILY_BS;
+    }
+    return true;
+}
+
 int rdof_bj_step_of(const rdof_bj_job_t *j, int i)
 {
     if (j->steps <= 0)
