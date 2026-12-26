@@ -3764,7 +3764,8 @@ static void tick_run(rdof_bl_t *bl, conn_t *c, int ci, double now)
         else
             run_log(bl, c, now, "%s on %.4f MHz cc %d", CMDS[j->cmd], j->freq_mhz, j->cc);
         J->part = 0;
-        run_build(bl, c, now);
+        if (run_build(bl, c, now) && bl->p.tx_hold)
+            bl->p.tx_hold(bl->p.ctx, rdof_bj_held(j, J->b, J->nb));
         break;
     }
     case J_SEND: {

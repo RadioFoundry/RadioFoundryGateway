@@ -349,6 +349,10 @@ typedef struct {
     /* Optional: the transmit port (1, 2; the window's tx_ports) the next tx_open, sig_open or ob_open keys on, set
      * just before each. NULL hook: port 1 alone. */
     void (*tx_port)(void *ctx, int port);
+    /* Optional: how the open bench_tx job's bursts are keyed in simplex, set once before its first push: held, one
+     * carrier through a call, or each burst its own key-up. Without it (the ipgw op's packets, a NULL hook) the
+     * transmitter keys them its own way. */
+    void (*tx_hold)(void *ctx, bool held);
     int (*tx_space)(void *ctx, char *why, size_t cap);
     void (*tx_push)(void *ctx, uint8_t control, const uint8_t burst[33]);
     void (*tx_unkey)(void *ctx);

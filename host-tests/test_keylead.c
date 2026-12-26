@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "rdof/jsonp.h"
+#include "rdof/duplex.h"
 #include "rdof/keylead.h"
 #include "rdof/layer2.h"
 #include "rdof/mmdvm.h"
@@ -254,6 +255,28 @@ static int call_gaps(const rdof_keylead_t *l, int n, bool hold)
     return gaps;
 }
 
+/* Held: a lead whose burst is dropped halfway (an abort) doesn't keep the next one from going. */
+static void test_aborted_lead(void)
+{
+    static rdof_sdrmodem_t m;
+    static rdof_cf_t iq[CHUNK];
+    const rdof_sdrmodem_io_t io = {no_reply, NULL, tune, NULL, NULL};
+    CHECK(rdof_sdrmodem_init(&m, &io, FS, FS, false) == 0, "init: %s", m.error);
+    m.mode = RDOF_MODE_DMR, m.tuned = true, m.cc = CC;
+    rdof_sdrmodem_simplex_hold(&m, true);
+    const rdof_keylead_t l = lead_of("{\"lead\":\"idle\",\"lead_ms\":600}", RDOF_FAMILY_MS);
+    uint8_t p[34] = {0x40 | RDOF_DT_IDLE}, f[64];
+    rdof_duplex_idle(CC, p + 1);
+    CHECK(rdof_sdrmodem_lead_from(&m, m.data_in, &l), "the modem takes the lead");
+    rdof_sdrmodem_write(&m, f, rdof_mmdvm_frame(RDOF_MMDVM_DMR_DATA2, p, 34, f, sizeof f));
+    rdof_sdrmodem_pull_iq(&m, m.pos, iq, CHUNK);
+    CHECK(m.lead_i >= 0, "the lead has begun");
+    rdof_sdrmodem_preempt(&m);
+    rdof_sdrmodem_pull_iq(&m, m.pos, iq, CHUNK);
+    CHECK(rdof_sdrmodem_lead_from(&m, m.data_in, &l), "the next lead is taken after an abort");
+    rdof_sdrmodem_free(&m);
+}
+
 static void test_case(const char *json, int family, int idle_want)
 {
     const rdof_keylead_t l = lead_of(json, family);
@@ -307,6 +330,7 @@ int main(void)
     CHECK(g[0] == 7 && g[1] == 7, "not held: each of 8 bursts keyed on its own: %d gaps, %d with a lead", g[0], g[1]);
     CHECK(g[2] == 0 && g[3] == 0, "held: one carrier: %d gaps, %d with a lead", g[2], g[3]);
     printf("simplex, 8 bursts: not held %d gaps (with a lead %d), held %d (with a lead %d)\n", g[0], g[1], g[2], g[3]);
+    test_aborted_lead();
     /* the lead as sent: rounded to a symbol, a slot, two */
     CHECK(fabs(rdof_keylead_ms(&(rdof_keylead_t){RDOF_LEAD_CARRIER, 1, CC, 480, 4, -1}) - 100.0) < 1e-9 &&
               lead_of("{\"lead\":\"idle\",\"lead_ms\":100}", RDOF_FAMILY_MS).symbols == 576 &&

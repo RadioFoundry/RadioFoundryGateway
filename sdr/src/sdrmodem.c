@@ -1321,6 +1321,10 @@ static bool queue_simplex_held(rdof_sdrmodem_t *m, int64_t pos, int n)
 static void queue_simplex(rdof_sdrmodem_t *m, int64_t pos, int n)
 {
     const int64_t lead = rdof_mod_samples(&m->mod, LEAD_SYMBOLS), two = 2 * rdof_mod_slot_samples(&m->mod);
+#if RDOF_SDRMODEM_LEAD
+    if (m->lead_i >= 0 && (!m->qn[1] || !m->q[1][m->qh[1]].lead)) /* its burst was dropped (an abort) */
+        m->lead_i = -1, m->lead.kind = RDOF_LEAD_NONE;
+#endif
     if (m->sx_hold && (m->sx_on || !m->qn[1]
 #if RDOF_SDRMODEM_LEAD
                        || !m->q[1][m->qh[1]].lead
@@ -1329,10 +1333,6 @@ static void queue_simplex(rdof_sdrmodem_t *m, int64_t pos, int n)
         queue_simplex_held(m, pos, n);
         return;
     }
-#if RDOF_SDRMODEM_LEAD
-    if (m->lead_i >= 0 && (!m->qn[1] || !m->q[1][m->qh[1]].lead)) /* its burst was dropped (an abort) */
-        m->lead_i = -1, m->lead.kind = RDOF_LEAD_NONE;
-#endif
     while (m->qn[1]) {
 #if RDOF_SDRMODEM_LEAD
         if (m->q[1][m->qh[1]].lead) {
