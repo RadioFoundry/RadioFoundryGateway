@@ -48,10 +48,10 @@ function open(storage, {storageFails = false, bad = {}} = {}) {
   b.nav = new El('a', {title: 'Zoom out (-)'}, '\n  Overview ');
   b.help = new El('p', {}, 'This board runs\n  no radio or SDR.');
   b.log = new El('pre', {}, 'Overview');
-  b.fuzzy = new El('h2', {}, 'Clock');
+  b.empty = new El('h2', {}, 'Clock');
   b.drawn = new El('td', {}, '');
   b.once = new El('td', {}, '');
-  const body = new El('body', {}, h1, b.nav, b.help, b.log, b.fuzzy, b.drawn, b.once);
+  const body = new El('body', {}, h1, b.nav, b.help, b.log, b.empty, b.drawn, b.once);
   const head = new El('head');
   head.onappend = s => { b.asked.push(s.src); b.waiting.push(s); };
   const on = [];
@@ -88,7 +88,7 @@ function open(storage, {storageFails = false, bad = {}} = {}) {
     try { vm.runInContext(src, b.w); } catch (e) {}
     s.onload();
   };
-  b.texts = () => [b.nav.text, b.nav.attrs.title.nodeValue, b.help.text, b.log.text, b.fuzzy.text, b.drawn.text];
+  b.texts = () => [b.nav.text, b.nav.attrs.title.nodeValue, b.help.text, b.log.text, b.empty.text, b.drawn.text];
   return b;
 }
 const EN = ['\n  Overview ', 'Zoom out (-)', 'This board runs\n  no radio or SDR.', 'Overview', 'Clock',
