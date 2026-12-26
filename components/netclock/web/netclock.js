@@ -39,6 +39,7 @@
 <details><summary>References</summary><svg data-r="plot" viewBox="0 0 640 200"></svg>
 <div class="wrap"><table><thead><tr><th class="l">Time (UTC)</th><th class="l">Source</th><th>Result</th><th>Offset</th><th>Residual</th><th>In fit</th>
 <th>Rate</th><th>Die</th></tr></thead><tbody data-r="log"></tbody></table></div></details>`;
+    if (window.rdofApplyLang) window.rdofApplyLang();
     const $ = r => el.querySelector(`[data-r="${r}"]`);
     let clk = null, busy = false, lastPush = 0, formLoaded = false;
     const msg = (t, bad) => { $('msg').textContent = t; $('msg').style.color = bad ? 'var(--nc-bad)' : ''; };

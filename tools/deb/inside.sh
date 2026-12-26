@@ -7,7 +7,7 @@ echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99root   # its package c
 rm -f /etc/apt/apt.conf.d/docker-clean   # and is kept
 apt-get -qq update
 apt-get -qq install -y --no-install-recommends clang lld llvm gcc libc6-dev cmake make curl ca-certificates mmdebstrap \
-    debian-archive-keyring gpg gpgv dpkg-dev file libsoapysdr-dev >/dev/null
+    debian-archive-keyring gpg gpgv dpkg-dev file libsoapysdr-dev python3 >/dev/null
 export PATH=/w/rust/cargo/bin:$PATH
 if [ ! -x /w/rust/cargo/bin/rustup ]; then
     curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init

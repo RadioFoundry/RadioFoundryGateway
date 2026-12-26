@@ -49,6 +49,7 @@ The setup access point is `radiofoundry-<suffix>` (format `"radiofoundry-%s"`), 
 | GET | `/api/rtl/regs` | `CONFIG_RDOF_SDR` | none | JSON (§7), or 404 `no dongle` | reads the tuner over I2C under the receiver lock |
 | GET, POST | `/api/lr2021/*`: `mem`, `capture` (GET); `hold`, `cmd`, `spi`, `seq`, `tx`, `txmode`, `packet`, `dmr_rx`, `wake` (POST) | `CONFIG_RDOF_LR2021_LAB`: the lab build only (the `lab` overlay; not in a released image) | lab endpoints for LR2021 experiments (`tools/lr2021_lab.py`); `hold` takes the chip from the SDR first; `txmode` keys through the board's bypass, `chunk=` sets the FIFO's top-up, `pll=RATE` sends FM by the PLL's word (int16 Hz a sample; `how=0` CPU-paced commands, `1` frames alone with BUSY timed, `2` SPI segmented transfers of `seg=`, `3` a DMA ring; `gap=`, `head=`) | see `web.c` | the chip's state; not for normal use |
 | POST | `/api/ota` | `CONFIG_RDOF_OTA` (default y) | body: the app image (`.bin`), any length | 200 `updated; restarting` | writes the next OTA partition, sets it to boot, restart after 1 s |
+| GET | `/lang/<code>.js` | a language pack is in the image (`CONFIG_RDOF_WEB_LANGS`) | none | the pack (§9, Languages), gzipped, sent from flash: `text/javascript; charset=utf-8`, `Content-Encoding: gzip`, `Cache-Control: no-cache` (the host tools: `no-store`); 404 for a language the image doesn't have | none |
 | any | `/api/bench/v1/*` | `CONFIG_RDOF_BENCH` | see [bench-api.md](../bench-api.md) | | |
 | GET | `/api/clock` | always (netclock) | none | JSON (§8.1) | none |
 | POST | `/api/time` | always (netclock) | `{"utc_ms": n}` | `{"applied": bool, "source": "<clock source>"}`; 400 if the body is too long | sets the clock from the browser when `1.6e12 < n < 4.1e12` (2020 to 2100) and no better source holds it |
@@ -423,6 +424,18 @@ clock and uptime) and six tabs, by URL hash:
 
 Counts of trouble (errors, overflows, dropped, refused, ...) show orange when not zero, and what's down or failed red.
 Light and dark follow the browser's `prefers-color-scheme`. Below 640 px wide the less needed table columns go.
+
+**Languages.** The pages are in English. When the image carries language packs, the build (`tools/i18n.py`) puts a
+picker in the page after its heading: English, then each pack by its own name. Without one the page is the file as it
+is.
+
+- The choice is the browser's `localStorage.rdof_lang` (`en` by default), kept once its pack has loaded. The page
+  asks for `/lang/<code>.js` only when that language is picked or was kept. If it doesn't load, the page is in English.
+- A pack holds the catalog's text and the code that applies it, so a reader in English loads neither. It gives the
+  page and its scripts `window.rdofT(s)` (the translation, or `s`) and `window.rdofApplyLang()` (translate the static
+  text again), and sends `rdof-langchange` on `document` at each change of language. Picking English again puts the
+  English back.
+- Writing a catalog, the build options and the page's side: [translating.md](../../translating.md).
 
 What it shows follows `caps`: a tab, card, row or button for something the server doesn't have is hidden (a tab
 that goes is left for Overview), `/wifilist.js` and `/netclock.js` load only with `wifi` and `netclock`, the

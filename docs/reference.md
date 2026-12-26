@@ -134,6 +134,7 @@ What runs:
 | `rdof_radio_utc_tests`, `pluto_bundle`, `pluto_usb_serial_tests` | rdofradio's UTC slot timing; the Pluto bundle's `run.sh` and `install.sh` (needs `xz`); `run.sh` giving a USB radio to the generic usb-serial driver |
 | `rdof_memplan_tests`, `rdof_parrot_tests`, `rdof_mssim_tests`, `rdof_lastheard_tests`, `rdof_pffft_tests` | the memory plan, the parrot, the confirmed-data responder, Last heard, pffft against the built-in FFT |
 | `js_netclock`, `js_wifilist` | the page scripts parse (Node) |
+| `rdof_i18n_tests`, `rdof_weblang_js_tests`, `rdof_weblang_packs_tests`, `rdof_weblang_en_tests` | the page's languages: `tools/i18n.py` on good and bad catalogs and the repo's own (Python); the picker and the packs' script as built (Node); a server with packs, and one in English only |
 | `netclock`, `netclock_posix`, `wifilist`, `gnss`, `tinysctp_*`, `lr2021*` | the components' own ([components/](../components/)) |
 
 With libiio, three more check rdofradio's refusals before it opens a device (`rdofradio_listen_refuses_tx`,
@@ -247,7 +248,7 @@ Flashing each board for the first time: [esp32-boards.md](esp32-boards.md). Each
 | `sdr/` | `rdof_sdr`: the SDR receive and transmit path on top of `common/`, and the host tools in `cli/` |
 | `rtlsdr/` | the RTL2832U + R820T / R828D driver: portable register logic, and `esp/rtl_usb.c`, the ESP-IDF USB host glue |
 | `hostweb/` | the firmware's web page served from a host tool ([hostweb/README.md](../hostweb/README.md)) |
-| `web/` | the web page, for the firmware and the host tools: `index.html`, and the small `mini.html` (`CONFIG_RDOF_WEB_FULL=n`) |
+| `web/` | the web page, for the firmware and the host tools: `index.html`, the small `mini.html` (`CONFIG_RDOF_WEB_FULL=n`), and `lang/`, its translations ([translating.md](translating.md)) |
 | `components/` | ESP-IDF components with nothing of the gateway in them, each with its own README and its logic in plain C the host tests build: [netclock](../components/netclock/README.md) (a disciplined UTC clock), [wifilist](../components/wifilist/README.md) (a prioritized Wi-Fi list with a setup access point), [tinysctp](../components/tinysctp/README.md) (SCTP over UDP), [lr2021](../components/lr2021/README.md) (the Semtech LR2021), [gnss](../components/gnss/README.md) (NMEA) |
 | `esp_idf/` | the ESP-IDF project (`radiofoundry_gateway`) |
 | `host-tests/` | the host build of `common/`, `sdr/`, `rtlsdr/` and the components' portable parts, the tests, the golden fixtures, the fake radios (`fake_radio.c`) |
@@ -371,6 +372,7 @@ transmitter). One image, one settings document, one page.
 | `CONFIG_RDOF_MQTT`, `_RAW`, `_TLS` | y, y, n (y in `16mb`) | esp-mqtt; raw bursts on `.../raw`; TLS with the CA bundle |
 | `CONFIG_MQTT_PROTOCOL_5` (esp-mqtt's) | y | MQTT 5 and topic aliases, falling back to 3.1.1 |
 | `CONFIG_RDOF_WEB_FULL` | y | the full page; off: a settings form only. Both carry the Wi-Fi and clock sections |
+| `CONFIG_RDOF_WEB_LANGS` | `all` | the page's languages besides English: `all`, `none` or codes (`"zh es"`), from the catalogs in `web/lang` ([translating.md](translating.md)). Each is a gzipped pack in flash, no RAM |
 | `CONFIG_RDOF_OTA` | y | image upload from the page; needs two OTA slots |
 | `CONFIG_RDOF_SOFTAP` | y | the setup access point |
 | `CONFIG_RDOF_GNSS_EN_GPIO`, `_LEVEL` | -1 (48, 0 in `w12`) | a GNSS receiver's power switch; its PPS goes to netclock (`CONFIG_NETCLOCK_PPS_GPIO`, 41 in `w12`) |
@@ -408,7 +410,7 @@ internal RAM (DIRAM and IRAM, statically) goes over the profile's budget in `too
 
 | Build | Date | App image | Free in its slot | DIRAM used (of 334 KB) |
 |---|---|---|---|---|
-| `16mb` + `w12` (the Rust modules) | 2026-12-08 | 2587 KB | 1.5 MB of 4 MB | 186 KB |
+| `16mb` + `w12` (the Rust modules) | 2026-12-26 | 2603 KB | 1.5 MB of 4 MB | 186 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-26 | 2555 KB | 1.5 MB of 4 MB | 185 KB |
 | `16mb` + `w12` + `lab` | 2026-11-26 | 2574 KB | 1.5 MB of 4 MB | 187 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-25 | 2571 KB | 1.5 MB of 4 MB | 188 KB |
@@ -1601,6 +1603,8 @@ a host tool ([hostweb/README.md](../hostweb/README.md)). Build with `-DRDOF_HOST
 - The API is the firmware's code (`rdof/webapi.h`): `/api/status`, `/api/lastheard`, `/api/log`, with the hooks
   `/api/config`, `/api/resolved`, `/api/restart` and `/api/ota`; `501 not on this platform` for the rest.
 - The status's `caps` say what the server has, and the page hides the rest.
+- `-DRDOF_WEB_LANGS=` picks the page's languages besides English: `all` (the default), `none` or codes
+  ([translating.md](translating.md)). A build with one needs Python 3.
 - A POST (or any method but GET, HEAD and OPTIONS) whose `Origin` isn't the server's own host answers 403, as on
   the board; requests without an `Origin` are unchanged.
 
@@ -1621,7 +1625,8 @@ A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make roo
 no-RF test simulators (`--sim-sdr`, `--sim-ext`, `--mmdvm sim-hat`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them),
 the trunked site on an MMDVM modem with no SDR (CMake `RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE=ON` keeps it) and the
 bench's measure op (`RDOF_PLUTO_MEAS`). A site on a modem with the Pluto's receiver hearing its carrier runs. It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
-(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
+(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off. The page is in English only:
+`RDOF_PLUTO_LANGS="zh"` adds a language ([translating.md](translating.md)).
 
 **Run** from `/tmp` (RAM):
 

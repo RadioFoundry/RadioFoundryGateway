@@ -54,6 +54,16 @@ else()
     set(page ${CMAKE_CURRENT_SOURCE_DIR}/../../web/mini.html)
 endif()
 idf_build_get_property(python PYTHON)
+# With a language pack in the image (CONFIG_RDOF_WEB_LANGS): the page with the language picker, and the packs.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../web/lang/packs.cmake)
+rdof_web_catalogs(catalogs "${CONFIG_RDOF_WEB_LANGS}" ${RDOF_WEB_LANG_DIR})
+if(catalogs)
+    set(lang_dir ${CMAKE_CURRENT_BINARY_DIR}/lang)
+    rdof_web_packs(${python} ${page} ${lang_dir} ${catalogs})
+    set(page ${lang_dir}/page.html)
+    target_sources(${COMPONENT_LIB} PRIVATE ${lang_dir}/web_packs.c)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE RDOF_WEB_PACKS=1)
+endif()
 set(page_gz ${CMAKE_CURRENT_BINARY_DIR}/index.html.gz)
 add_custom_command(
     OUTPUT ${page_gz}

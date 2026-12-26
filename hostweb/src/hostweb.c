@@ -36,6 +36,9 @@
 #include "rdof/json.h"
 #include "rdof/lastheard.h"
 #include "rdof/webapi.h"
+#if RDOF_WEB_PACKS
+#include "rdof/webpacks.h"
+#endif
 
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -1073,8 +1076,9 @@ static bool send_all(int fd, const void *p, size_t n)
     return true;
 }
 
-static void respond_with(int fd, int code, const char *type, const void *body, size_t n, const char *filename,
-                         bool head)
+/* encoding: the body's Content-Encoding, or NULL */
+static void respond_with(int fd, int code, const char *type, const char *encoding, const void *body, size_t n,
+                         const char *filename, bool head)
 {
     static const struct {
         int code;
@@ -1091,16 +1095,17 @@ static void respond_with(int fd, int code, const char *type, const void *body, s
         snprintf(disp, sizeof disp, "Content-Disposition: attachment; filename=\"%s\"\r\n", filename);
     char h[384];
     int hn = snprintf(h, sizeof h,
-                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
-                      "%sConnection: close\r\n\r\n",
-                      code, why, type, n, disp);
+                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%s%sContent-Length: %zu\r\n"
+                      "Cache-Control: no-store\r\n%sConnection: close\r\n\r\n",
+                      code, why, type, encoding ? "Content-Encoding: " : "", encoding ? encoding : "",
+                      encoding ? "\r\n" : "", n, disp);
     if (send_all(fd, h, (size_t)hn) && n && !head)
         send_all(fd, body, n);
 }
 
 static void respond(int fd, int code, const char *type, const void *body, size_t n)
 {
-    respond_with(fd, code, type, body, n, NULL, false);
+    respond_with(fd, code, type, NULL, body, n, NULL, false);
 }
 
 /* the first case-insensitive match of what in s (strcasestr is a GNU extension) */
@@ -1304,7 +1309,7 @@ static void serve(int fd)
         size_t len = 0;
         char *b = exit_read(&len);
         if (b)
-            respond_with(fd, 200, "text/plain; charset=utf-8", b, len, NULL, head);
+            respond_with(fd, 200, "text/plain; charset=utf-8", NULL, b, len, NULL, head);
         else
             respond_str(fd, 404, "text/plain", "no exit recorded\n");
         free(b);
@@ -1336,7 +1341,7 @@ static void serve(int fd)
         }
         rdof_webapi_resp_t r;
         if (rdof_webapi_handle(&p, method, target, query, body, (size_t)body_len, &r)) {
-            respond_with(fd, r.status, r.type, r.body, r.len, r.filename, head);
+            respond_with(fd, r.status, r.type, NULL, r.body, r.len, r.filename, head);
             const bool restart = r.restart;
             rdof_webapi_done(&p, &r);
             if (restart)
@@ -1358,10 +1363,18 @@ static void serve(int fd)
         if (strcmp(a->path, target))
             continue;
         bool js = strstr(a->path, ".js") != NULL;
-        respond_with(fd, 200, js ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8", a->data, a->len, NULL,
-                     head);
+        respond_with(fd, 200, js ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8", NULL, a->data, a->len,
+                     NULL, head);
         return;
     }
+#if RDOF_WEB_PACKS
+    for (const rdof_web_pack_t *l = rdof_web_packs; l->path; l++) {
+        if (strcmp(l->path, target))
+            continue;
+        respond_with(fd, 200, "text/javascript; charset=utf-8", "gzip", l->gz, l->len, NULL, head);
+        return;
+    }
+#endif
     respond_str(fd, 404, "text/plain", "not found\n");
 }
 
