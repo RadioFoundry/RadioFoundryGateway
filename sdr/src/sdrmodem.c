@@ -39,6 +39,7 @@ enum { NAK_UNKNOWN = 1, NAK_WRONG_MODE = 2, NAK_INVALID = 4, NAK_NO_SPACE = 5 };
 #define COOLDOWN_S 20
 #define LEASE_S 10                 /* SET_ROLE's default */
 #define EPOCH_VALID_48K (120 * 48000) /* an epoch older than this labels nothing (split-duplex.md 7) */
+#define TAIL_48K 48000             /* radios stay on the slot timing this long after an unkey (repeater.md R2.6): 1 s */
 #define SLOT_GUARD_US 1250         /* an inbound burst starts this long after its slot (30 ms less 27.5, halved) */
 
 #define RX_DELAY_48K(m) (40 + ((m)->rx_fs > 48000 ? 8 : 0)) /* the receiver reports a burst this late */
@@ -74,6 +75,13 @@ bool rdof_sdrmodem_transmitting(const rdof_sdrmodem_t *m)
 static int64_t heard_at(const rdof_sdrmodem_t *m, int64_t s)
 {
     return s * 48000 / (int64_t)m->tx_fs + RX_DELAY_48K(m) + m->tx_late48;
+}
+
+/* Where the modulator would have put symbol 0 of a burst the receiver reports at 48 kS/s position p (heard_at's
+ * inverse). */
+static int64_t tx_at(const rdof_sdrmodem_t *m, int64_t p)
+{
+    return (p - RX_DELAY_48K(m) - m->tx_late48) * (int64_t)m->tx_fs / 48000;
 }
 
 static void remember(rdof_sdrmodem_t *m, int64_t start, const uint8_t *b)
@@ -190,6 +198,11 @@ void rdof_sdrmodem_carrier_ppm(rdof_sdrmodem_t *m, double ppm)
 
 static void key_up(rdof_sdrmodem_t *m)
 {
+    if (m->keyed) { /* the unkey still waits for its last slot: called off, the carrier and its time limit run on */
+        m->unkey = false;
+        return;
+    }
+    m->key_hz = m->tx_hz;
     m->keyed = true;
     m->unkey = false;
     m->ramp_up = true;
@@ -366,6 +379,7 @@ static void drop_role(rdof_sdrmodem_t *m)
     m->keyed = m->unkey = false;
     m->qn[0] = m->qn[1] = 0;
     m->slot_k = -1;
+    m->tail_k = 0;
     m->sx_on = false;
     m->clock_running = false;
     m->has_at = false;
@@ -812,6 +826,7 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
              * the modem said it was transmitting with nothing on the air (a split repeater job ending keyed) */
             m->keyed = m->unkey = false;
             m->slot_k = -1;
+            m->tail_k = 0;
             m->tx_active[0] = m->tx_active[1] = false;
         }
         m->duplex = !(p[0] & RDOF_MMDVM_SIMPLEX);
@@ -925,7 +940,7 @@ static void on_frame(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
         }
         if (len >= 1 && p[0]) {
             m->queue_keyed = false;
-            if (!m->keyed && !m->stopped && !(m->role == ROLE_TX && m->now48 < m->cool_until48))
+            if ((!m->keyed || m->unkey) && !m->stopped && !(m->role == ROLE_TX && m->now48 < m->cool_until48))
                 key_up(m);
         } else if (m->keyed && !m->hold) {
             m->unkey = true;
@@ -991,13 +1006,6 @@ int rdof_sdrmodem_busy(const rdof_sdrmodem_t *m)
     return mask;
 }
 
-/* Where the modulator would have put symbol 0 of a burst the receiver reports at 48 kS/s position p (heard_at's
- * inverse). */
-static int64_t tx_at(const rdof_sdrmodem_t *m, int64_t p)
-{
-    return (p - RX_DELAY_48K(m) - m->tx_late48) * (int64_t)m->tx_fs / 48000;
-}
-
 int64_t rdof_sdrmodem_tx_frontier48(const rdof_sdrmodem_t *m)
 {
     return heard_at(m, m->mod.pos + rdof_mod_samples(&m->mod, LEAD_SYMBOLS));
@@ -1059,25 +1067,49 @@ static bool data_over(rdof_sdrmodem_t *m, int i, const rdof_burst_t *b)
     return false;
 }
 
-/* Duplex, keyed: a handheld's burst (MS sync, no CACH) is in the inbound slot its timing against our outbound says:
- * a duplex repeater's inbound TSx is under its outbound TSx, as an MMDVM labels it (measured with a handheld on a
- * 5 MHz split, 2026-10-27). The 1-2 crossover is a single frequency repeater's only. */
+#if RDOF_FEATURE_REPEATER
+/* Duplex, not a role: at modulator sample at the radios still have the last key's timing, tail_base (R2.6). Not where
+ * UTC or the host's ALIGN sets the slots. */
+static bool tail_at(const rdof_sdrmodem_t *m, int64_t at)
+{
+    return m->tail_k > 0 && m->tail_hz == m->tx_hz && !m->align_target && !mapped(m) && at >= m->tail_from &&
+           at <= m->tail_to;
+}
+#endif
+
+void rdof_sdrmodem_tx_moved(rdof_sdrmodem_t *m, int64_t n)
+{
+    m->tail_base -= n;
+    m->tail_from -= n;
+    m->tail_to -= n;
+}
+
+/* Duplex, keyed or just unkeyed (R2.6): a handheld's burst (MS sync, no CACH) is in the inbound slot its timing
+ * against our outbound says: a duplex repeater's inbound TSx is under its outbound TSx, as an MMDVM labels it
+ * (measured with a handheld on a 5 MHz split). The 1-2 crossover is a single frequency repeater's only. */
 bool rdof_sdrmodem_inbound_k(rdof_sdrmodem_t *m, const rdof_sdr_burst_t *sb, int64_t *k_out)
 {
+    *k_out = 0;
 #if RDOF_FEATURE_REPEATER
-    if (m->duplex && !m->role && m->keyed && m->slot_k >= 0 && sb->b.family == RDOF_FAMILY_MS) {
-        const double slot48 = (double)rdof_mod_slot_samples(&m->mod) * 48000 / m->tx_fs;
-        const double dt = (double)(sb->position - heard_at(m, m->base)) - SLOT_GUARD_US * 48 / 1000;
-        const int64_t k = (int64_t)floor(dt / slot48 + 0.5); /* outbound slot k: even TS1; -1 and less before base */
-        m->inbound_off = dt / slot48 - (double)k;
-        *k_out = m->grid_placed ? m->grid_n0 + k : k;
-        return true;
+    if (!m->duplex || m->role || sb->b.family != RDOF_FAMILY_MS)
+        return false;
+    const bool on = m->keyed && m->slot_k >= 0;
+    if (!on && !tail_at(m, tx_at(m, sb->position)))
+        return false;
+    const double slot48 = (double)rdof_mod_slot_samples(&m->mod) * 48000 / m->tx_fs;
+    const double dt = (double)(sb->position - heard_at(m, on ? m->base : m->tail_base)) - SLOT_GUARD_US * 48 / 1000;
+    const int64_t k = (int64_t)floor(dt / slot48 + 0.5); /* outbound slot k: even TS1; -1 and less before base */
+    m->inbound_off = dt / slot48 - (double)k;
+    if (!on) {
+        const int64_t to = tx_at(m, sb->position + TAIL_48K); /* its call goes on by the same timing */
+        m->tail_to = to > m->tail_to ? to : m->tail_to;
     }
+    *k_out = m->grid_placed ? m->grid_n0 + k : k;
+    return true;
 #else
     (void)m, (void)sb;
-#endif
-    *k_out = 0;
     return false;
+#endif
 }
 
 int rdof_sdrmodem_inbound(rdof_sdrmodem_t *m, const rdof_sdr_burst_t *sb)
@@ -1492,14 +1524,20 @@ static void queue_duplex(rdof_sdrmodem_t *m, int64_t pos, int n)
                   cach = rdof_mod_samples(&m->mod, CACH_SYMBOLS);
     const bool tx_half = m->role == ROLE_TX;
     if ((!m->keyed || m->slot_k < 0) && place(m, pos + lead, slot)) {
+        m->tail_k = 0;
         m->clock_running = tx_half; /* on its target (UTC or the host's ALIGN): snapped while unkeyed */
         if (tx_half && m->align_target && !m->aligned) { /* back on the last ALIGN's grid after a retune */
             m->aligned = true;
             m->align_flags = RDOF_OPS_ALIGNED | RDOF_OPS_COUNTER_BASE;
         }
     } else if (m->slot_k < 0) {
-        m->base = pos + lead;
-        m->slot_k = 0;
+        const bool tail = !tx_half && tail_at(m, pos + lead);
+        if (!tail)
+            m->grid_placed = false; /* off the UTC grid: its slot numbers are over */
+        m->base = tail ? m->tail_base : pos + lead;
+        m->slot_k = tail ? m->tail_k : 0; /* keyed again: the slots run on as the radios have them */
+        if (tail && m->base + m->slot_k * slot < pos + lead)
+            m->slot_k = (long)((pos + lead - m->base + slot - 1) / slot);
         m->clock_running = tx_half;
     } else if (m->base + m->slot_k * slot < pos + lead) {
         if (tx_half) { /* unkeyed, or fell behind: the slot clock runs on */
@@ -1513,9 +1551,8 @@ static void queue_duplex(rdof_sdrmodem_t *m, int64_t pos, int n)
                     m->skip_to = m->slot_k;
                 }
             }
-        } else { /* fell behind (a skip): carry on from now */
-            m->base = pos + lead;
-            m->slot_k = 0;
+        } else { /* fell behind (a skip): carry on at the next slot */
+            m->slot_k = (long)((pos + lead - m->base + slot - 1) / slot);
             m->ramp_up = true;
         }
     }
@@ -1604,6 +1641,8 @@ static void queue_duplex(rdof_sdrmodem_t *m, int64_t pos, int n)
         m->src_has = false; /* sent: the next slot asks again */
         if (m->key_k < 0)
             m->key_k = m->slot_k;
+        if (!m->unkey)
+            m->key_hz = m->tx_hz; /* retuned while keyed: the slots go on there */
         m->ramp_up = false;
         m->cach_bursts++;
         remember(m, at + cach, burst);
@@ -1624,8 +1663,15 @@ static void queue_duplex(rdof_sdrmodem_t *m, int64_t pos, int n)
         if (m->unkey) {
             m->keyed = m->unkey = false;
             m->tx_active[0] = m->tx_active[1] = false;
-            if (!tx_half)
+            if (!tx_half) {
+                const int64_t end = m->base + m->slot_k * slot, hold = TAIL_48K * (int64_t)m->tx_fs / 48000;
+                m->tail_base = m->base;
+                m->tail_from = end - hold; /* earlier: the front end's sample count began again */
+                m->tail_to = end + hold;
+                m->tail_hz = m->key_hz;
+                m->tail_k = m->slot_k;
                 m->slot_k = -1;
+            }
         }
     }
 #else
