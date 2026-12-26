@@ -160,10 +160,11 @@ typedef struct {
 /* A slot source (duplex, role 0): what a trunked site's control carrier sends (docs/spec/fw/tier3.md 9.1). Asked for
  * every outbound slot before the modem looks at its DMR_DATA queue, about one slot plus the transmit lead before air.
  * k: the slot, TS1 even; on the UTC grid the grid slot n (rdof_sdrmodem_grid), else the modem's own count from the
- * key-up. Fills burst and returns true, or false for the modem's own (queued or idle). *at (preset -1): the AT bit
- * of the CACH before slot k (0, 1; -1 the modem's own, the inbound busy state). *slc28 (preset -1): a 28-bit short LC,
- * on air from the next 4-slot CACH cycle (this slot when it starts one); -1 keeps the one on air. Asked again for the same k
- * only when the modulator had no room: the modem keeps the first answer. */
+ * key-up, going on through a quick re-key (repeater.md R2.6). Fills burst and returns true, or false for the modem's
+ * own (queued or idle). *at (preset -1): the AT bit of the CACH before slot k (0, 1; -1 the modem's own, the inbound
+ * busy state). *slc28 (preset -1): a 28-bit short LC, on air from the next 4-slot CACH cycle (this slot when it starts
+ * one); -1 keeps the one on air. Asked again for the same k only when the modulator had no room: the modem keeps the
+ * first answer. */
 typedef struct {
     bool (*slot)(void *ctx, int64_t k, uint8_t burst[RDOF_BURST_BYTES], int *at, int32_t *slc28);
     void *ctx;
@@ -217,6 +218,10 @@ typedef struct rdof_sdrmodem {
     int64_t base;               /* duplex: slot 0's start (its CACH's first symbol) */
     long slot_k;                /* duplex: the next slot to queue */
     bool ramp_up;               /* duplex: the next slot queued is the key-up's first */
+    int64_t tail_base;          /* duplex: base of the last key, for a radio still on its timing (repeater.md R2.6) */
+    int64_t tail_from, tail_to; /* ... the modulator samples it holds for */
+    long tail_k;                /* ... the slot after its last, 0: none */
+    uint32_t key_hz, tail_hz;   /* the TX frequency the key's slots went to, and the tail's */
     long key_k;                 /* duplex: the slot DMR_START's key-up started on, -1 none queued yet */
     uint32_t slot_skips;        /* split TX half: the slot clock fell behind mid key-up and jumped */
     long skip_from, skip_to;    /* the last jump: slots skip_from to skip_to - 1 never went out */
@@ -406,7 +411,12 @@ int rdof_sdrmodem_at(const rdof_sdrmodem_t *m);
 /* Split RX half: the slot (1, 2) a burst starting at 48 kS/s position pos48 is labeled with, 0 without a valid epoch
  * (counts nothing; for tests). */
 int rdof_sdrmodem_label(rdof_sdrmodem_t *m, int64_t pos48);
-/* Duplex repeater, keyed: the inbound slot (1, 2) of a handheld's burst by its timing; 0 for any other burst. */
+/* Unkeyed, the platform added n samples to the transmit path behind the modulator (less than 0: took them out). What
+ * comes next goes out that much later, and the slots the radios still have (repeater.md R2.6) don't. A new measure of
+ * tx_late48 alone is no such move. */
+void rdof_sdrmodem_tx_moved(rdof_sdrmodem_t *m, int64_t n);
+/* Duplex repeater, keyed or unkeyed so lately that radios still have its timing (repeater.md R2.6): the inbound slot
+ * (1, 2) of a handheld's burst by its timing; 0 for any other burst. */
 int rdof_sdrmodem_inbound(rdof_sdrmodem_t *m, const rdof_sdr_burst_t *sb);
 /* The same burst's outbound slot k, as the slot source counts it (the UTC grid's n when placed on it; off it, a burst
  * just before slot 0 is -1); false for any other burst. A trunked site gives it to the controller (rdof_t3unit_rx). */

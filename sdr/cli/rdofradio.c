@@ -962,6 +962,7 @@ static void tx_lead_for_move(double to)
         for (int64_t i = fill; i < want; i++)
             W.buf[(W.head + i - fill) % RING] = (rdof_cf_t){0, 0};
         W.head += want - fill;
+        rdof_sdrmodem_tx_moved(&R.m, (want - fill) * (int64_t)R.m.tx_fs / (int64_t)R.tx_rate);
         pthread_cond_broadcast(&W.cv);
     } else {
         int64_t cut = 0; /* zeros only: never a job's samples */
@@ -972,6 +973,7 @@ static void tx_lead_for_move(double to)
             cut++;
         }
         W.head -= cut;
+        rdof_sdrmodem_tx_moved(&R.m, -cut * (int64_t)R.m.tx_fs / (int64_t)R.tx_rate);
         if (W.port_at > W.head) /* a port change waiting: from the first sample put in after */
             W.port_at = W.head;
     }
@@ -10767,6 +10769,7 @@ static int run(int argc, char **argv)
                     for (int64_t i = 0; i < add; i++)
                         W.buf[(W.head + i) % RING] = (rdof_cf_t){0, 0};
                     W.head += add, fill += add, R.ring_min += add;
+                    rdof_sdrmodem_tx_moved(&R.m, add * (int64_t)R.m.tx_fs / (int64_t)txrate);
                     pthread_cond_broadcast(&W.cv);
                     say("transmit: %.1f ms of lead put back (the ring had run short)\n", 1e3 * (double)add / txrate);
                 } else if (!hot && R.ring_floor0 >= 0 && R.ring_ref < 0 &&
@@ -10778,6 +10781,7 @@ static int run(int argc, char **argv)
                         cut = fill - CHUNK;
                     if (cut > 0) {
                         W.head -= cut, fill -= cut, R.ring_min -= cut;
+                        rdof_sdrmodem_tx_moved(&R.m, -cut * (int64_t)R.m.tx_fs / (int64_t)txrate);
                         if (W.port_at > W.head)
                             W.port_at = W.head;
                         say("transmit: %.1f ms of lead taken out (the ring held too much)\n", 1e3 * (double)cut / txrate);
@@ -10796,6 +10800,7 @@ static int run(int argc, char **argv)
                             cut = R.ring_min - R.ring_floor0;
                         if (cut > 0) {
                             W.head -= cut;
+                            rdof_sdrmodem_tx_moved(&R.m, -cut * (int64_t)R.m.tx_fs / (int64_t)txrate);
                             if (W.port_at > W.head)
                                 W.port_at = W.head;
                             drift -= cut;
