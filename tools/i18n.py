@@ -4,7 +4,7 @@
 """The web page's translations (docs/translating.md): a JSON catalog a language, web/lang/<code>.json, with the
 English as the key. The languages are the catalogs that exist.
 
-    tools/i18n.py --check [FILE.json...]  exit 1 when a catalog can't be built; also says what isn't translated and what
+    tools/i18n.py --check [FILE.json...]  exit 1 when a catalog can't be built; also says what isn't there or translated and what
                                           the pages no longer hold (shown in English, or unused: no error). By default
                                           every catalog
     tools/i18n.py --update FILE.json      add the pages' text the catalog doesn't have, not translated yet; a new file
@@ -154,7 +154,7 @@ class Static(html.parser.HTMLParser):
         self.body = self.body or tag == "body"
         if self.skip is None and tag in ("script", "style", "textarea", "pre"):
             self.skip = tag
-        self.out += [v for k, v in attrs if k in ("title", "placeholder") and v]
+        self.out += [" ".join(v.split()) for k, v in attrs if k in ("title", "placeholder") and v]
 
     def handle_endtag(self, tag):
         if tag == self.skip:
@@ -187,6 +187,7 @@ def said():
                 p.feed("<body>" + m.group(1))
                 found += p.out
         found += [js_text(m.group(1)[1:-1]) for m in CALL.finditer(src)]
+    found += [js_text(s) for s in re.findall(r"\.title = '((?:[^'\\\n]|\\.)*)'", read(os.path.join(LANG_DIR, "pick.js")))]
     out = []
     for s in found:
         if re.search(r"[A-Za-z]", s) and s not in out:
@@ -207,10 +208,13 @@ def update(path):
 
 
 def check(paths):
-    flat = " ".join(" ".join(js_text(read(p)) for p in PAGES + SCRIPTS).split())
+    files = PAGES + SCRIPTS + [os.path.join(LANG_DIR, "pick.js")]
+    flat = " ".join(" ".join(js_text(read(p)) for p in files).split())
     for path in paths:
         code, _, name, entries = catalog(path)
-        notes = [("not translated", [k for k, v in entries if not v]),
+        have = {k for k, _ in entries}
+        notes = [("not in the catalog (--update adds it)", [s for s in said() if s not in have]),
+                 ("not translated", [k for k, v in entries if not v]),
                  ("not in the pages", [k for k, _ in entries if " ".join(k.split()) not in flat])]
         print("%s (%s): %d entries, a pack of %d bytes" % (code, name, len(entries), len(pack(catalog(path)))))
         for what, keys in notes:

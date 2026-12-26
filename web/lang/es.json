@@ -341,7 +341,6 @@
  "encrypted": "cifrada",
  "lost": "perdida",
  " UTC": " UTC",
- "● live": "● en directo",
  " ago": " atrás",
  "now": "ahora",
  "not tuned": "sin sintonizar",
@@ -579,5 +578,6 @@
  "* selected, + combined, x falseticker (outside the majority), ~ delay spike (skipped this poll), ? no usable reply, - unresolved or a duplicate address. Offset: last sample minus this clock (+ = behind). Reach: the last 8 polls, octal.": "* seleccionado, + combinado, x descartado (fuera de la mayoría), ~ pico de retardo (omitido en este sondeo), ? sin respuesta útil, - sin resolver o dirección duplicada. Desvío: última muestra menos este reloj (+ = atrasado). Alcance: los últimos 8 sondeos, en octal.",
  "GNSS PPS": "PPS de GNSS",
  "GNSS NMEA": "NMEA de GNSS",
- "The board joins the highest priority network in sight (the stronger signal among equals) and falls back down the list. Moving a network renumbers the priorities in the new order. A blank password keeps the stored one when editing, and means an open network when adding.": "La placa se conecta a la red a la vista con mayor prioridad (entre iguales, la de señal más fuerte) y, si falla, sigue bajando por la lista. Al mover una red, las prioridades se renumeran en el nuevo orden. Al editar, una contraseña en blanco conserva la guardada; al añadir, indica una red abierta."
+ "The board joins the highest priority network in sight (the stronger signal among equals) and falls back down the list. Moving a network renumbers the priorities in the new order. A blank password keeps the stored one when editing, and means an open network when adding.": "La placa se conecta a la red a la vista con mayor prioridad (entre iguales, la de señal más fuerte) y, si falla, sigue bajando por la lista. Al mover una red, las prioridades se renumeran en el nuevo orden. Al editar, una contraseña en blanco conserva la guardada; al añadir, indica una red abierta.",
+ "Language": "Idioma"
 }

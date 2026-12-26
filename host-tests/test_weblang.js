@@ -147,6 +147,24 @@ assert.equal(b.nav.text, '\n  Channel ');
 b.pick('en');
 assert.deepStrictEqual(b.texts(), EN);
 
+// The page draws a cell again at each change: its English, though it reads like another word's translation, stays. A
+// piece with spaces at its ends, in a node of its own, stays translated and goes back whole
+b = open({});
+const add = v => { const e = new El('td', {}, v); b.w.document.body.append(e); return e; };
+const state = add('off'), other = add('no'), piece = add(' dropped, ');
+b.w.document.addEventListener('rdof-langchange', () => {
+  for (const [e, v] of [[state, b.t('off')], [other, 'no']]) { e.kids = []; e.append(new Text(v)); }
+});
+b.pick('xx');
+b.load();
+assert.deepStrictEqual([state.text, other.text, piece.text], ['no', 'no', ' drööped, ']);
+piece.kids[0].nodeValue = b.t(' dropped, ');
+b.w.rdofApplyLang();
+assert.equal(piece.text, ' drööped, ');
+b.pick('en');
+assert.deepStrictEqual([state.text, other.text, piece.text], ['off', 'no', ' dropped, ']);
+assert.equal(b.w.rdofT('constructor'), 'constructor');
+
 // A kept choice loads by itself; one this image doesn't have, and storage that's refused, are English
 b = open({rdof_lang: 'xx'});
 assert.equal(b.sel.value, 'xx');

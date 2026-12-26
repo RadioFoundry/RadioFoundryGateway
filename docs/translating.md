@@ -66,4 +66,4 @@ document.addEventListener('rdof-langchange', render);    // the language changed
 if (window.rdofApplyLang) window.rdofApplyLang();        // after adding static HTML of your own
 ```
 
-`--missing` finds `t('...')` and `L('...')` calls with one plain string.
+`--update` finds `t('...')` and `L('...')` calls with one plain string.

@@ -97,7 +97,7 @@ class Catalogs(unittest.TestCase):
             text = f.read().replace('"_name": ""', '"_name": "Test"')
         entries = i18n.catalog(self.file(text))[3]
         self.assertEqual({v for _, v in entries}, {""})
-        for s in ("Overview", "Zoom out (-)", "This board runs no radio or SDR.", "Wi-Fi networks"):
+        for s in ("Overview", "Zoom out (-)", "This board runs no radio or SDR.", "Wi-Fi networks", "Language"):
             self.assertIn(s, [k for k, _ in entries])
         i18n.update(path)
         with open(path, encoding="utf-8") as f:
@@ -107,6 +107,11 @@ class Catalogs(unittest.TestCase):
         after = i18n.catalog(path)[3]
         self.assertEqual(after[:2], [("gone", "x"), ("Overview", "Öv")])
         self.assertEqual({k for k, _ in after}, {k for k, _ in entries} | {"gone"})
+
+    def test_attributes(self):
+        page = i18n.Static()
+        page.feed('<body><a title="one\n two">x</a>')
+        self.assertEqual(page.out, ["one two", "x"])    # white space as run.js reads it
 
     def test_repo_catalogs(self):
         self.assertEqual(i18n.main(["--check"]), 0)
