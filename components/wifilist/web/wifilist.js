@@ -37,6 +37,7 @@ Moving a network renumbers the priorities in the new order. A blank password kee
 <details><summary>In sight and recent failures</summary><p><button type="button" data-r="scan">Scan</button></p>
 <div class="wrap"><table><thead><tr><th>Network</th><th>Signal</th><th>Channel</th><th>Security</th><th></th></tr></thead><tbody data-r="seen"></tbody></table></div>
 <div class="wrap"><table><thead><tr><th>When</th><th>Network</th><th>What</th><th>Signal</th></tr></thead><tbody data-r="fails"></tbody></table></div></details>`;
+    if (window.rdofApplyLang) window.rdofApplyLang();
     const $ = r => el.querySelector(`[data-r="${r}"]`);
     const f = $('form');
     let st = null, editing = null;

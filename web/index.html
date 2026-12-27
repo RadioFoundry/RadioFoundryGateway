@@ -669,6 +669,7 @@ function applyCaps(s) {
   if (!c.ota && !c.coredump && !S.hostSeen) { S.hostSeen = true; $('logauto').checked = true; }
   const a = [...$('nav').children].find(x => x.hash == '#' + S.tab);
   if (a && a.classList.contains('nocap')) { history.replaceState(null, '', '#overview'); show(); }
+  if (window.rdofApplyLang) window.rdofApplyLang();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { n = 0; tick(); } });
 

@@ -29,7 +29,7 @@ docker run --rm --platform linux/amd64 -v $ROOT:/src:ro -v $W:/w -e VER="$VER" -
 dpkg --add-architecture arm64
 apt-get -qq update
 apt-get -qq install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross make cmake curl ca-certificates \
-  libsoapysdr-dev:arm64 libmosquitto-dev:arm64 pkg-config >/dev/null
+  libsoapysdr-dev:arm64 libmosquitto-dev:arm64 pkg-config python3 >/dev/null
 export PATH=/w/rust/cargo/bin:$PATH
 if [ ! -x /w/rust/cargo/bin/cargo ]; then
   curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init && chmod +x /tmp/rustup-init

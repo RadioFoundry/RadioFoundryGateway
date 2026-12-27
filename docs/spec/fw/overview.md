@@ -122,6 +122,7 @@ Portable-core gates (compile-time macros, defaults 1; `common/Kconfig`, `sdr/Kco
 | `RDOF_MQTT_RAW` | bool | y | |
 | `RDOF_MQTT_TLS` | bool | n | selects CA bundle |
 | `RDOF_WEB_FULL` | bool | y | |
+| `RDOF_WEB_LANGS` | string | `all` | `all`, `none` or codes |
 | `RDOF_OTA` | bool | y | |
 | `RDOF_SOFTAP` | bool | y | |
 | `RDOF_STATUS_LED_GPIO` | int | −1 | −1..48 |

@@ -47,3 +47,4 @@ How each part works, in [spec/](spec/). Start with [overview.md](spec/fw/overvie
   [lr2021](../components/lr2021/README.md), [gnss](../components/gnss/README.md).
 - [rust/README.md](../rust/README.md): the Rust modules and their C twins.
 - [hostweb/README.md](../hostweb/README.md): the web page on the host tools.
+- [translating.md](translating.md): the web page in another language.
