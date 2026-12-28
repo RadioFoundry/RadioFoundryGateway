@@ -470,6 +470,10 @@ pub enum Ev {
     Answered(Media),
     /// A call placed won't go on: the final response's code (408: no answer from the server).
     Failed(u16),
+    /// The server refused the registration: its final response's code (403: the credentials, or the account's
+    /// address rules). The next REGISTER waits 1 minute, doubling to 32 minutes, so a refused account doesn't trip
+    /// the server's ban on repeated failures.
+    Refused(u16),
     /// The far end hung up (BYE, or CANCEL before the answer), or the call's dialog failed.
     Ended,
 }
@@ -565,6 +569,7 @@ pub struct Ua {
     reg_tag: u32,
     reg_cseq: u32,
     reg_tries: u8,
+    reg_refused: u8, // refusals in a row: each doubles the wait before the next REGISTER
     reg_tx: Tx,
     // the call
     call: Call,
@@ -590,6 +595,7 @@ impl Ua {
             reg_tag: 0,
             reg_cseq: 0,
             reg_tries: 0,
+            reg_refused: 0,
             reg_tx: Tx::default(),
             call: Call::default(),
             call_tx: Tx::default(),
@@ -769,6 +775,7 @@ impl Ua {
         match m.code {
             200..=299 => {
                 self.reg_tries = 0;
+                self.reg_refused = 0;
                 let exp = m
                     .headers(b"contact")
                     .find_map(|c| param(c, b"expires").and_then(num))
@@ -790,7 +797,10 @@ impl Ua {
             }
             _ => {
                 self.reg_tries = 0;
-                self.reg_state(false, 60_000);
+                let wait = 60_000i64 << self.reg_refused.min(5);
+                self.reg_refused = self.reg_refused.saturating_add(1);
+                self.ev(Ev::Refused(m.code));
+                self.reg_state(false, wait);
             }
         }
     }
@@ -1319,6 +1329,32 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         // renewal at half the time
         assert!(run(|o| ua.tick(1200 + 59_000, o)).is_empty());
         assert_eq!(run(|o| ua.tick(1200 + 60_000, o)).len(), 1);
+    }
+
+    /// A refused registration (403 after the digest) is reported, and each refusal doubles the wait to the next try.
+    #[test]
+    fn refused_registration_backs_off() {
+        let mut ua = Ua::new(acct(), 7);
+        let mut t = 1000;
+        let mut gaps = std::vec::Vec::new();
+        let mut last = t;
+        for _ in 0..4 {
+            let out = loop {
+                let o = run(|o| ua.tick(t, o));
+                if !o.is_empty() {
+                    break o;
+                }
+                t += 1000;
+            };
+            gaps.push(t - last);
+            let chal = "WWW-Authenticate: Digest realm=\"sip.example.com\", nonce=\"abc\"\r\n";
+            let out2 = run(|o| ua.rx(&resp(&out[0], "401 Unauthorized", chal, ""), SRV, t, o));
+            run(|o| ua.rx(&resp(&out2[0], "403 Forbidden", "", ""), SRV, t, o));
+            assert_eq!(ua.next_ev(), Some(Ev::Refused(403)));
+            assert_eq!(ua.next_ev(), None, "still not registered: no Registered event");
+            last = t;
+        }
+        assert_eq!(&gaps[1..], &[60_000, 120_000, 240_000]);
     }
 
     #[test]
