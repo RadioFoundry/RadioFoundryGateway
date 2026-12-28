@@ -11,7 +11,8 @@
 #   - built against the oldest release's C library and headers (a buster sysroot), so the newest glibc symbol it
 #     needs is buster's 2.28; armhf against Raspbian buster's, for the ARMv6 of a Pi Zero or Pi 1 (Debian's armhf is
 #     ARMv7), which every 32-bit ARM board runs;
-#   - libmosquitto 2.1 linked in statically (buster has 1.5, without the MQTT v5 calls), without TLS;
+#   - libmosquitto 2.1 linked in statically (buster has 1.5, without the MQTT v5 calls), with TLS from OpenSSL 3.5
+#     linked in too (each release has its own libssl); it reads the OS's CA certificates (/usr/lib/ssl);
 #   - SoapySDR loaded at run time (rdofradio_soapydl.c), any of 0.6-0.8 or none;
 #   - libiio linked: libiio0 is in every release, 0.16 on.
 # Clang and lld cross-build every architecture against the sysroot; Rust stable, with the target's std.
@@ -37,6 +38,8 @@ fi
 RDOF_VERSION=$(git -C "$ROOT" describe --always --tags --dirty 2>/dev/null || echo "$VER")
 MOSQ_URL=https://mosquitto.org/files/source/mosquitto-2.1.2.tar.gz
 MOSQ_SHA=fd905380691ac65ea5a93779e8214941829e3d6e038d5edff9eac5fd74cbed02
+OSSL_URL=https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+OSSL_SHA=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 CJSON_URL=https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.18.tar.gz
 CJSON_SHA=3aa806844a03442c00769b83e99970be70fbef03735ff898f4811dd03b9f5ee5
 # Raspbian's archive key (its fingerprint, checked before the key is used)
@@ -45,6 +48,8 @@ RASPBIAN_KEY_FPR=A0DA38D0D76E8B5D638872819165938D90FDDD2E
 mkdir -p "$W/dl" "$W/out"
 [ -f "$W/dl/mosquitto.tar.gz" ] || curl -fsSL -o "$W/dl/mosquitto.tar.gz" "$MOSQ_URL"
 echo "$MOSQ_SHA  $W/dl/mosquitto.tar.gz" | sha256sum -c - >/dev/null
+[ -f "$W/dl/openssl.tar.gz" ] || curl -fsSL -o "$W/dl/openssl.tar.gz" "$OSSL_URL"
+echo "$OSSL_SHA  $W/dl/openssl.tar.gz" | sha256sum -c - >/dev/null
 [ -f "$W/dl/cjson.tar.gz" ] || curl -fsSL -o "$W/dl/cjson.tar.gz" "$CJSON_URL"
 echo "$CJSON_SHA  $W/dl/cjson.tar.gz" | sha256sum -c - >/dev/null
 

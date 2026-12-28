@@ -578,7 +578,7 @@ The MQTT broker ([mqtt.md](mqtt.md)).
 | `port` | int | 1883 | |
 | `username`, `password` | str | `""` | |
 | `root` | str | `DMR` | the topic root; slashes at either end are dropped |
-| `tls` | bool | false | needs `CONFIG_RDOF_MQTT_TLS`; a build without it runs plain MQTT, with a warning |
+| `tls` | bool | false | the board needs `CONFIG_RDOF_MQTT_TLS` (the apt packages have TLS; a host build, its libmosquitto's); a build without it runs plain MQTT, with a warning |
 | `transport` | str | `mqtt/tcp` | `mqtt/tcp` or `mqtt/tls` ([mqtt-net.md](mqtt-net.md) §5); `mqtt/tls` is `tls: true`. `mqtt/tcp` with `tls: true` is refused. The other transports aren't built yet |
 | `report` | bool | true | status, the call JSON and the raw bursts, on today's topics ([mqtt.md](mqtt.md)) |
 | `calls` | bool | false | carry calls: bursts in and out on topics per path and talkgroup. With it, MQTT can be the only network (no HBlink) |
