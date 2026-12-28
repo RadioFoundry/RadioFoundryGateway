@@ -424,6 +424,16 @@ pub const ACT_QUEUE: u8 = 3;
 pub const ACT_SETUP: u8 = 4;
 pub const ACT_REFUSE: u8 = 5;
 pub const ACT_STATUS: u8 = 6;
+/// A C_RAND heard on the TSCC: svc its Service_Kind, why its Service_Options, src the MS, dst its target, op what
+/// became of it (HEARD_*), reason why it went unanswered (HEARD_OTHER_SYSTEM; 0 none). Not published (the web page)
+pub const ACT_HEARD: u8 = 9;
+/// The answer to a C_RAND going out: op its CSBK opcode, reason a C_xACKD's reason (0 other PDUs), src the MS, dst
+/// the answer's source address, ref the slots since the C_RAND. Not published (the web page)
+pub const ACT_ANSWER: u8 = 10;
+pub const HEARD_NONE: u8 = 0; // no answer
+pub const HEARD_ANSWERED: u8 = 1; // an answer queued on the TSCC
+pub const HEARD_OWN_SLOT: u8 = 2; // granted a composite TSCC's own slot (3.19)
+pub const HEARD_OTHER_SYSTEM: u8 = 1; // a registration for another system's C_SYScode: discarded
 pub const REG_REGISTER: u8 = 1;
 pub const REG_DEREGISTER: u8 = 2;
 pub const REG_EXPIRE: u8 = 3;
@@ -564,6 +574,26 @@ pub struct Status {
     pub ch: [ChStatus; CHANNELS],
 }
 
+/// A registered MS for the web page (Site::radio_view): its record, when it registered, whether a registration was
+/// demanded of it, and what it's doing: role (ROLE_*), on channel ch (-1 none) with peer (the talkgroup or the other
+/// party).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RadioView {
+    pub rec: Record,
+    pub reg_ms: i64,
+    pub demanded: bool,
+    pub role: u8,
+    pub ch: i8,
+    pub group: bool,
+    pub peer: u32,
+}
+
+pub const ROLE_IDLE: u8 = 0; // on the TSCC (with ch -1); the smaller of two calls' roles wins
+pub const ROLE_TALKING: u8 = 1; // the talker of the call on ch
+pub const ROLE_CALL: u8 = 2; // a party to the call on ch
+pub const ROLE_GROUP: u8 = 3; // the call on ch is to one of its talkgroups
+pub const ROLE_SETUP: u8 = 4; // a call of its being set up or queued
+
 pub const VOICE_HEADER: u8 = 1;
 pub const VOICE_FRAME: u8 = 2;
 pub const VOICE_TERM: u8 = 3;
@@ -670,6 +700,7 @@ struct Reg {
     awake_ms: i64, // awake until (power save; what was granted is in the record)
     demanded: bool, // expired, and a registration demanded of it (6.4.5.0); deleted if it doesn't answer
     ips: [u32; IPS_PER_MS], // IP connection advice (6.4.11): its IPv4 addresses, 0 unused; not kept in the records
+    reg_ms: i64, // when it registered here, or its record was made (at_ms moves each time it's heard)
 }
 
 /// The IP addresses an MS may advise (6.4.11.0 a): more get IP_Connection_failed.
@@ -726,6 +757,8 @@ pub struct Site {
     /// the inbound slot of the PDU rx_pdu takes, when its caller gave one (rdof_t3_rx_pdu)
     rx_k: i64,
     rx_k_ok: bool,
+    /// why the C_RAND being handled goes unanswered (HEARD_OTHER_SYSTEM), for its ACT_HEARD
+    rand_drop: u8,
     connected: bool,
     withdrawn: bool,
     next_stream: u32,
@@ -1058,6 +1091,19 @@ impl Site {
         self.ev_len += 1;
     }
 
+    /// An event placed mark events into the queue, before those queued since.
+    fn ev_at(&mut self, mark: usize, e: Event) {
+        if self.ev_len == EVENTS || mark > self.ev_len {
+            self.ev(e);
+            return;
+        }
+        for j in (mark..self.ev_len).rev() {
+            self.events[(self.ev_head + j + 1) % EVENTS] = self.events[(self.ev_head + j) % EVENTS];
+        }
+        self.events[(self.ev_head + mark) % EVENTS] = e;
+        self.ev_len += 1;
+    }
+
     fn log(&mut self, args: core::fmt::Arguments) {
         let mut e = Event { r#type: EV_LOG, ..Default::default() };
         let mut b = Buf { b: &mut e.text, n: 0 };
@@ -1186,7 +1232,27 @@ impl Site {
     /// A C_RAND just taken: its answer, the first response it queued, is marked to be said when it goes out; none
     /// queued (an answer later, or none, or the composite grant), said now. Each line has the inbound slot it was heard in, for timing
     /// random access (6.4.4.1: the MS waits NRand_Wait TSCC slots for an answer before it tries again).
-    fn rand_said(&mut self, r: &Rand, before: usize, queued: usize, lent: bool) {
+    /// What became of a C_RAND: its ACT_HEARD (placed before the events its handling made, from mark on), the
+    /// answer's line when it goes out.
+    fn rand_said(&mut self, r: &Rand, before: usize, queued: usize, lent: bool, mark: usize) {
+        let op = if self.resp_len > queued {
+            HEARD_ANSWERED
+        } else if self.reverted() && !lent {
+            HEARD_OWN_SLOT
+        } else {
+            HEARD_NONE
+        };
+        self.ev_at(mark, Event {
+            r#type: EV_ACTIVITY,
+            kind: ACT_HEARD,
+            op,
+            svc: r.service_kind,
+            why: r.service_options,
+            reason: self.rand_drop,
+            src: r.source,
+            dst: r.target,
+            ..Default::default()
+        });
         if self.resp_len > queued {
             let a = &mut self.resp[before];
             a.wait_ms = r.source;
@@ -1363,6 +1429,9 @@ impl Site {
                 let h = &mut self.resp[self.resp_head];
                 h.not_before_ms = self.now + h.gap_ms as i64;
             }
+            if r.wait_ms != 0 {
+                self.answer_ev(&r.pdu, r.wait_ms, r.wait_src, r.wait_k);
+            }
             if r.rand {
                 // the slots' last six digits: the line fits an event's 64 octets
                 let (k, n, src) = (r.rand_k.rem_euclid(1_000_000), self.k - r.rand_k, r.rand_src);
@@ -1417,7 +1486,26 @@ impl Site {
         let n = self.k - k;
         self.log(format_args!("C_RAND from {ms} in slot {}: C_WACKD +{n} (Vote_Now block)", k.rem_euclid(1_000_000)));
         let ri = SysCode::decode(self.syscode).response_check();
-        Some(Ack { op: OP_ACKD, response_info: ri, reason: R_WAIT, target: ms, source: src }.encode())
+        let a = Ack { op: OP_ACKD, response_info: ri, reason: R_WAIT, target: ms, source: src }.encode();
+        self.answer_ev(&a, ms, src, k);
+        Some(a)
+    }
+
+    /// An ACT_ANSWER: pdu goes out to ms, the answer to its C_RAND heard in slot k.
+    fn answer_ev(&mut self, pdu: &[u8; 10], ms: u32, source: u32, k: i64) {
+        let op = opcode(pdu);
+        let reason = if op == OP_ACKD { Ack::decode(pdu).map_or(0, |a| a.reason) } else { 0 };
+        let r#ref = (self.k - k).clamp(0, u32::MAX as i64) as u32;
+        self.ev(Event {
+            r#type: EV_ACTIVITY,
+            kind: ACT_ANSWER,
+            op,
+            reason,
+            src: ms,
+            dst: source,
+            r#ref,
+            ..Default::default()
+        });
     }
 
     // ── payload channels ──
@@ -1730,6 +1818,7 @@ impl Site {
             used: true,
             rec: Record { id: ms, how, area, at_ms: self.now, exp_ms, ..Default::default() },
             written_ms: i64::MIN / 2,
+            reg_ms: self.now,
             ..Default::default()
         };
         self.nregs += 1;
@@ -1771,6 +1860,7 @@ impl Site {
         }
         let cnts = r.trgt_adr_cnts();
         if cnts == 0 && r.target != self.syscode as u32 {
+            self.rand_drop = HEARD_OTHER_SYSTEM;
             return; // a registration for another system: discard
         }
         if cnts == 3 {
@@ -1804,6 +1894,7 @@ impl Site {
             self.activity(ACT_REG, REG_REFUSE, ms, 0, R_REG_REFUSED);
             return;
         };
+        self.regs[i].reg_ms = self.now;
         let hold = self.cfg.reg_hold_s as i64 * 1000;
         self.regs[i].demanded = false;
         self.demand_answered(ms);
@@ -2932,17 +3023,19 @@ impl Site {
             self.tscc_heard(); // a BS_Dwn_Act wakes a hibernating TSCC, as any good block does
             if let Some(r) = Rand::decode(pdu) {
                 self.counters.rand += 1;
+                self.rand_drop = 0;
                 self.count_load();
                 self.heard(r.source);
                 let before = (self.resp_head + self.resp_len) % RESP;
                 let queued = self.resp_len;
                 let lent = self.reverted();
+                let mark = self.ev_len;
                 if r.service_kind == SK_REG {
                     self.registration(&r);
                 } else {
                     self.service(&r);
                 }
-                self.rand_said(&r, before, queued, lent);
+                self.rand_said(&r, before, queued, lent, mark);
             } else if let Some(a) = Ack::decode(pdu) {
                 if a.op == OP_ACKU {
                     // each MS answer, as the C_RAND above: "C_NACKU from 16777215 to 16777215: 0x44"
@@ -3090,6 +3183,43 @@ impl Site {
 
     pub fn record(&self, ms: u32) -> Option<Record> {
         self.reg_index(ms).map(|i| self.regs[i].rec)
+    }
+
+    /// When registration slot i's MS was last heard; None when the slot is free.
+    pub fn reg_heard(&self, i: usize) -> Option<i64> {
+        self.regs.get(i).filter(|r| r.used).map(|r| r.rec.at_ms)
+    }
+
+    /// Registration slot i's MS as the web page shows it (t3watch.rs); None when the slot is free.
+    pub fn radio_view(&self, i: usize) -> Option<RadioView> {
+        let r = self.regs.get(i).filter(|r| r.used)?;
+        let id = r.rec.id;
+        let mut v = RadioView { rec: r.rec, reg_ms: r.reg_ms, demanded: r.demanded, ch: -1, ..Default::default() };
+        for (ch, c) in self.chans.iter().enumerate() {
+            if !Self::live(c) {
+                continue;
+            }
+            let group = c.flags & F_GROUP != 0;
+            let role = if c.talking && c.talker == id {
+                ROLE_TALKING
+            } else if c.src == id || (!group && c.dst == id) {
+                ROLE_CALL
+            } else if group && r.rec.tgs().contains(&c.dst) {
+                ROLE_GROUP
+            } else {
+                continue;
+            };
+            if v.ch < 0 || role < v.role {
+                v.role = role;
+                v.ch = ch as i8;
+                v.group = group;
+                v.peer = if !group && c.dst == id { c.src } else { c.dst };
+            }
+        }
+        if v.ch < 0 && self.pend.iter().any(|p| p.used && (p.caller == id || p.called == id)) {
+            v.role = ROLE_SETUP;
+        }
+        Some(v)
     }
 
     pub fn load_record(&mut self, r: &Record) -> bool {

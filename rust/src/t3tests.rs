@@ -135,6 +135,61 @@ fn registration_moves_the_ms() {
 
 }
 
+/// The web page's view (tier3.md 9.5): a C_RAND heard and its answer on air, in that order; a call's request and
+/// grant; what each MS is doing (Site::radio_view).
+#[test]
+fn heard_answered_and_radio_view() {
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1])], T0);
+    reg_tg(&mut air, &mut log, 0, TG);
+    reg_tg(&mut air, &mut log, 1, TG);
+    let acts = log.of(EV_ACTIVITY);
+    let at = |k: u8| acts.iter().position(|e| e.kind == k && e.src == 1001).expect("an event");
+    let (h, a) = (acts[at(ACT_HEARD)], acts[at(ACT_ANSWER)]);
+    assert_eq!((h.svc, h.why & SO_REG, h.dst, h.op, h.reason), (SK_REG, SO_REG, TG, HEARD_ANSWERED, 0));
+    assert_eq!((a.op, a.reason, a.dst), (OP_ACKD, R_REG_ACCEPTED, REGI));
+    assert!(a.r#ref > 0 && a.r#ref < 2 * u32::from(nwait_frames(6)), "answered after {} slots", a.r#ref);
+    assert!(at(ACT_HEARD) < at(ACT_REG) && at(ACT_REG) < at(ACT_ANSWER));
+
+    let view = |s: &Site, id: u32| (0..REGS).find_map(|i| s.radio_view(i).filter(|v| v.rec.id == id)).expect("listed");
+    let v = view(air.site, 1001);
+    assert_eq!((v.role, v.ch, v.rec.sub_tg, v.reg_ms > T0), (ROLE_IDLE, -1, TG, true));
+    let i = (0..REGS).find(|&i| air.site.radio_view(i).is_some_and(|v| v.rec.id == 1001)).unwrap();
+    assert_eq!(air.site.reg_heard(i), Some(v.rec.at_ms));
+
+    let now = air.now();
+    air.ms[1].act(t3ms::DO_GROUP, TG, 3000, 0, now);
+    assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD && a.ms[1].state() == t3ms::PAYLOAD));
+    air.run(600, &mut log.f());
+    let acts = log.of(EV_ACTIVITY);
+    let rq = acts.iter().find(|e| e.kind == ACT_HEARD && e.src == 1002 && e.svc == SK_TG_VOICE).expect("call heard");
+    assert_eq!((rq.dst, rq.op), (TG, HEARD_ANSWERED));
+    let g = acts.iter().find(|e| e.kind == ACT_GRANT && e.src == 1002).expect("granted");
+    let (talker, member) = (view(air.site, 1002), view(air.site, 1001));
+    assert_eq!((talker.role, talker.ch as u8, talker.peer, talker.group), (ROLE_TALKING, g.ch, TG, true));
+    assert_eq!((member.role, member.ch as u8, member.peer), (ROLE_GROUP, g.ch, TG));
+}
+
+/// A registration for another system's C_SYScode is discarded: heard, unanswered, and why.
+#[test]
+fn heard_other_system() {
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1])], T0);
+    air.run(300, &mut log.f());
+    let other = u32::from(SysCode { model: MODEL_SMALL, net: 2, site: 3, par: 3 }.encode());
+    let r = Rand { service_options: SO_REG, service_kind: SK_REG, target: other, source: 1234567, ..Rand::default() };
+    air.site.rx_pdu(0, DT_CSBK, &r.encode());
+    log.take(&mut air);
+    air.run(600, &mut log.f());
+    let acts = log.of(EV_ACTIVITY);
+    let h = acts.iter().find(|e| e.kind == ACT_HEARD && e.src == 1234567).expect("heard");
+    assert_eq!((h.op, h.reason, h.dst), (HEARD_NONE, HEARD_OTHER_SYSTEM, other));
+    assert!(!acts.iter().any(|e| e.kind == ACT_ANSWER && e.src == 1234567));
+    assert!(air.site.record(1234567).is_none());
+}
+
 #[test]
 fn registration_listed_and_denied() {
     let mut s = site_with(|_| {});
