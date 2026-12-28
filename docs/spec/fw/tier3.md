@@ -1644,8 +1644,15 @@ on it there, for 15 minutes after the last. So:
 - A static of the login at the master is never keyed: a key-up there only airs on the network. The site knows
   them from `ts1_tg` / `ts2_tg` and from BrandMeister's API: at each login and every `statics_h` (4) hours it reads
   the login's device profile (`/v2/device/{peer}/profile`, its staticSubscriptions; rdofradio runs curl on a thread
-  of its own) and treats those as pinned too. A failed read keeps the last ones and tries again in 10 minutes.
-- The master ignores a key-up, 4000 included, from a repeater's login ID: it takes a radio's. With no radio
+  of its own) and treats those as pinned too (64 at most; more are logged and left out). A failed read keeps the
+  last ones and tries again in 10 minutes. After a login no talkgroup is keyed until the read answers or fails (25 s
+  at most), so a static isn't keyed before it's known.
+- A talkgroup the site keyed that comes down on the other slot is static there at the master: calls go up on that
+  slot and the site's dynamic is dropped. With the API's statics read and it not among them, it's taken as the
+  site's own dynamic left from before a restart, and renewed on that slot; with none read (`statics_h` 0, a Homebrew
+  login), it isn't keyed again while it's heard. Test: `test_bm_statics` (test_t3unit.c).
+- The master ignores a key-up, 4000 included, from a repeater's login ID: it takes a radio's. With `announce` off
+  the source is always the login's owner: a key-up from a radio would route its private calls here. With no radio
   registered (`static_tg` alone) the source is the radio of the site's last key-up while it's still registered here,
   else the login's owner (its ID without a hotspot's two digits). A key-up from a radio gone elsewhere would bring its
   private calls back to this login. Test: `e2e_t3_bm_left.sh`.
