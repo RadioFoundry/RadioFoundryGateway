@@ -208,7 +208,7 @@ function problems(s) {
   if (has(s, 'crash') && s.last_exit) warn((s.last_exit.signal ? 'It crashed' : 'It stopped on its own') + ' before this start (Logs & maintenance)');
   if (/-dirty$/.test(s.version)) warn('Built from uncommitted source');
   radios(s).forEach((r, i) => {
-    const n = (r.mode == 'roamer' ? 'Roamer ' : 'Repeater ') + r.name + ': ';
+    const n = (r.mode == 'roamer' ? 'Roamer ' : r.mode == 'site' ? 'Trunked site ' : 'Repeater ') + r.name + ': ';
     if (s.usb_either && !i && !r.started) return;
     if (r.radio_error) bad(n + r.radio_error);
     else if (!r.radio_ready) bad(n + 'radio not ready');
@@ -349,7 +349,7 @@ function crashText(c) {
 
 // ── a roamer or repeater ──────────────────────────────────────────────────
 // with an Apps card for the repeater itself, this card is its radio
-const rname = r => (r.mode === 'roamer' ? 'Roamer ' : S.s && S.s.apps && S.s.apps.some(a => a.name == r.name) ? 'Radio of ' : r.mode === 'sfr repeater' ? 'SFR repeater ' : 'Repeater ') + esc(r.name);
+const rname = r => (r.mode === 'roamer' ? 'Roamer ' : r.mode === 'site' ? 'Trunked site ' : S.s && S.s.apps && S.s.apps.some(a => a.name == r.name) ? 'Radio of ' : r.mode === 'sfr repeater' ? 'SFR repeater ' : 'Repeater ') + esc(r.name);
 const rstate = (r, either) => either && !r.started ? pill('warn', 'waiting') : r.radio_error || !r.radio_ready ? pill('bad', 'not ready') :
   r.keyed || r.sending ? pill('ok', 'on air') : r.heard ? pill('ok', 'hearing') : pill('ok', 'ready');
 const chan = r => mhz(r.frequency) + ' CC' + r.colorCode + (r.state ? ', ' + esc(r.state) : '') +

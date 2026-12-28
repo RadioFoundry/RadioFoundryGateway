@@ -28,7 +28,7 @@
 extern "C" {
 #endif
 
-typedef enum { RDOF_HOSTWEB_REPEATER = 0, RDOF_HOSTWEB_TRANSCEIVER } rdof_hostweb_role_t;
+typedef enum { RDOF_HOSTWEB_REPEATER = 0, RDOF_HOSTWEB_TRANSCEIVER, RDOF_HOSTWEB_SITE /* a Tier III site's carrier */ } rdof_hostweb_role_t;
 
 /* One slot's call now. */
 typedef struct {

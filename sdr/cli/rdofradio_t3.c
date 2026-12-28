@@ -3379,6 +3379,14 @@ size_t rdofradio_t3_web_json(char *out, size_t cap)
     return n;
 }
 
+bool rdofradio_t3_bm(char *out, size_t cap, bool *up, unsigned *tx, unsigned *rx)
+{
+    if (!T.on || !T.bm_on || !rdof_hb_peer_login_status(&T.bm.peer, out, cap))
+        return false;
+    *up = T.bm.peer.up, *tx = T.bm.peer.tx, *rx = T.bm.peer.rx;
+    return true;
+}
+
 void rdofradio_t3_stop(void)
 {
     if (!T.on)
