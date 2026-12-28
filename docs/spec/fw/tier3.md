@@ -950,7 +950,9 @@ as a hotspot modem, gets a second call at once.
   a busy talkgroup's overs back to back held the TSCC for minutes on air, and a radio that sent a registration
   meanwhile went hunting with no Aloha to come back to. It waits for a payload channel as any network call
   (`timers.net_queue_s`). Calls from the MQTT network, calls asked on the air and individual calls from BrandMeister
-  (an answer to a radio here) still may. Test: `brandmeister_group_on_composite_tscc` (rust t3tests).
+  (an answer to a radio here) still may. Nor does one join a call on its talkgroup already on the slot (one asked on
+  the air): that over is dropped (`busy`). Tests: `brandmeister_group_on_composite_tscc`,
+  `brandmeister_group_joins_tscc_slot_call_only_when_allowed` (rust t3tests).
 - While the slot carries the call, the TSCC sends nothing: no C_ALOHA, no answers, no broadcasts. Random access,
   registration and short data wait (5.3.2 a), b)). Blocks heard on the slot go to the call (P_MAINT); a C_RAND there
   isn't answered. The CACH on the TSCC's carrier sends P_SYS_Parms with Payload Channel Type 1, "Payload Channel is

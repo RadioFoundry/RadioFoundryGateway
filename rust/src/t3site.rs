@@ -2724,8 +2724,11 @@ impl Site {
         }
         if let Some(ch) = self.group_channel(tg) {
             let c = self.chans[ch];
-            if c.talking && !c.talking_net {
-                self.drop_stream(stream, WHY_BUSY); // RF has the floor
+            // a call from BrandMeister doesn't join one on the TSCC's own slot either, unless composite_bm: back to
+            // back overs would hold it there (net_channel); not a second channel for the talkgroup: this over is lost
+            let tscc_slot = ch == self.tscc_carrier * 2 && flags & F_FROM_BM != 0 && self.cfg.composite_bm == 0;
+            if (c.talking && !c.talking_net) || tscc_slot {
+                self.drop_stream(stream, WHY_BUSY); // RF has the floor, or the TSCC's slot isn't the master's
             } else {
                 self.attach(ch, stream, src);
             }
