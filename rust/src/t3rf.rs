@@ -818,6 +818,7 @@ pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFr
                 net_stream_reset(c);
             }
             rdof_voice_regen_init(&mut c.net_regen, lc9.as_ptr(), c.cc);
+            c.net_regen.own_lc = true; // reframed with no fragment: its fields carry nothing (net_voice_out)
             c.net_regen_on = true;
         } else if !c.net {
             c.net_dropped += 1;
@@ -830,6 +831,7 @@ pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFr
             // joined late: the addresses it gives, else the channel's
             let lc9 = if f.has_addr { lc_of(f.src, f.dst, f.group, c.so) } else { lc_of(c.src, c.dst, c.group, c.so) };
             rdof_voice_regen_init(&mut c.net_regen, lc9.as_ptr(), c.cc);
+            c.net_regen.own_lc = true; // reframed with no fragment: its fields carry nothing (net_voice_out)
             c.net_regen_on = true;
             c.net = true;
             c.net_started = false;

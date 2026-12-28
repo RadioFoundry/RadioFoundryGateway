@@ -114,13 +114,8 @@ void rdof_voice_regen_burst(rdof_voice_regen_t *v, uint8_t control, const uint8_
             memcpy(lc + 3, lc + 6, 3);
             memcpy(lc + 6, t, 3);
         }
-        /* All zeros carried nothing (a reframed or filled burst), yet decode as an LC to 0; a voice LC to other IDs
-         * isn't this call's. Either would show the call as a late entry to that ID. */
-        bool zero = true;
-        for (int i = 0; i < 128 && zero; i++)
-            zero = !raw[i];
-        if (decoded && (zero || (((lc[0] & 0x3F) == 0x00 || (lc[0] & 0x3F) == 0x03) && memcmp(lc + 3, v->lc9 + 3, 6))))
-            decoded = false;
+        if (v->own_lc)
+            decoded = false; /* zeros decode as an LC to ID 0: the radios' late entry to TG 0 */
         if (decoded)
             rdof_embedded_lc_encode(lc, v->sending);
         else
