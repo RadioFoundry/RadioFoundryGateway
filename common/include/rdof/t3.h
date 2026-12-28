@@ -105,6 +105,10 @@ typedef struct {
     uint8_t ack_first;   /* 1: a group call from RF: C_ACKD(Message_Accepted) on the TSCC before its grant (3.22) */
     uint8_t pad2[3];
     uint32_t ack_gap_ms; /* with ack_first: the grant no sooner than this after the C_ACKD goes out */
+    uint8_t phone;       /* 1: calls to and from the PSTN gateway (tier3.md 3.23); 0 refused */
+    uint8_t pad3[3];
+    uint32_t line_ms;    /* T_MS-LINE_TIMER: a phone call's call timer; 0 the MS's own */
+    uint32_t ring_ms;    /* how long an MS's phone call waits for the line to answer */
 } rdof_t3_cfg_t;
 
 #define RDOF_T3_AUTH_OFF 0          /* none */
@@ -208,6 +212,19 @@ typedef struct {
 #define RDOF_T3_EV_SD 20         /* short data for the site, or the result of one it sent (rdof_t3_sd_of_event) */
 #define RDOF_T3_EV_NET_SD 21     /* short data or a result to publish (mqtt-net sdata, tier3.md 5.9) */
 #define RDOF_T3_EV_PD 22         /* packet data: op RDOF_T3_PD_OPEN (ch, src, dst; kind RDOF_T3_PARTY_*) or _FAILED */
+/* a phone call (tier3.md 3.23): op RDOF_T3_PH_*, ref the call, ch, src, dst, reason (air), why, text (the digits) */
+#define RDOF_T3_EV_PHONE 23
+
+#define RDOF_T3_PH_DIAL 1     /* an MS dialed: src the MS, text the digits */
+#define RDOF_T3_PH_CONNECT 2  /* the call is on payload channel ch (src PSTNI: a call from the line) */
+#define RDOF_T3_PH_ALERTING 3 /* a call from the line: the called MS alerts (FOACSU) */
+#define RDOF_T3_PH_FAILED 4   /* the call won't go on: reason, why (RDOF_T3_WHY_*) */
+#define RDOF_T3_PH_END 5      /* the call's channel closed: why (RDOF_T3_CLOSE_*) */
+#define RDOF_T3_PH_CANCEL 6   /* the MS gave up before the call was answered */
+#define RDOF_T3_LINE_RINGING 1
+#define RDOF_T3_LINE_ANSWERED 2
+#define RDOF_T3_LINE_REJECTED 3 /* why: RDOF_T3_WHY_* */
+#define RDOF_T3_PSTNI 0xFFFEC0u
 
 #define RDOF_T3_CLOSE_HANG 1     /* hang time expired */
 #define RDOF_T3_CLOSE_TIMER 2    /* call timer */
@@ -402,6 +419,13 @@ void rdof_t3_withdraw(rdof_t3_site_t *s, bool off);
    else the TSCC, 6.4.12; false when no MS here has it; the outcome logged), "clear_ms" (arg1 an MS, or with arg2 1 a
    talkgroup: a selective clear from its voice payload channel, 6.6.2.3.1.8; false when it's on none) */
 bool rdof_t3_command(rdof_t3_site_t *s, const char *cmd, uint32_t arg1, uint32_t arg2);
+/* Phone calls (tier3.md 3.23): whether the line can take calls now; a call from the line to MS ms (its ref, for the
+   RDOF_T3_EV_PHONE events that follow); the line's news for an MS's call (RDOF_T3_LINE_*, why for a refusal); the
+   line hung up. */
+void rdof_t3_phone_ready(rdof_t3_site_t *s, bool up);
+uint32_t rdof_t3_phone_call(rdof_t3_site_t *s, uint32_t ms, int64_t now_ms);
+void rdof_t3_phone_progress(rdof_t3_site_t *s, uint32_t ref, uint8_t op, uint8_t why, int64_t now_ms);
+void rdof_t3_phone_end(rdof_t3_site_t *s, uint32_t ref, int64_t now_ms);
 /* Stirs v into the source of authentication challenges: something unpredictable (the platform's random source),
    at start and now and then. */
 void rdof_t3_entropy(rdof_t3_site_t *s, uint64_t v);

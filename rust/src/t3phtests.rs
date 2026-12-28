@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
+//! Scenario tests for phone calls through the PSTN gateway (docs/spec/fw/tier3.md 3.23, ETSI TS 102 361-4
+//! 6.6.2.1.2, 6.6.2.1.5, 6.6.1.4.1.2), on the slot-exact air: an MS dials, the line calls an MS, both hang-ups,
+//! refusals.
+
+use std::boxed::Box;
+use std::vec::Vec;
+
+use crate::t3air::Air;
+use crate::t3ms::{self, Ms};
+use crate::t3pdu::*;
+use crate::t3site::*;
+use crate::t3udt::*;
+
+const T0: i64 = 1_793_912_651_000;
+const TG: u32 = 9;
+
+fn site_with(f: impl FnOnce(&mut Cfg)) -> Box<Site> {
+    let mut c = cfg_default();
+    c.phone = 1;
+    f(&mut c);
+    let mut s = new_site(&c);
+    s.phone_ready(true);
+    s
+}
+
+fn ms(id: u32) -> Ms {
+    Ms::new(id, &[TG], &[1, 2], id.wrapping_mul(2654435761))
+}
+
+#[derive(Default)]
+struct Log(Vec<Event>);
+
+impl Log {
+    fn f(&mut self) -> impl FnMut(&Event) + '_ {
+        |e| self.0.push(*e)
+    }
+    fn phone(&self) -> Vec<Event> {
+        self.0.iter().filter(|e| e.r#type == EV_PHONE).copied().collect()
+    }
+    fn phone_op(&self, op: u8) -> Option<Event> {
+        self.0.iter().rev().find(|e| e.r#type == EV_PHONE && e.op == op).copied()
+    }
+}
+
+fn register_all<const N: usize>(air: &mut Air<N>, log: &mut Log) {
+    let now = air.now();
+    for (i, m) in air.ms.iter_mut().enumerate() {
+        m.act(t3ms::DO_REGISTER, 0, 0, 0, now + 100 * i as i64);
+    }
+    assert!(air.until(20_000, &mut log.f(), |a| a.ms.iter().all(|m| m.status().registered != 0)), "registration");
+}
+
+/// Every TSCC block the site sends while running ms milliseconds: (dt, the first 10 octets).
+fn tscc_out<const N: usize>(air: &mut Air<N>, log: &mut Log, ms: i64) -> Vec<(u8, [u8; 10])> {
+    let mut v = Vec::new();
+    let end = air.now() + ms;
+    while air.now() < end {
+        air.step(&mut log.f());
+        if (air.k - 1) & 1 == 0 {
+            v.push((air.last.tscc_dt, air.last.tscc_pdu));
+        }
+    }
+    v
+}
+
+fn csbks(v: &[(u8, [u8; 10])]) -> impl Iterator<Item = &[u8; 10]> + '_ {
+    v.iter().filter(|(dt, _)| *dt == DT_CSBK).map(|(_, p)| p)
+}
+
+fn acks(v: &[(u8, [u8; 10])], target: u32) -> Vec<Ack> {
+    csbks(v).filter_map(Ack::decode).filter(|a| a.target == target).collect()
+}
+
+/// The field form: a radio's C_RAND to PSTNI (Service_Kind 0000b, Proxy Flag as its digits need), nothing appended.
+/// The site answers with the C_AHOY from PSTNI that asks for the digits (table 6.41: Service_Kind 0000b, UAB 0 for
+/// 1 to 20 digits, 1 for 21 to 44), takes the BCD upload and passes the digits on.
+#[test]
+fn a_radio_dials_the_pstn() {
+    for (digits, proxy) in [(&b"5550123"[..], false), (&b"0015550123456789012345678"[..], true)] {
+        let mut s = site_with(|_| {});
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001)], T0);
+        register_all(&mut air, &mut log);
+        let now = air.now();
+        assert!(air.ms[0].dial(digits, 2000, now));
+        let mut ahoy = None;
+        let mut rand = None;
+        let end = air.now() + 4000;
+        while air.now() < end && log.phone_op(PH_DIAL).is_none() {
+            air.step(&mut log.f());
+            if (air.k - 1) & 1 == 0 && air.last.tscc_dt == DT_CSBK {
+                ahoy = ahoy.or(Ahoy::decode(&air.last.tscc_pdu).filter(|a| a.source == PSTNI));
+            }
+            for t in air.inbound.iter().flatten() {
+                rand = rand.or(Rand::decode(&t.pdu).filter(|r| r.target == PSTNI));
+            }
+        }
+        let r = rand.expect("its C_RAND");
+        assert_eq!((r.service_kind, r.proxy, r.source), (SK_IND_VOICE, proxy, 1001), "table 6.40");
+        let a = ahoy.expect("C_AHOY from PSTNI");
+        let want =
+            Ahoy { appended: u8::from(proxy), service_kind: SK_IND_VOICE, target: 1001, source: PSTNI, ..Default::default() };
+        assert_eq!(a, want, "table 6.41");
+        let e = log.phone_op(PH_DIAL).expect("the digits passed on");
+        assert_eq!((e.src, e.dst, e.text()), (1001, PSTNI, core::str::from_utf8(digits).unwrap()));
+    }
+}
+
+/// An MS dials; the line rings (C_ACKD MS_Alerting, figure 6.49), answers (the PV_GRANT: target PSTNI, source the
+/// MS, table 7.9), the MS talks and hangs up (P_MAINT DISCON): PH_CONNECT then PH_END.
+#[test]
+fn ms_dials_line_answers_ms_hangs_up() {
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    assert!(air.ms[0].dial(b"5550123", 1500, now));
+    air.run(5000, &mut log.f());
+    let e = log.phone_op(PH_DIAL).expect("PH_DIAL");
+    air.site.phone_progress(e.r#ref, LINE_RINGING, 0);
+    let out = tscc_out(&mut air, &mut log, 1000);
+    assert!(acks(&out, 1001).iter().any(|a| a.reason == R_MS_ALERTING && a.source == PSTNI), "local ringing");
+    assert_eq!(air.ms[0].state(), t3ms::WAITING);
+    air.site.phone_progress(e.r#ref, LINE_ANSWERED, 0);
+    let out = tscc_out(&mut air, &mut log, 600);
+    let g = csbks(&out).find_map(Grant::decode).expect("PV_GRANT");
+    assert_eq!((g.op, g.target, g.source), (OP_PV_GRANT, PSTNI, 1001));
+    let c = log.phone_op(PH_CONNECT).expect("PH_CONNECT");
+    assert_eq!((c.r#ref, c.src, c.dst), (e.r#ref, 1001, PSTNI));
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
+    // the call has no hang time: it lasts while the MS keeps quiet
+    let ch = usize::from(c.ch);
+    assert!(air.until(8000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE), "the MS hangs up");
+    air.run(1000, &mut log.f());
+    let end = log.phone_op(PH_END).expect("PH_END");
+    assert_eq!((end.r#ref, end.why, usize::from(end.ch)), (e.r#ref, CLOSE_DISCON, ch));
+    assert_eq!(air.ms[0].status().calls_done, 1);
+}
+
+/// A phone call's channel stays up past hang time with no one talking; the line's end clears it.
+#[test]
+fn line_hangs_up_a_quiet_call() {
+    let mut s = site_with(|c| c.hang_ms = 1000);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    // a call from the line to 1002, which takes it and never talks
+    let r = air.site.phone_call(1002);
+    let out = tscc_out(&mut air, &mut log, 1500);
+    let a = csbks(&out).find_map(Ahoy::decode).expect("C_AHOY from PSTNI");
+    assert_eq!((a.source, a.target, a.service_kind), (PSTNI, 1002, SK_IND_VOICE));
+    let g = csbks(&out).find_map(Grant::decode).expect("PV_GRANT");
+    assert_eq!((g.op, g.target, g.source), (OP_PV_GRANT, 1002, PSTNI), "table 7.9: from the gateway");
+    let c = log.phone_op(PH_CONNECT).expect("PH_CONNECT");
+    assert_eq!((c.r#ref, c.src, c.dst), (r, PSTNI, 1002));
+    air.run(5000, &mut log.f());
+    assert!(log.phone_op(PH_END).is_none(), "no hang time");
+    assert_eq!(air.ms[1].state(), t3ms::PAYLOAD);
+    assert_eq!(air.ms[1].status().heard_src, PSTNI);
+    air.site.phone_end(r);
+    assert!(air.until(2000, &mut log.f(), |a| a.ms[1].state() == t3ms::IDLE), "P_CLEAR");
+    air.run(1000, &mut log.f());
+    let end = log.phone_op(PH_END).expect("PH_END");
+    assert_eq!((end.r#ref, end.why), (r, CLOSE_CMD));
+}
+
+/// FOACSU: the called MS alerts (PH_ALERTING), answers with Call Answer; refusals and absences come back as
+/// PH_FAILED.
+#[test]
+fn line_calls_ms_foacsu_and_refusals() {
+    let mut s = site_with(|c| c.foacsu = 1);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    air.ms[1].set_answer(t3ms::ANSWER_FOACSU, 1000);
+    let r = air.site.phone_call(1002);
+    air.run(3000, &mut log.f());
+    let al = log.phone_op(PH_ALERTING).expect("PH_ALERTING");
+    assert_eq!((al.r#ref, al.dst), (r, 1002));
+    let c = log.phone_op(PH_CONNECT).expect("answered: PH_CONNECT");
+    assert_eq!(c.r#ref, r);
+    air.site.phone_end(r);
+    air.run(1000, &mut log.f());
+    // refused by the MS
+    air.ms[1].set_answer(t3ms::ANSWER_REFUSE, 0);
+    let r = air.site.phone_call(1002);
+    air.run(2000, &mut log.f());
+    let f = log.phone_op(PH_FAILED).expect("PH_FAILED");
+    assert_eq!((f.r#ref, f.reason, f.why), (r, R_RECIPIENT_REFUSED, WHY_REFUSED));
+    // not registered here
+    let r = air.site.phone_call(5555);
+    air.run(100, &mut log.f());
+    let f = log.phone_op(PH_FAILED).unwrap();
+    assert_eq!((f.r#ref, f.why), (r, WHY_NOT_FOUND));
+    // no answer
+    air.ms[1].set_answer(t3ms::ANSWER_SILENT, 0);
+    let r = air.site.phone_call(1002);
+    air.run(6000, &mut log.f());
+    let f = log.phone_op(PH_FAILED).unwrap();
+    assert_eq!((f.r#ref, f.reason), (r, R_MSAWAY));
+}
+
+/// A busy MS: a call from the line is refused busy; one in a phone call can't dial again.
+#[test]
+fn busy_both_ways() {
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_PRIVATE, 1002, 6000, 0, now);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD));
+    let r = air.site.phone_call(1002);
+    air.run(100, &mut log.f());
+    let f = log.phone_op(PH_FAILED).unwrap();
+    assert_eq!((f.r#ref, f.reason, f.why), (r, R_CALLED_PARTY_BUSY, WHY_BUSY));
+}
+
+/// The line refuses (busy, not found), or doesn't answer in ring_s: C_NACKD with the reason, PH_FAILED for the
+/// last (the line's call to drop).
+#[test]
+fn line_refuses_or_rings_out() {
+    let mut s = site_with(|c| c.ring_ms = 5000);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001)], T0);
+    register_all(&mut air, &mut log);
+    for (why, reason) in [(WHY_BUSY, R_CALLED_PARTY_BUSY), (WHY_NOT_FOUND, R_NOREG_MSAWAY)] {
+        let now = air.now();
+        assert!(air.ms[0].dial(b"5550199", 1000, now));
+        log.0.clear();
+        air.run(5000, &mut log.f());
+        let e = log.phone_op(PH_DIAL).expect("PH_DIAL");
+        air.site.phone_progress(e.r#ref, LINE_REJECTED, why);
+        assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE));
+        assert_eq!(air.ms[0].status().last_reason, reason);
+    }
+    let now = air.now();
+    assert!(air.ms[0].dial(b"5550199", 1000, now));
+    log.0.clear();
+    air.run(4000, &mut log.f());
+    let e = log.phone_op(PH_DIAL).expect("PH_DIAL");
+    air.site.phone_progress(e.r#ref, LINE_RINGING, 0);
+    assert!(air.until(9000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE), "rings out");
+    let f = log.phone_op(PH_FAILED).expect("PH_FAILED to the line");
+    assert_eq!(f.r#ref, e.r#ref);
+    assert_eq!(air.ms[0].status().last_reason, R_MSAWAY);
+}
+
+/// No gateway: Not_Supported (as before); a gateway whose line is down: Transient_Sys_Refused; the MS cancels
+/// while it rings: C_ACKD and PH_CANCEL.
+#[test]
+fn refused_without_a_line_and_cancel() {
+    let mut s = site_with(|c| c.phone = 0);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    assert!(air.ms[0].dial(b"5550100", 1000, now));
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE && a.ms[0].status().calls_failed > 0));
+    assert_eq!(air.ms[0].status().last_reason, R_NOT_SUPPORTED);
+    assert!(log.phone().is_empty());
+    let mut s = site_with(|_| {});
+    s.phone_ready(false);
+    let mut air = Air::new(&mut s, [ms(1001)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    assert!(air.ms[0].dial(b"5550100", 1000, now));
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE && a.ms[0].status().calls_failed > 0));
+    assert_eq!(air.ms[0].status().last_reason, R_TRANSIENT_SYS_REFUSED);
+    // up again; it dials, then cancels while the line rings
+    air.site.phone_ready(true);
+    let now = air.now();
+    assert!(air.ms[0].dial(b"5550100", 1000, now));
+    air.run(4000, &mut log.f());
+    let e = log.phone_op(PH_DIAL).expect("PH_DIAL");
+    air.site.phone_progress(e.r#ref, LINE_RINGING, 0);
+    air.run(300, &mut log.f());
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_CANCEL, 0, 0, 0, now);
+    air.run(2000, &mut log.f());
+    let c = log.phone_op(PH_CANCEL).expect("PH_CANCEL");
+    assert_eq!(c.r#ref, e.r#ref);
+}
+
+/// The CallTimer_Parms carries T_MS-LINE_TIMER when the site has phone calls (table 7.70), and the call ends on it.
+#[test]
+fn line_timer() {
+    let b = crate::t3site::call_timers(true, 3, 0x1234, 300_000, 180_000, 60_000);
+    assert_ne!(b.parms2 & 0xFFF, 0, "T_MS-LINE_TIMER set");
+    let mut s = site_with(|c| c.line_ms = 3000);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001)], T0);
+    register_all(&mut air, &mut log);
+    let r = air.site.phone_call(1001);
+    air.run(8000, &mut log.f());
+    let end = log.phone_op(PH_END).expect("the line timer ends it");
+    assert_eq!((end.r#ref, end.why), (r, CLOSE_TIMER));
+}

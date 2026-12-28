@@ -60,7 +60,8 @@ pub use status::{ahoy_status, status_ahoy, status_of, status_rand, STATUS_CANCEL
 #[path = "t3bcast.rs"]
 mod bcast;
 pub use bcast::{
-    call_timers_of, mass_reg_applies, mass_reg_of, ps_counter, ps_wake, reg_window_ms, reg_window_of, vn_ap_of,
+    call_timers, call_timers_of, mass_reg_applies, mass_reg_of, ps_counter, ps_wake, reg_window_ms, reg_window_of,
+    vn_ap_of,
 };
 use bcast::NbChan;
 #[path = "t3tscc.rs"]
@@ -79,6 +80,13 @@ mod pcheck;
 // field-site behaviors on a payload channel, each off by default (tier3.md 3.22)
 #[path = "t3park.rs"]
 mod park;
+// telephone interconnect: calls to and from the PSTN gateway (tier3.md 3.23)
+#[path = "t3phone.rs"]
+mod phone;
+pub use phone::{
+    bcd_blocks, bcd_digits, DIGITS_MAX, EV_PHONE, LINE_ANSWERED, LINE_REJECTED, LINE_RINGING, PH_ALERTING, PH_CANCEL,
+    PH_CONNECT, PH_DIAL, PH_END, PH_FAILED,
+};
 use pcheck::PaCheck;
 pub use intr::{ACT_INTR, INTR_ACCEPTED, INTR_CEASED, INTR_GAVE_UP, INTR_TALKS, STATUS_ALS_END, STATUS_INTERRUPT};
 use duplex::KIND_DUPLEX;
@@ -189,6 +197,10 @@ pub struct Cfg {
     pub ack_first: u8,   // 1: a group call from RF: C_ACKD(Message_Accepted) on the TSCC before its grant (t3park.rs)
     pub pad2: [u8; 3],
     pub ack_gap_ms: u32, // with ack_first: the grant no sooner than this after the C_ACKD goes out
+    pub phone: u8,       // 1: calls to and from the PSTN gateway (t3phone.rs); 0 refused
+    pub pad3: [u8; 3],
+    pub line_ms: u32, // T_MS-LINE_TIMER: a phone call's call timer; 0 the MS's own
+    pub ring_ms: u32, // how long an MS's phone call waits for the line to answer
 }
 
 #[repr(C)]
@@ -656,6 +668,7 @@ struct Chan {
     pa: PaCheck, // a P_AHOY radio check or selective clear on the channel (t3pcheck.rs)
     park_until_ms: i64, // P_PROTECT(ILLEGALLY_PARKED) until then while no one talks; PARK_ACKED after (t3park.rs)
     le_next_ms: i64,    // the next Late_Entry grant on the channel's own slot (services.payload_late_entry)
+    phone: u32,         // a phone call's ref (t3phone.rs); 0 none
 }
 
 const P_AHOY: u8 = 1; // waiting for the called MS's answer to C_AHOY
@@ -664,6 +677,8 @@ const P_NET: u8 = 3; // waiting for the network's answer to our setup request
 const P_QUEUED: u8 = 4; // both parties ready (or a group call): waiting for a payload channel
 const P_WAKE: u8 = 5; // a group call waiting for its members' power save wake frame (6.4.7.1)
 const P_SUPP: u8 = 6; // the caller's supplementary user data going up and down first (6.4.13, t3sdata SD_SUPP)
+const P_DIAL: u8 = 7; // a phone call: the caller's digits going up (t3phone.rs, t3sdata SD_DIAL)
+const P_PHONE: u8 = 8; // a phone call: waiting for the line to ring or answer
 
 #[derive(Clone, Copy, Default)]
 struct Pend {
@@ -686,6 +701,7 @@ struct Pend {
     next_ack_ms: i64,
     als: bool, // an Ambient Listening Service call (6.6.2.6)
     supp: u8,  // SUPED_SV: the supplementary user data's UDTs (SUPED_VAL plus 1), 0 none or done
+    phone: u32, // a phone call's ref (t3phone.rs); 0 none
 }
 
 #[derive(Clone, Copy, Default)]
@@ -814,6 +830,7 @@ pub struct Site {
     pd: pdata::PdState,
     tgl: tglist::TglState,
     supp: supp::SuppState,
+    phone: phone::PhoneState,
 }
 
 /// Text into a fixed buffer, NUL terminated, cut when full (LOG events, errors).
@@ -885,6 +902,8 @@ pub fn cfg_default() -> Cfg {
         vote_blk: 6,
         ps_hold_ms: 2000,
         ack_gap_ms: 120,
+        line_ms: 300_000,
+        ring_ms: 45_000,
         ..Default::default()
     };
     c.carriers[0] = Carrier { tx_hz: 438_750_000, rx_hz: 438_250_000, chan: 1, tscc: 1, enabled: 1 };
@@ -1031,6 +1050,12 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
     }
     if c.ack_first > 1 {
         no!("ack_before_grant: true or false");
+    }
+    if c.line_ms > 4_094_000 {
+        no!("phone.call_s: 0 to 4094");
+    }
+    if c.phone != 0 && !(5000..=120_000).contains(&c.ring_ms) {
+        no!("phone.ring_s: 5 to 120");
     }
     if c.ack_gap_ms > 2000 {
         no!("ack_before_grant_gap_s: 0 to 2");
@@ -1631,6 +1656,7 @@ impl Site {
         let mut e = self.chan_ev(ch, EV_CH_CLOSE);
         e.why = self.chans[ch].close_why;
         self.ev(e);
+        self.phone_close(ch);
         let carrier = ch / 2;
         let on = carrier < self.cfg.ncarriers as usize && self.cfg.carriers[carrier].enabled != 0;
         self.chans[ch] = Chan { r#use: if on { USE_IDLE } else { USE_OFF }, ..Default::default() };
@@ -1712,7 +1738,7 @@ impl Site {
                 c.idle_until_ms = now + hang;
             }
             let c = self.chans[ch];
-            if !c.talking && now >= c.idle_until_ms && !self.duplex_held(ch) {
+            if !c.talking && now >= c.idle_until_ms && !self.duplex_held(ch) && c.phone == 0 {
                 self.clear(ch, CLOSE_HANG);
             }
         }
@@ -1787,6 +1813,13 @@ impl Site {
     /// Ends a request that failed: C_NACKD to a local caller (and a cancel to the network if it was asked), a
     /// reject to a network caller, a drop of the voice waiting for it.
     fn fail(&mut self, p: &Pend, reason: u8, why: u8) {
+        if p.phone != 0 {
+            if p.caller_local {
+                self.refuse(reason, p.caller, p.called);
+            }
+            self.phone_failed(p, reason, why);
+            return;
+        }
         if p.caller_local {
             self.refuse(reason, p.caller, p.called);
             if !p.called_local && p.state == P_NET {
@@ -2075,6 +2108,7 @@ impl Site {
             return; // stunned, diverted, or a diversion request
         }
         match r.service_kind {
+            SK_IND_VOICE if r.target == PSTNI => self.phone_rand(r),
             SK_IND_VOICE | SK_TG_VOICE => self.call_request(r),
             SK_CALL_ANSWER => self.call_answer(r),
             SK_CANCEL => self.cancel(r.source),
@@ -2093,7 +2127,8 @@ impl Site {
         let group = matches!(r.service_kind, SK_TG_VOICE | SK_TG_PD);
         let site = self.pd_to_site(r); // data to the site itself
         let not_ms = !group && (r.target == ms || is_allcall(r.target));
-        if (is_gateway(r.target) && !site) || r.target == ADRNULL || not_ms {
+        let phone = r.target == PSTNI && r.service_kind == SK_IND_VOICE; // t3phone.rs
+        if (is_gateway(r.target) && !site && !phone) || r.target == ADRNULL || not_ms {
             self.refuse(R_NOT_SUPPORTED, ms, r.target);
             return None;
         }
@@ -2320,6 +2355,12 @@ impl Site {
         if p.svc & SO_EMERGENCY != 0 {
             flags |= F_EMERGENCY;
         }
+        if p.phone != 0 {
+            // a phone call stays on the site: the line's voice comes from the application, not the network
+            self.open(ch, KIND_PRIVATE, p.caller, p.called, flags, 0, false);
+            self.phone_open(p, ch);
+            return;
+        }
         if !p.caller_local || !p.called_local {
             flags |= F_PRIVATE_NET | F_WIDE;
         }
@@ -2473,6 +2514,9 @@ impl Site {
                 q.deadline_ms = self.now + tp;
                 if p.caller_local {
                     self.ack(R_MS_ALERTING, p.caller, p.called); // mirrored
+                } else if p.phone != 0 {
+                    let (r#ref, src, dst) = (p.phone, p.caller, p.called);
+                    self.ev(Event { r#type: EV_PHONE, op: PH_ALERTING, r#ref, src, dst, ..Default::default() });
                 } else if p.stream != 0 {
                     self.setup_out(SETUP_ALERTING, WHY_OK, SETUP_F_FOACSU, p.svc, p.caller, p.called, p.stream);
                 }
@@ -2533,6 +2577,10 @@ impl Site {
             let p = self.pend[i];
             self.pend[i].used = false;
             self.ack(R_MESSAGE_ACCEPTED, ms, p.called);
+            if p.phone != 0 {
+                self.phone_cancelled(&p);
+                return;
+            }
             if p.called_local && p.answered {
                 // tell the called MS (it may be alerting)
                 let a = Ahoy { service_kind: SK_CANCEL, target: p.called, source: p.caller, ..Default::default() };
