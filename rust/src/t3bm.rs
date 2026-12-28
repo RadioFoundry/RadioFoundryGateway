@@ -714,8 +714,8 @@ unsafe fn tg_tick(u: *mut Unit) {
         let i = tg_find(b, g);
         let t = i.map(|i| b.tgs[i]).unwrap_or_default();
         // the master's timer runs from the last call keyed here, not from what it sends. One down on a slot the site
-        // didn't key (fixed) may be a static there or a dynamic left from before a restart, timing out unseen: it's
-        // keyed on that slot as well (harmless on a static)
+        // didn't key (fixed) and not among the API's statics (skipped above) may be a dynamic left from before a
+        // restart, timing out unseen: it's keyed on that slot as well
         let live = t.keyed_ms != 0 && (b.renew_ms == 0 || now - t.keyed_ms < b.renew_ms.min(DYNAMIC_MS));
         if live {
             continue;
