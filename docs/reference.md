@@ -1363,6 +1363,11 @@ on the mqtt network as the gateway's node, the provisioning cached in `--state-d
 64 simulated MSs, 256 script actions, 20 talkgroups subscribed one by one (more: `tg/+/+`, filtered). A build with
 `RDOF_T3_ALONE` off (on by default) refuses a site on an MMDVM modem that no SDR hears.
 
+With `--web`, the page's Trunked site tab shows the registered radios (talkgroups, when registered and last heard,
+on the control channel or in a call on which carrier and slot) and the last 128 activity entries: the requests the
+site heard, the answers it sent and why, registrations, grants, the queue and calls ended (`GET /api/trunk`,
+[interfaces-http.md](spec/fw/interfaces-http.md) §7b).
+
 Where the carriers go out:
 
 - **The SDR.** Carrier 1 (the TSCC's) goes out full duplex as the SDR modem's slot source, keyed with no end.

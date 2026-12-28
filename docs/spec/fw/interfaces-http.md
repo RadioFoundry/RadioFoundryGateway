@@ -118,7 +118,7 @@ platform's own fields at that point (`web.c:fw_status`), then `settings_source` 
 | `roamer` | object | | the first radio (§3.2) | a radio is configured |
 | `roamers` | array | | every radio (§3.2), the first again included | 2 or more radios started |
 | `sdr` | object | | the SDR (§3.3) | the SDR role is configured |
-| `caps` | object | | what this server has, each a bool, always all twelve in this order: `ota` (`/api/ota`), `restart` (`/api/restart`), `wifi` (`/api/wifi*`, the Wi-Fi card), `tasks` (`/api/tasks`), `coredump` (`crash`, `/api/coredump`), `board_mem` (`heap_free`, `psram_free`, `memory`), `sys_mem` (`rss`, `rss_peak`, `mem_total`, `mem_avail`), `netclock` (`/api/clock*`), `os_clock` (`clock_os`), `links` (HBlink4 and MQTT), `settings` (`GET /api/config`, `/api/resolved`), `settings_edit` (`POST /api/config`). The firmware: everything but `sys_mem` and `os_clock`; `ota` with `CONFIG_RDOF_OTA`, `tasks` with the FreeRTOS run-time stats. The page takes a status without `caps` as the firmware with everything | always (last) |
+| `caps` | object | | what this server has, each a bool, always all fifteen in this order: `ota` (`/api/ota`), `restart` (`/api/restart`), `wifi` (`/api/wifi*`, the Wi-Fi card), `tasks` (`/api/tasks`), `coredump` (`crash`, `/api/coredump`), `board_mem` (`heap_free`, `psram_free`, `memory`), `sys_mem` (`rss`, `rss_peak`, `mem_total`, `mem_avail`), `netclock` (`/api/clock*`), `os_clock` (`clock_os`), `links` (HBlink4 and MQTT), `settings` (`GET /api/config`, `/api/resolved`), `settings_edit` (`POST /api/config`), `spectrum` (`/api/spectrum`), `crash` (a host tool's last exit, `/api/crash`), `trunk` (`/api/trunk`, the Trunked site tab). The firmware: everything but `sys_mem`, `os_clock`, `crash` and `trunk`; `ota` with `CONFIG_RDOF_OTA`, `tasks` with the FreeRTOS run-time stats. The page takes a status without `caps` as the firmware with everything | always (last) |
 
 A host tool's server (`hostweb/`) sends the same shared fields and, in place of the board's own: `version` `host`,
 `reset` `start` or `restart`, no `idf`, `crash`, `heap_free`, `psram_free`, `memory`, `wifi`, `ap_mode`, `ip`;
@@ -374,6 +374,47 @@ Sources: RF calls are the call trackers' JSON (the SDR's channels, `sdr_mqtt.c`;
 the transceiver's or repeater's `on_tx` start and end (`radio_task.c`, `rdof_lh_tx`). A bench retune's taps are left
 out. Not kept: the talker alias (the tracker doesn't decode it).
 
+## 7b. `GET /api/trunk` (host tools)
+
+A host tool running a trunked site (rdofradio with a `tier3` app, [tier3.md](tier3.md) §9.4) serves its view; the
+board never does (404). The status's `trunk` cap is set once a view exists. The tool rebuilds it once a second while
+the page asked in the last 10 s, else every 10 s. `Cache-Control: no-store`.
+
+```json
+{"now": 1767225600000, "regs": 2, "rand": 5, "collisions": 0, "grants": 1, "refused": 0, "queue": 0,
+ "carriers": [{"chan": 1, "out": 438750000, "in": 438250000, "tscc": true, "enabled": true}],
+ "radios": [{"id": 1234567, "tgs": [91], "sub": 91, "how": "register", "registered": 1767225590000,
+             "heard": 1767225599000, "expires": 1767239999000, "state": "talking", "carrier": 1, "slot": 2,
+             "peer": 91, "group": true}],
+ "radios_left_out": 0, "seq": 6,
+ "activity": [{"seq": 6, "t": 1767225599060, "what": "answer", "id": 1234567, "pdu": "grant", "after_ms": 60},
+              {"seq": 5, "t": 1767225599000, "what": "heard", "id": 1234567, "service": "group_voice", "to": 91,
+               "answer": "sent"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `now` | the site's clock, Unix ms; every time below is on it |
+| `regs`, `rand`, `collisions`, `grants`, `refused`, `queue` | registered MSs, C_RANDs decoded, random access collisions, calls granted, requests refused, requests queued now |
+| `carriers` | each carrier: `chan` (LCN), `out` and `in` (Hz), `tscc` (carries the control channel), `enabled` |
+| `radios` | the registered MSs, most recently heard first, at most 100: `id`, `tgs` (subscribed talkgroups), `sub` (the single subscription, absent with a list), `how` (`register`, `call`: implicit, from a call; `loaded`: from the record cache), `registered`, `heard`, `expires` (ms), `demanded` (asked to register again), `power_save`; `state` `idle` (on the control channel), `talking`, `call` (in an individual call or listening to the other party), `group` (following its talkgroup's call), `setup` (a call being set up); with a call `carrier` (1-based), `slot`, `peer` (the other party or the talkgroup) and `group` |
+| `radios_left_out` | registered MSs not listed (over 100, or past the document's size) |
+| `seq` | the newest activity entry's number |
+| `activity` | the last 128 entries, newest first: `seq`, `t` (ms), `what`, `id` (the MS) and per `what` the fields below |
+
+| `what` | Fields |
+|---|---|
+| `heard` | a C_RAND on the control channel: `service` (`registration`, `deregistration`, `group_voice`, `private_voice`, `private_data`, `group_data`, `private_udt`, `group_udt`, `udt_poll`, `status`, `divert`, `call_answer`, `duplex`, `supplementary`, `cancel`; else `kind`, the number), `to` (the target), for a registration `tg`, `no_tg` or `tg_list`; `answer` `sent` (an answer was queued), `own_slot` (granted at once in the control channel's slot), `none`; `note` `other_system` (a registration for another system's code, discarded) |
+| `answer` | the answer going out: `pdu` (`C_ACKD`, `C_NACKD`, `C_QACKD`, `C_WACKD`, `C_AHOY`, `grant`, `C_MOVE`; else `opcode`), `reason` (Reason_Code, 361-4 table 7.62, for the acknowledgments), `after_ms` (from the request) |
+| `register`, `deregister`, `expire`, `deny`, `refuse`, `auth_ok`, `auth_fail`, `auth_none` | a registration's result: `tg`, `reason` |
+| `grant` | `to`, `group`, `carrier`, `slot`, `late` (late entry), `net` (a call from the network) |
+| `queued`, `dequeued`, `dropped` | the queue: `to`, `group`, `reason` |
+| `refuse` | a request refused: `reason` |
+| `end` | a call's channel closed: `to`, `group`, `carrier`, `slot`, `why` (`hang`, `timer`, `disconnect`, `command`, `withdrawn`, `preempted`, `interrupted`) |
+
+The site keeps the activity as fixed 32-byte entries and writes the text only when the tool asks for a view; the
+document is at most 64 KB (`RDOF_HOSTWEB_TRUNK_MAX`).
+
 ## 8. Component endpoints
 
 ### 8.1 `GET /api/clock` (netclock, cap 12288)
@@ -407,17 +448,18 @@ its stored password; no `password`: keep it), or one network to add, `{"ssid", "
 
 | Page | Built when | Uses |
 |---|---|---|
-| `index.html` | `CONFIG_RDOF_WEB_FULL=y` (default) | `GET /api/status` every 2 s (its `caps` decide what the page shows and loads); `GET /api/lastheard?since=` every 2 s on Overview, Last heard and Radios, every 15 s on the others; `GET /api/tasks` and `POST /api/restart`, `DELETE /api/coredump` (buttons); nothing while the browser tab is hidden; `GET /api/spectrum?since=` every 400 ms while the SDR panel is shown and the tab is visible; `GET`/`POST /api/config` (the editor), `GET /api/config?download=1` (export); `GET /api/resolved`; `GET /api/log`; `GET /api/coredump` (a link by the crash row); `POST /api/ota`; `POST /api/selftest`; `POST /api/spike`; `/wifilist.js` and `/netclock.js`, which use `/api/wifi*`, `/api/clock*` and `/api/time` |
+| `index.html` | `CONFIG_RDOF_WEB_FULL=y` (default) | `GET /api/status` every 2 s (its `caps` decide what the page shows and loads); `GET /api/lastheard?since=` every 2 s on Overview, Last heard and Radios, every 15 s on the others; `GET /api/tasks` and `POST /api/restart`, `DELETE /api/coredump` (buttons); nothing while the browser tab is hidden; `GET /api/spectrum?since=` every 400 ms while the SDR panel is shown and the tab is visible; `GET /api/trunk` every second on Trunked site; `GET`/`POST /api/config` (the editor), `GET /api/config?download=1` (export); `GET /api/resolved`; `GET /api/log`; `GET /api/coredump` (a link by the crash row); `POST /api/ota`; `POST /api/selftest`; `POST /api/spike`; `/wifilist.js` and `/netclock.js`, which use `/api/wifi*`, `/api/clock*` and `/api/time` |
 | `mini.html` | `CONFIG_RDOF_WEB_FULL=n` | the last ten calls from `/api/lastheard` every 3 s; links to `/api/status`, `/api/resolved`, `/api/log`, `/api/coredump`, `/api/config?download`; the config editor (`GET`/`POST /api/config`); `/wifilist.js`, `/netclock.js` |
 
 The full page has a header (the board's name, a health pill counting problems and warnings, the board's UTC
-clock and uptime) and six tabs, by URL hash:
+clock and uptime) and up to seven tabs, by URL hash:
 
 | Tab | Shows |
 |---|---|
 | Overview (`#overview`) | what's wrong (settings error, Wi-Fi, clock, a core dump, a dirty build, a radio not ready or its error, HBlink4 or MQTT down, dropped bursts, SDR front end errors, ring overflows, DSP load over 90%, MQTT drops, HBlink4 peers down), the board (runs, settings, Wi-Fi, clock, memory, uptime and reset, crash, build), a card a radio and the SDR, the active and last calls, and a card for each `/api/status` member the page doesn't know (shown as it comes) |
 | Last heard (`#heard`) | `/api/lastheard` as a table, newest first: when (relative; the UTC time on hover), RF or NET, from, to, slot, radio and channel, frequency and color code, length (counting while active), RSSI and BER, and data, CSBK, late entry, emergency, encrypted, lost; the active calls highlighted; filters All, RF, NET, Active |
 | Radios (`#radios`) | each radio in full (modem, kind, channel, heard and sending, modem requests, bursts, transceiver or repeater counters, jitter buffer, split, HBlink4 and SCTP, MQTT), the SDR in full (front end, receiving, samples, ppm, DSP load by stage, slot timing, MQTT, HBlink4), its channels (the busy ones highlighted) and the spectrum and waterfall; each with "More fields" for any status field not shown otherwise |
+| Trunked site (`#site`) | with the `trunk` cap only: the site's counts and carriers; the registered radios (ID, talkgroups, registered, last heard, state with the call's carrier and slot); the activity, newest first (requests heard, answers sent with their reason, registrations, grants, the queue, refusals, calls ended), filtered to registration or calls, or to one radio (select an ID) |
 | Network (`#network`) | the links (Wi-Fi, clock, each radio's HBlink4, SCTP and MQTT), the Wi-Fi networks (`/wifilist.js`), the clock (`/netclock.js`) |
 | Settings (`#settings`) | the settings editor with save, export, import and reload, and the settings as resolved |
 | Logs & maintenance (`#maint`) | the build, uptime, reset, memory, firmware update and restart, the crash (cause, backtrace, the core dump to download or erase), the SDR self-test and USB spike, the log (refresh, every 5 s), the tasks |

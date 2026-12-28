@@ -1752,7 +1752,9 @@ send instead of voice or idle (P_CLEAR, P_GRANT) if any.
 Events (`rdof_t3_event_t`, a tagged struct): `CH_OPEN` (ch, call: src, dst, group, kind, emergency, source rf/net,
 stream), `CH_CLOSE` (ch, why), `NET_PUBLISH_SETUP` (setup message), `NET_SUBS` (the talkgroup set changed),
 `RECORD` (write or delete a registration record), `ACTIVITY` (reg/grant/queue/setup event fields; `ACT_SUPP`, a
-supplementary service's result, 3.18), `NET_DROP` (a
+supplementary service's result, 3.18; `ACT_HEARD`, a C_RAND heard and whether an answer was queued; `ACT_ANSWER`, the
+answer going out with its reason and the slots since the request; these two only feed the web view, never the
+network), `NET_DROP` (a
 network stream won't be carried), `LOG` (a short text line).
 
 Capacities (compile-time constants, `rdof_t3_limits`): 1024 registration records, 8 talkgroups each, 8 payload
@@ -1841,6 +1843,10 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
   (`rdof_mn_up_size`, `rdof_mn_down_size`), and reads it through accessors (`rdof_t3unit_cfg`, `_mc`, `_rf`,
   `_counts`, `_peers`, `_neighbors`, `_tg_policies`). `sdr/cli/rdofradio_t3.c` gives it libmosquitto, the clock and the device; the host tests give it an
   in-process broker (`host-tests/test_t3unit.c`).
+- The web view (`rdof_t3unit_web_json`, `rust/src/t3watch.rs`): the registered MSs and what each is doing
+  (`Site::radio_view`), and the last 128 activity entries kept as 32-byte records, written as JSON only when asked.
+  rdofradio built with the host web server publishes it as `GET /api/trunk`, the page's Trunked site tab
+  ([interfaces-http.md](interfaces-http.md) §7b).
 - `--config` with a `tier3` app: rdofradio opens the SDR full duplex for carrier A. The Tier III unit is the SDR
   modem's slot source (`rdof_sdrmodem_set_source`) and the modem stays keyed (`rdof_sdrmodem_hold_key`); the repeater
   still runs as the modem's client to set it up, its output shadowed by the source. What the SDR hears on carrier
@@ -2101,6 +2107,7 @@ refusals (off, PSTNI, itself, a talkgroup not allowed), a UDT poll's Div_Cause_F
 | Control channel features | Scenarios over `t3air` (`rust/src/t3ctltests.rs`): pre-emption and the RC cease, status delivery and alarms, 3 and 4 carriers, the C_BCASTs, mass re-registration, power save (a call, a status, packet data, short data and a poll to a sleeping MS in its wake frame; the poll's caller told to wait), C_MOVE, the asynchronous TSCC, full-duplex and broadcast calls; through the radio layer and `t3sim`: 4 carriers with pre-emption, a duplex call | Rust tests; C host test `rdof_t3unit_tests` |
 | Transmit interrupt | Scenarios over `t3air` (`rust/src/t3intests.rs`): a group call interrupted (the request and its C_ACKD, the RC in the TSCC's slot, the talker ceasing, P_PROTECT's fields and count, the interrupter talking, the others hearing it), the RC on a payload carrier, an individual call interrupted, in hang time, a talker that won't cease, an ALS call ended by its caller, the refusals (not the caller, G/I, no call, not a party, a broadcast call, the talker itself, a second interrupter), off by default, the call timer de-key on and off; P_PROTECT against table 7.31 (`t3spec_pdu.rs`); through the radio layer and `t3sim`: a group call interrupted, the RC and P_PROTECT read back from the air, the interrupter's voice header | Rust tests; C host test `rdof_t3unit_tests` |
 | C API | Init, a short scenario through the FFI, layouts | C host test `rdof_t3_tests` |
+| Web view | The C_RAND heard and answered events (order, fields, another system's registration), `radio_view` in a group call; the JSON during a call (radios, states, activity newest first, a small buffer) | Rust tests (`t3tests.rs`); `rdof_t3unit_tests`; `rdof_hostweb_tests` (`/api/trunk`, the cap) |
 | Packet data on bursts | MS to MS confirmed data and MS to the site's IP gateway (NAT, the gateway's ACK sent down by the site) over the burst path; across the two sites through the broker: confirmed MS to MS (the setup request with its data flag and the `data_pdu` message checked byte for byte but the stream ID), and the gateway's reply to an MS at the other site | `rdof_t3unit_tests` |
 | Radio layer | Burst building (CSBK, MBC, CACH with C_SYS_Parms and AT), parsing back, the slot source in the SDR modem (timing, short LC, AT), payload channel regeneration and P_CLEAR, split output frames | C host tests |
 | Settings | the `tier3` app: good and bad files, schema | C host tests, `test_schema.js` |
