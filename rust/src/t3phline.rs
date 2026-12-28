@@ -181,6 +181,7 @@ pub struct Line {
     loud_n: usize,
     vox_thr: i64, // the mean square that's talking
     pc: PerCall,  // this call's audio, for its end's log line
+    public: Addr, // the address the SIP server sees, last logged
     vox_until: i64,
     talk: bool, // a talkspurt on the channel's outbound
     burst_n: c_int,
@@ -212,6 +213,7 @@ impl Line {
             loud_n: 0,
             vox_thr: 0,
             pc: PerCall::default(),
+            public: Addr::default(),
             vox_until: 0,
             talk: false,
             burst_n: 0,
@@ -622,6 +624,19 @@ unsafe fn sip_events(u: *mut Unit) {
             }
             _ => {}
         }
+    }
+    let p = (*l).ua.public().unwrap_or_default();
+    if p != (*l).public {
+        (*l).public = p;
+        log(u, |o| {
+            if p.ip == 0 {
+                say(o, b"no NAT between the site and the server");
+            } else {
+                say(o, b"behind NAT: the server sees ");
+                ip_port(o, p);
+                o.bytes(b"; that address goes in the Contact and the SDP");
+            }
+        });
     }
     ready_check(u);
 }

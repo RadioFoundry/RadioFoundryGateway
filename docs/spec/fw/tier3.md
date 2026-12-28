@@ -1269,6 +1269,10 @@ A minimal SIP user agent (RFC 3261, UDP only):
   tried again a minute later, the wait doubling with each refusal in a row to 32 minutes, so a wrong password doesn't
   get the site's address banned by a PBX that bans repeated failures. Test: `refused_registration_backs_off` (rust
   sip).
+- Behind NAT: the server's responses to REGISTER say where it saw the site (Via `received=`, `rport=`, RFC 3581).
+  When that isn't the site's own address, the Contact and the SDP carry it (the RTP port as `rtp_port`, taken as
+  kept by the NAT), so a server that sends RTP where the SDP says (no symmetric RTP, Asterisk's `nat=no`) reaches the
+  site; on air, the line's audio never came back until it did. Test: `learns_its_public_address` (rust sip).
 - INVITE, ACK, CANCEL and BYE both ways; OPTIONS answered 200. A second INVITE during a call gets 486, a
   re-INVITE 491. Requests are retransmitted from 500 ms, doubling (non-INVITE to 4 s), and given up after 32 s.
 - Every request goes to `sip.server`: no DNS SRV, no Route sets, no TLS. NAT: `rport` in the Via; the SDP and

@@ -571,6 +571,8 @@ pub struct Ua {
     reg_tries: u8,
     reg_refused: u8, // refusals in a row: each doubles the wait before the next REGISTER
     reg_tx: Tx,
+    // the address the server sees (its Via received= and rport=, RFC 3581) when it isn't ours: behind NAT
+    public: Addr,
     // the call
     call: Call,
     call_tx: Tx,
@@ -597,6 +599,7 @@ impl Ua {
             reg_tries: 0,
             reg_refused: 0,
             reg_tx: Tx::default(),
+            public: Addr::default(),
             call: Call::default(),
             call_tx: Tx::default(),
             evs: [None; EVS],
@@ -683,9 +686,31 @@ impl Ua {
     }
 
     fn contact(&self, w: &mut W) {
-        w.s(b"Contact: <sip:").s(z(&self.acct.user)).s(b"@").ip(self.acct.local.ip).s(b":");
-        w.digits(u32::from(self.acct.local.port));
+        let a = self.own();
+        w.s(b"Contact: <sip:").s(z(&self.acct.user)).s(b"@").ip(a.ip).s(b":");
+        w.digits(u32::from(a.port));
         w.s(b">\r\n");
+    }
+
+    /// The address to give the far end: behind NAT the one the server sees, else our own.
+    fn own(&self) -> Addr {
+        if self.public.ip != 0 { self.public } else { self.acct.local }
+    }
+
+    /// Behind NAT: the address the server sees (from its responses' Via), or None.
+    pub fn public(&self) -> Option<Addr> {
+        (self.public.ip != 0).then_some(self.public)
+    }
+
+    /// A REGISTER response's Via received= and rport=: the address the server sees. Another than ours means NAT,
+    /// and the Contact and SDP carry it (the RTP port taken as kept by the NAT), so a server that sends to what
+    /// they say (no symmetric RTP) reaches us.
+    fn learn_public(&mut self, m: &Msg) {
+        let Some(v) = m.header(b"via") else { return };
+        let Some(ip) = param(v, b"received").and_then(parse_ip) else { return };
+        let port = param(v, b"rport").and_then(num).map_or(self.acct.local.port, |p| p as u16);
+        let a = Addr { ip, port };
+        self.public = if ip == self.acct.local.ip && port == self.acct.local.port { Addr::default() } else { a };
     }
 
     fn aor(&self, w: &mut W) {
@@ -766,6 +791,7 @@ impl Ua {
     }
 
     fn reg_response(&mut self, m: &Msg, out: Send) {
+        self.learn_public(m);
         if m.code < 200 {
             self.reg_tx.on = false; // provisional: the final one comes without retransmissions
             return;
@@ -856,7 +882,7 @@ impl Ua {
         let mut body = W::new();
         let other = if self.acct.pt == 8 { 0 } else { 8 };
         self.session += 1;
-        sdp(&mut body, self.acct.local.ip, self.acct.rtp_port, self.session, self.acct.pt, Some(other), 101);
+        sdp(&mut body, self.own().ip, self.acct.rtp_port, self.session, self.acct.pt, Some(other), 101);
         let mut w = W::new();
         let uri = self.call.uri;
         w.s(b"INVITE ").s(z(&uri)).s(b" SIP/2.0\r\n");
@@ -1117,7 +1143,7 @@ impl Ua {
         let md = self.call.offer;
         let mut body = W::new();
         self.session += 1;
-        sdp(&mut body, self.acct.local.ip, self.acct.rtp_port, self.session, md.pt, None, md.dtmf_pt);
+        sdp(&mut body, self.own().ip, self.acct.rtp_port, self.session, md.pt, None, md.dtmf_pt);
         let w = self.respond(200, b"OK", Some(body.bytes()), out);
         let (now, to) = (self.now, self.call.invite_from);
         Self::start_tx(&mut self.call_tx, &w, to, now, false, &mut |_, _| {});
@@ -1329,6 +1355,35 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         // renewal at half the time
         assert!(run(|o| ua.tick(1200 + 59_000, o)).is_empty());
         assert_eq!(run(|o| ua.tick(1200 + 60_000, o)).len(), 1);
+    }
+
+    /// Behind NAT: the REGISTER response's Via says where the server saw us (received=, rport=); the next Contact
+    /// and an INVITE's SDP carry that address, so a server without symmetric RTP sends its audio there.
+    #[test]
+    fn learns_its_public_address() {
+        let mut ua = Ua::new(acct(), 7);
+        let out = run(|o| ua.tick(1000, o));
+        let r = std::string::String::from_utf8(resp(&out[0], "200 OK", "Expires: 120\r\n", "")).unwrap();
+        let r = r.replacen(";rport", ";received=203.0.113.5;rport=1037", 1);
+        run(|o| ua.rx(r.as_bytes(), SRV, 1100, o));
+        assert_eq!(ua.next_ev(), Some(Ev::Registered(true)));
+        assert_eq!(ua.public(), Some(Addr { ip: 0xCB00_7105, port: 1037 }));
+        let out = run(|o| assert!(ua.invite(b"5550123", o)));
+        let m = Msg::parse(&out[0]).unwrap();
+        assert_eq!(m.header(b"contact").unwrap(), b"<sip:site1@203.0.113.5:1037>");
+        let body = std::str::from_utf8(m.body).unwrap();
+        assert!(body.contains("c=IN IP4 203.0.113.5\r\n"), "{body}");
+        // the server sees our own address: no NAT
+        let mut ua = Ua::new(acct(), 7);
+        let out = run(|o| ua.tick(1000, o));
+        let r = std::string::String::from_utf8(resp(&out[0], "200 OK", "", "")).unwrap();
+        let own = std::format!(";received={};rport={}", ip_str(acct().local.ip), acct().local.port);
+        run(|o| ua.rx(r.replacen(";rport", &own, 1).as_bytes(), SRV, 1100, o));
+        assert_eq!(ua.public(), None);
+    }
+
+    fn ip_str(ip: u32) -> std::string::String {
+        std::format!("{}.{}.{}.{}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255)
     }
 
     /// A refused registration (403 after the digest) is reported, and each refusal doubles the wait to the next try.
