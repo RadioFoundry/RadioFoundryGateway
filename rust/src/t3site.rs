@@ -3308,6 +3308,17 @@ impl Site {
         self.regs.get(i).filter(|r| r.used).map(|r| r.rec)
     }
 
+    /// A radio registered here to tg (any registered radio for 0): in its record, its talkgroup list (3.17) or its
+    /// MS policy, as the site's subscriptions take them.
+    pub fn radio_for(&self, tg: u32) -> Option<u32> {
+        self.regs.iter().filter(|r| r.used).map(|r| r.rec.id).find(|&ms| {
+            tg == 0
+                || self.reg_index(ms).is_some_and(|i| self.regs[i].rec.tgs().contains(&tg))
+                || self.tgl_of(ms).any(|t| t == tg)
+                || self.ms_policy(ms).tgs().contains(&tg)
+        })
+    }
+
     /// When ms registered here, or its record was made; None when it has no record.
     pub fn reg_ms(&self, ms: u32) -> Option<i64> {
         self.reg_index(ms).map(|i| self.regs[i].reg_ms)
