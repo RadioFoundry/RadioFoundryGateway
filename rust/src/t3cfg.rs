@@ -66,7 +66,8 @@ const BROADCAST_KEYS: &[&[u8]] = &[
     b"vote_blk",
     b"priority",
 ];
-const PHONE_KEYS: &[&[u8]] = &[b"enabled", b"sip", b"vocoder", b"ms", b"call_s", b"ring_s", b"vox_dbfs"];
+const PHONE_KEYS: &[&[u8]] =
+    &[b"enabled", b"sip", b"vocoder", b"ms", b"call_s", b"ring_s", b"vox_dbfs", b"max_calls"];
 const SIP_KEYS: &[&[u8]] = &[
     b"server", b"port", b"domain", b"user", b"auth_user", b"password", b"local_port", b"rtp_port", b"register_s",
     b"codec",
@@ -948,7 +949,7 @@ impl Cx<'_> {
         if sp < 0 {
             return self.fail(&[S(p), S(b".sip: the SIP account (server, user, password)")]);
         }
-        let (mut reg, mut ms, mut vox) = (f64::from(o.register_s), 0.0, f64::from(o.vox_dbfs));
+        let (mut reg, mut ms, mut vox, mut calls) = (f64::from(o.register_s), 0.0, f64::from(o.vox_dbfs), 1.0);
         if !self.known(sp, spath, SIP_KEYS)
             || !self.text_in(sp, c"server", spath, None, &mut o.server)
             || !self.port_in(sp, c"port", spath, &mut o.port)
@@ -961,12 +962,13 @@ impl Cx<'_> {
             || !self.num_in(sp, c"register_s", spath, 60.0, 86_400.0, false, &mut reg)
             || !self.num_in(ph, c"ms", p, 0.0, 16_776_415.0, false, &mut ms)
             || !self.num_in(ph, c"vox_dbfs", p, -90.0, -10.0, false, &mut vox)
+            || !self.num_in(ph, c"max_calls", p, 1.0, crate::t3unit::t3phline::CALLS as f64, false, &mut calls)
         {
             return false;
         }
-        (o.register_s, o.ms, o.vox_dbfs) = (reg as u32, ms as u32, vox as i8);
-        if o.rtp_port & 1 != 0 || o.rtp_port == 65534 {
-            return self.fail(&[S(spath), S(b".rtp_port: even, RTCP takes the next")]);
+        (o.register_s, o.ms, o.vox_dbfs, o.calls) = (reg as u32, ms as u32, vox as i8, calls as u8);
+        if o.rtp_port & 1 != 0 || u32::from(o.rtp_port) + 2 * u32::from(o.calls) > 65536 {
+            return self.fail(&[S(spath), S(b".rtp_port: even, RTCP takes the next, each call after it two more")]);
         }
         let ci = self.get(sp, c"codec");
         if ci >= 0 {

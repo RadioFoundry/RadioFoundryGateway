@@ -106,7 +106,7 @@ What runs:
 | `rdof_site_tests`, `rdof_plan_tests`, `rdof_schema_tests`, `rdof_combos_tests` | settings version 3: the parser, router and pool; the plan and its units; the JSON schema (Node) over `fixtures/config/v3/` and `config/examples/`; which hardware mixes the board and rdofradio take |
 | `rdof_bm_tests`, `rdof_rdofnet_tests`, `rdof_mqttnet_tests` | the BrandMeister login against a fake master; rdofradio's HBlink4 peer on the loopback; the MQTT network's messages |
 | `rdof_t3rf_tests`, `rdof_t3soft_tests`, `rdof_t3spec_rf_tests`, `rdof_t3_tests`, `rdof_t3unit_tests`, `rdof_t3_cargo_tests`, `rdof_t3split_tests`, `rdof_t3split2_tests`, `rdof_t3split3_tests` | the Tier III site ([tier3.md](spec/fw/tier3.md) 12): the radio layer, its coding against a reference encoder written from the standard, the controller, the joined-up site with simulated MSs, the Rust's own tests, the split layouts. Built with `RDOF_TIER3` |
-| `rdofradio_e2e_t3_*` | no RF, rdofradio running a site (`host-tests/e2e_t3_*`): simulated MSs (`airms`), two sites on `fakebm` (`bm`, `bm_mqtt`), two and four carriers out of one SDR (`car2`, `car4`), a duplex MMDVM modem (`hat`; alone: `hat_alone`, `hat_bm`; its offsets: `hat_offset`), the IP gateway (`ipgw`), late entry (`late`), phone calls with a SIP server, a far phone and a fake vocoder on the host (`phone`, Python 3), emergency pre-emption (`preempt`), split halves (`split`, `radios`), a standby pair (`standby`), a broker whose name is slow to look up (`lookup`) |
+| `rdofradio_e2e_t3_*` | no RF, rdofradio running a site (`host-tests/e2e_t3_*`): simulated MSs (`airms`), two sites on `fakebm` (`bm`, `bm_mqtt`), two and four carriers out of one SDR (`car2`, `car4`), a duplex MMDVM modem (`hat`; alone: `hat_alone`, `hat_bm`; its offsets: `hat_offset`), the IP gateway (`ipgw`), late entry (`late`), phone calls with a SIP server, a far phone and a fake vocoder on the host (`phone`; two at once on two carriers: `phone2`; Python 3), emergency pre-emption (`preempt`), split halves (`split`, `radios`), a standby pair (`standby`), a broker whose name is slow to look up (`lookup`) |
 | `rdofradio_e2e_brandmeister`, `rdofradio_e2e_homebrew` | no RF, three processes (`host-tests/e2e_login.sh`): rdofradio on `fakemodem` logs in to `fakebm`, a radio's private call goes up, the parrot's echo goes out on air, RPTCL at exit |
 | `rdofradio_e2e_ipgw` | no RF, no network (`host-tests/e2e_ipgw.sh`): `config/examples`' standalone MMDVM settings, simplex then duplex: a radio's confirmed UDP text goes out through the IP gateway to a listener, its ACK and the listener's reply go out on air |
 | `rdofradio_e2e_examples` | each file in `config/examples` as written, on simulated hardware, with its clock, bench and network (`host-tests/test_examples.py`) |
@@ -1927,9 +1927,10 @@ idle status that keeps it in hotspot mode.
   entry onto a slot whose talkgroup is already keyed.
 - Not on air yet: carrier B on a split radio, the all-split and two-radio sites, three or four SDR carriers, kill,
   full-duplex calls, the standby controller (tier3.md 13).
-- Phone calls (tier3.md §3.23): checked with simulated radios, a SIP server and a fake vocoder on the host; not
-  yet on air, with a real SIP provider or a real vocoder. Half duplex, one call at a time; full duplex (PSTNDI) is
-  designed, not built.
+- Phone calls (tier3.md §3.23): checked with simulated radios, a SIP server and a fake vocoder on the host, two at
+  once on two carriers; on air on a one-carrier site with a PBX and a network vocoder, calls placed and taken, the
+  radio heard at the far end; the far end heard on the radio, and two calls at once, not yet tried on air. Half
+  duplex; full duplex (PSTNDI) is designed, not built.
 - Every radio tried runs RadioFoundry's MS engine; no standard Tier III radio from another maker has been tried.
 - A Tier III site on a board; a P25 trunked site.
 

@@ -934,7 +934,7 @@ static void test_trunk(const char *dir)
         } PH[] = {
             {"{\"sip\": {\"server\": \"sip.example.com\", \"user\": \"site1\", \"password\": \"secret\", \"codec\": "
              "\"pcma\", \"rtp_port\": 41000}, \"vocoder\": \"vocoder.example.com\", \"ms\": 1000001,"
-             " \"vox_dbfs\": -40}",
+             " \"vox_dbfs\": -40, \"max_calls\": 3}",
              ""},
             {"{\"sip\": {\"server\": \"sip.example.com\", \"user\": \"site1\"}, \"vocoder\": \"10.0.0.9:2470\"}", ""},
             {"{\"vocoder\": \"vocoder.example.com\"}", "apps.SITE.phone.sip: the SIP account (server, user, password)"},
@@ -946,6 +946,11 @@ static void test_trunk(const char *dir)
              "apps.SITE.phone.sip.rtp_port: even"},
             {"{\"sip\": {\"server\": \"s\", \"user\": \"u\", \"codec\": \"g729\"}, \"vocoder\": \"v\"}",
              "apps.SITE.phone.sip.codec"},
+            {"{\"sip\": {\"server\": \"s\", \"user\": \"u\"}, \"vocoder\": \"v\", \"max_calls\": 5}",
+             "apps.SITE.phone.max_calls"},
+            {"{\"sip\": {\"server\": \"s\", \"user\": \"u\", \"rtp_port\": 65532}, \"vocoder\": \"v\", "
+             "\"max_calls\": 3}",
+             "apps.SITE.phone.sip.rtp_port: even"},
         };
         static char txt[2048];
         static rdof_t3phone_cfg_t ph;
@@ -966,11 +971,11 @@ static void test_trunk(const char *dir)
                           !strcmp(ph.user, "site1") && !strcmp(ph.password, "secret") && ph.codec == 8 &&
                           ph.rtp_port == 41000 && ph.sip_port == 5060 && ph.register_s == 300 &&
                           !strcmp(ph.vocoder, "vocoder.example.com") && ph.vocoder_port == 2460 && ph.ms == 1000001 &&
-                          ph.vox_dbfs == -40,
+                          ph.vox_dbfs == -40 && ph.calls == 3,
                       "the line's settings");
             if (i == 1)
                 CHECK(!strcmp(ph.vocoder, "10.0.0.9") && ph.vocoder_port == 2470 && ph.codec == 0 && !ph.ms &&
-                          ph.vox_dbfs == -50 && ph.rtp_port == 40000,
+                          ph.vox_dbfs == -50 && ph.rtp_port == 40000 && ph.calls == 1,
                       "defaults, the vocoder's port");
             rdof_plan_close(pp);
         }

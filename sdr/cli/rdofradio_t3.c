@@ -93,8 +93,8 @@ static struct {
     int64_t rec_due;
     /* phone calls' line (tier3.md 3.23): its sockets (RDOF_T3PHONE_SOCK_*) */
     bool ph_on;
-    int ph_sock[4];
-} T = {.mu = PTHREAD_MUTEX_INITIALIZER, .ph_sock = {-1, -1, -1, -1}};
+    int ph_sock[RDOF_T3PHONE_SOCKS]; /* -1: not open (ph_stop at start sets them) */
+} T = {.mu = PTHREAD_MUTEX_INITIALIZER};
 
 /* messages from libmosquitto's thread, taken by the loop */
 #define INQ 1024
@@ -286,7 +286,7 @@ static void bm_packet(void *ctx, const uint8_t *d, size_t n)
 static void io_udp(void *ctx, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len)
 {
     (void)ctx;
-    if (!T.ph_on || sock < 0 || sock > 3 || T.ph_sock[sock] < 0)
+    if (!T.ph_on || sock < 0 || sock >= RDOF_T3PHONE_SOCKS || T.ph_sock[sock] < 0)
         return;
     struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip)};
     (void)sendto(T.ph_sock[sock], d, len, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof to);
@@ -321,9 +321,11 @@ static int ph_bind(uint16_t port)
 
 static void ph_stop(void)
 {
-    for (int i = 0; i < 4; i++)
-        if (T.ph_sock[i] >= 0)
-            close(T.ph_sock[i]), T.ph_sock[i] = -1;
+    for (int i = 0; i < RDOF_T3PHONE_SOCKS; i++) {
+        if (T.ph_on && T.ph_sock[i] >= 0)
+            close(T.ph_sock[i]);
+        T.ph_sock[i] = -1;
+    }
     T.ph_on = false;
 }
 
@@ -346,14 +348,21 @@ static void ph_start(const rdof_t3phone_cfg_t *pc)
         c.local_ip = ntohl(me.sin_addr.s_addr);
     if (probe >= 0)
         close(probe);
-    const uint16_t ports[4] = {c.sip_port, c.rtp_port, (uint16_t)(c.rtp_port + 1), 0};
-    for (int i = 0; i < 4; i++)
+    /* SIP, then each call's RTP, RTCP and vocoder (RDOF_T3PHONE_SOCK_*) */
+    c.calls = c.calls < 1 ? 1 : c.calls > RDOF_T3PHONE_CALLS ? RDOF_T3PHONE_CALLS : c.calls;
+    uint16_t ports[RDOF_T3PHONE_SOCKS] = {c.sip_port};
+    for (int k = 0; k < c.calls; k++)
+        ports[RDOF_T3PHONE_SOCK_RTP(k)] = (uint16_t)(c.rtp_port + 2 * k),
+        ports[RDOF_T3PHONE_SOCK_RTCP(k)] = (uint16_t)(c.rtp_port + 2 * k + 1);
+    for (int i = 0; i < RDOF_T3PHONE_SOCKS; i++)
+        T.ph_sock[i] = -1;
+    T.ph_on = true;
+    for (int i = 0; i < 1 + 3 * c.calls; i++)
         if ((T.ph_sock[i] = ph_bind(ports[i])) < 0) {
             tsay("phone: UDP port %u: %s: phone calls refused", ports[i], strerror(errno));
             ph_stop();
             return;
         }
-    T.ph_on = true;
     if (!rdof_t3unit_phone(T.u, &c)) {
         tsay("phone: the line didn't start: phone calls refused");
         ph_stop();
@@ -364,8 +373,8 @@ static void ph_start(const rdof_t3phone_cfg_t *pc)
 static void ph_poll(void)
 {
     uint8_t buf[2048];
-    for (int i = 0; T.ph_on && i < 4; i++)
-        for (int k = 0; k < 64; k++) {
+    for (int i = 0; T.ph_on && i < RDOF_T3PHONE_SOCKS; i++)
+        for (int k = 0; T.ph_sock[i] >= 0 && k < 64; k++) {
             struct sockaddr_in from;
             socklen_t fl = sizeof from;
             const ssize_t n = recvfrom(T.ph_sock[i], buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);

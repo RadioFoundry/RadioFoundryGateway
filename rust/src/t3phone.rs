@@ -47,7 +47,7 @@ pub const DIGITS_MAX: usize = 44;
 /// The phone part of the site's state (all zero: no line).
 #[derive(Clone, Copy, Default)]
 pub(super) struct PhoneState {
-    pub(super) up: bool, // the line can take calls (the application says)
+    pub(super) line_calls: u8, // calls the line can carry at once (the application says; 0: it's down)
     pub(super) calls: u32,
     pub(super) refused: u32,
 }
@@ -107,12 +107,23 @@ impl Site {
         }
     }
 
-    /// The application's line: whether it can take calls now (registered, its vocoder answering).
-    pub fn phone_ready(&mut self, up: bool) {
-        if self.phone.up != up {
-            self.log(format_args!("phone: the line is {}", if up { "up" } else { "down" }));
+    /// The application's line: how many calls it can carry at once now (0: down: not registered, or its vocoder
+    /// not answering).
+    pub fn phone_ready(&mut self, calls: u8) {
+        if self.phone.line_calls != calls {
+            match calls {
+                0 => self.log(format_args!("phone: the line is down")),
+                1 => self.log(format_args!("phone: the line is up")),
+                n => self.log(format_args!("phone: the line is up, {n} calls at once")),
+            }
         }
-        self.phone.up = up;
+        self.phone.line_calls = calls;
+    }
+
+    /// Phone calls in hand: set up or on a channel.
+    fn phone_calls(&self) -> usize {
+        self.pend.iter().filter(|p| p.used && p.phone != 0).count()
+            + self.chans.iter().filter(|c| Self::live(c) && c.phone != 0).count()
     }
 
     /// C_RAND Service_Kind 0000b to PSTNI (6.6.2.1.2): the multi-part setup, the digits asked for first.
@@ -140,7 +151,7 @@ impl Site {
             return;
         }
         let Some(prio) = self.admit(r) else { return };
-        if !self.phone.up {
+        if self.phone.line_calls == 0 {
             self.log(format_args!("phone: {ms} dialed: the line is down"));
             self.phone.refused += 1;
             self.refuse(crate::t3udt::R_TRANSIENT_SYS_REFUSED, ms, PSTNI);
@@ -150,9 +161,8 @@ impl Site {
             self.refuse(R_CALLED_PARTY_BUSY, ms, PSTNI);
             return;
         }
-        let line_busy = self.pend.iter().any(|p| p.used && p.phone != 0);
-        if line_busy || self.chans.iter().any(|c| Self::live(c) && c.phone != 0) {
-            // the line carries one call: refused before the digits are uploaded
+        if self.phone_calls() >= usize::from(self.phone.line_calls) {
+            // every call the line carries is in use: refused before the digits are uploaded
             self.log(format_args!("phone: {ms} dialed: the line is in use"));
             self.phone.refused += 1;
             self.refuse(R_SYSBUSY, ms, PSTNI);
@@ -368,8 +378,8 @@ impl Site {
 // ── C API (rdof/t3.h) ──────────────────────────────────────────────────────────
 
 #[no_mangle]
-pub unsafe extern "C" fn rdof_t3_phone_ready(s: *mut Site, up: bool) {
-    (*s).phone_ready(up);
+pub unsafe extern "C" fn rdof_t3_phone_ready(s: *mut Site, calls: u8) {
+    (*s).phone_ready(calls);
 }
 
 #[no_mangle]

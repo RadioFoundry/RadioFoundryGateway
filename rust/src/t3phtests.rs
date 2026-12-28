@@ -21,7 +21,7 @@ fn site_with(f: impl FnOnce(&mut Cfg)) -> Box<Site> {
     c.phone = 1;
     f(&mut c);
     let mut s = new_site(&c);
-    s.phone_ready(true);
+    s.phone_ready(1);
     s
 }
 
@@ -266,6 +266,50 @@ fn busy_both_ways() {
     assert!(log.phone_op(PH_DIAL).is_none());
 }
 
+/// A line taking two calls (phone_ready 2), on a site with channels for both: two MSs dial and talk at once, each
+/// on its own payload channel; a third is refused (SYSbusy) before its digits; one ending frees its place.
+#[test]
+fn two_calls_on_the_line() {
+    let mut s = site_with(|c| {
+        c.ncarriers = 2;
+        c.carriers[1] = Carrier { tx_hz: 438_600_000, rx_hz: 431_000_000, chan: 2, tscc: 0, enabled: 1 };
+    });
+    s.phone_ready(2);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002), ms(1003)], T0);
+    register_all(&mut air, &mut log);
+    let mut refs = [0u32; 2];
+    for i in 0..2 {
+        let now = air.now();
+        assert!(air.ms[i].dial(b"5550123", 20_000, now));
+        log.0.clear();
+        air.run(4000, &mut log.f());
+        let e = log.phone_op(PH_DIAL).expect("PH_DIAL");
+        assert_eq!(e.src, 1001 + i as u32);
+        refs[i] = e.r#ref;
+        air.site.phone_progress(e.r#ref, LINE_ANSWERED, 0);
+        assert!(air.until(3000, &mut log.f(), |a| a.ms[i].state() == t3ms::PAYLOAD), "call {i} granted");
+    }
+    let chs: Vec<u8> = log.phone().iter().filter(|e| e.op == PH_CONNECT).map(|e| e.ch).collect();
+    assert!(air.ms[..2].iter().all(|m| m.state() == t3ms::PAYLOAD), "both at once");
+    assert_eq!(chs.len(), 1, "the second's connect in this log");
+    // the third: both of the line's calls in use
+    let now = air.now();
+    assert!(air.ms[2].dial(b"5550124", 2000, now));
+    log.0.clear();
+    air.run(3000, &mut log.f());
+    assert_eq!(air.ms[2].status().last_reason, R_SYSBUSY);
+    assert!(log.phone_op(PH_DIAL).is_none());
+    // one ends: the third gets through
+    air.site.phone_end(refs[0]);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE));
+    let now = air.now();
+    assert!(air.ms[2].dial(b"5550124", 2000, now));
+    log.0.clear();
+    air.run(4000, &mut log.f());
+    assert_eq!(log.phone_op(PH_DIAL).expect("PH_DIAL").src, 1003);
+}
+
 /// The line refuses (busy, not found), or doesn't answer in ring_s: C_NACKD with the reason, PH_FAILED for the
 /// last (the line's call to drop).
 #[test]
@@ -310,7 +354,7 @@ fn refused_without_a_line_and_cancel() {
     assert_eq!(air.ms[0].status().last_reason, R_NOT_SUPPORTED);
     assert!(log.phone().is_empty());
     let mut s = site_with(|_| {});
-    s.phone_ready(false);
+    s.phone_ready(0);
     let mut air = Air::new(&mut s, [ms(1001)], T0);
     register_all(&mut air, &mut log);
     let now = air.now();
@@ -318,7 +362,7 @@ fn refused_without_a_line_and_cancel() {
     assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE && a.ms[0].status().calls_failed > 0));
     assert_eq!(air.ms[0].status().last_reason, R_TRANSIENT_SYS_REFUSED);
     // up again; it dials, then cancels while the line rings
-    air.site.phone_ready(true);
+    air.site.phone_ready(1);
     let now = air.now();
     assert!(air.ms[0].dial(b"5550100", 1000, now));
     air.run(4000, &mut log.f());
