@@ -284,6 +284,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_bm COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm.sh
                  $<TARGET_FILE_DIR:rdofradio> 47015)
         set_tests_properties(rdofradio_e2e_t3_bm PROPERTIES TIMEOUT 90)
+        # no RF: a key-up's source once the radio it came from left (the login's owner)
+        add_test(NAME rdofradio_e2e_t3_bm_left COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm_left.sh
+                 $<TARGET_FILE_DIR:rdofradio> 47025)
+        set_tests_properties(rdofradio_e2e_t3_bm_left PROPERTIES TIMEOUT 60)
         if(RDOF_SIM AND RDOF_T3_ALONE)
             # no RF: config/examples' Tier III duplex hotspot on BrandMeister, the hat simulated, against fakebm (alone,
             # as e2e_t3_hat)
