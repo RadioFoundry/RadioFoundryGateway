@@ -167,6 +167,27 @@ fn line_hangs_up_a_quiet_call() {
     assert_eq!((end.r#ref, end.why), (r, CLOSE_CMD));
 }
 
+/// A call from the line with a caller's number: it goes to the MS first as a UDT download from PSTNI (table 6.33:
+/// BCD, Supplementary_Flag 1, no answer asked), then the call's C_AHOY; a caller that isn't digits sends none.
+#[test]
+fn line_call_sends_the_callers_number() {
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.site.phone_cli(1002, b"5550199"));
+    let r = air.site.phone_call(1002);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD), "the call goes on");
+    let (h, d, n) = air.ms[1].inbox().expect("the caller's number");
+    assert_eq!((h.source, h.target, h.format, h.sf, h.response, n), (PSTNI, 1002, FMT_BCD, true, false, 1));
+    let mut out = [0u8; DIGITS_MAX];
+    let k = bcd_digits(&d[..usize::from(h.blocks) * 12 - 2], h.pad_nibble, &mut out).unwrap();
+    assert_eq!(&out[..k], b"5550199");
+    air.site.phone_end(r);
+    assert!(air.until(2000, &mut log.f(), |a| a.ms[1].state() == t3ms::IDLE));
+    assert!(!air.site.phone_cli(1002, b"anonymous"), "not digits: none sent");
+}
+
 /// FOACSU: the called MS alerts (PH_ALERTING), answers with Call Answer; refusals and absences come back as
 /// PH_FAILED.
 #[test]

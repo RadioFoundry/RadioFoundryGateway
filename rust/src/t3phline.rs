@@ -135,6 +135,7 @@ struct Call {
     media: Media,
     dtmf_ts: u32,
     dtmf_seen: bool,
+    cli: [u8; 32], // a call from the line: its caller's number (the From user part), NUL-padded
 }
 
 #[repr(C)]
@@ -535,9 +536,14 @@ unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8], from: &[u8]) {
         return;
     }
     (*l).call = Call { on: true, ch: -1, ..Default::default() };
+    let mut cli = [0u8; 32];
+    let n = from.len().min(31);
+    cli[..n].copy_from_slice(&from[..n]);
+    (*l).call.cli = cli;
     match ms {
         Some(ms) => {
             (*l).call.ms = ms;
+            cli_to(u, ms);
             (*l).call.r = t3::rdof_t3_phone_call((*u).site, ms, now);
             (*l).ua.ring(&mut sip_out(u));
             log(u, |o| {
@@ -567,6 +573,12 @@ unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8], from: &[u8]) {
     }
 }
 
+/// The caller's number to the MS ahead of the line's call (table 6.33), when it's digits.
+unsafe fn cli_to(u: *mut Unit, ms: u32) {
+    let cli = sip::z(&(*line(u)).call.cli);
+    t3::rdof_t3_phone_cli((*u).site, ms, cli.as_ptr(), cli.len(), (*u).now_ms);
+}
+
 /// The caller dialed the MS's number.
 unsafe fn overdialed(u: *mut Unit) {
     let l = line(u);
@@ -575,6 +587,7 @@ unsafe fn overdialed(u: *mut Unit) {
     match ms_of(&c.digits[..c.nd]) {
         Some(ms) => {
             (*l).call.ms = ms;
+            cli_to(u, ms);
             (*l).call.r = t3::rdof_t3_phone_call((*u).site, ms, (*u).now_ms);
             log(u, |o| {
                 say(o, b"the caller dialed ");
