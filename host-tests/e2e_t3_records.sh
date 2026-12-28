@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 # No RF, no network: a trunked site with --state-dir keeps its registrations through a restart (tier3.md 6.2). Two
 # simulated MSs register and the site writes records.json; the site restarts with a third MS and reads the two back,
-# with their registration times, leaving out a record that has expired and a line that isn't one. A directory another
-# user could write in, or a link, is not used.
+# with their registration times, leaving out a record that has expired and a line that isn't one. A directory of its
+# own others can write in is made 0700 and used; a link to one isn't used.
 #
 #   sh host-tests/e2e_t3_records.sh <dir with rdofradio>
 set -u
@@ -45,12 +45,16 @@ grep -q "\"id\":1000001,.*\"reg\":\"$reg1\"" "$S/records.json" ||
 grep -q '"id":1000008,.*"reg":"2026-01-02T03:04:05.000Z"' "$S/records.json" ||
     { echo "FAIL: a record with no registration time: not its last heard"; fail=1; }
 grep -q "mass re-registration" "$D/b.log" && { echo "FAIL: a mass re-registration for a record read back"; fail=1; }
-# a directory others can write in, and a link to one: neither used, nothing written through them
-mkdir -m 0777 "$D/open" && chmod 0777 "$D/open" && ln -s "$S" "$D/link"
-for x in open link; do
-    "$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000002 --state-dir "$D/$x" --seconds 3 > "$D/$x.log" 2>&1
-    grep -q "state-dir $D/$x: not a directory of this user's alone" "$D/$x.log" || { echo "FAIL: $x not refused"; fail=1; }
-    grep -q '"id":3000002,' "$S/records.json" "$D/open/records.json" 2>/dev/null && { echo "FAIL: written through $x"; fail=1; }
-done
+# a directory of its own that others can write in: made 0700, then used
+mkdir -m 0777 "$D/open" && chmod 0777 "$D/open"
+"$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000002 --state-dir "$D/open" --seconds 4 > "$D/open.log" 2>&1
+grep -q "state-dir $D/open: others could write in it: now 0700" "$D/open.log" || { echo "FAIL: open not said"; fail=1; }
+[ "$(stat -c %a "$D/open" 2>/dev/null || stat -f %Lp "$D/open")" = 700 ] || { echo "FAIL: open not made 0700"; fail=1; }
+grep -q '"id":3000002,' "$D/open/records.json" 2>/dev/null || { echo "FAIL: open not used"; fail=1; }
+# a link to a directory: not used, nothing written through it
+ln -s "$S" "$D/link"
+"$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000003 --state-dir "$D/link" --seconds 3 > "$D/link.log" 2>&1
+grep -q "state-dir $D/link: not a directory of this user's" "$D/link.log" || { echo "FAIL: the link not refused"; fail=1; }
+grep -q '"id":3000003,' "$S/records.json" && { echo "FAIL: written through the link"; fail=1; }
 [ $fail = 0 ] && echo "a site's registrations through a restart: all passed" ||
     { cat "$D/a.log" "$D/b.log" "$D/open.log"; exit 1; }
