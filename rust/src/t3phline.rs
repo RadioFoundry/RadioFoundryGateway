@@ -523,7 +523,7 @@ pub unsafe fn event(u: *mut Unit, e: &Event) {
 }
 
 /// A call from the line: the MS it's for, or the caller asked for one.
-unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8]) {
+unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8], from: &[u8]) {
     let l = line(u);
     let now = (*u).now_ms;
     let own = sip::z(&(*l).cfg.user);
@@ -541,7 +541,9 @@ unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8]) {
             (*l).call.r = t3::rdof_t3_phone_call((*u).site, ms, now);
             (*l).ua.ring(&mut sip_out(u));
             log(u, |o| {
-                say(o, b"INVITE for MS ");
+                say(o, b"INVITE from ");
+                o.bytes(sip::z(from));
+                o.bytes(b" for MS ");
                 o.int(i64::from(ms), 0);
             });
         }
@@ -553,7 +555,11 @@ unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8]) {
                     (*l).call.overdial = true;
                     (*l).call.deadline_ms = now + OVERDIAL_MS;
                     media_on(u, m);
-                    log(u, |o| say(o, b"a call from the line: waiting for the MS's number"));
+                    log(u, |o| {
+                        say(o, b"INVITE from ");
+                        o.bytes(sip::z(from));
+                        o.bytes(b": no MS named, waiting for the caller to dial one");
+                    });
                 }
                 None => end_call(u),
             }
@@ -588,7 +594,7 @@ unsafe fn sip_events(u: *mut Unit) {
     while let Some(ev) = (*l).ua.next_ev() {
         match ev {
             Ev::Registered(r) => log(u, |o| say(o, if r { b"registered" } else { b"registration lost" })),
-            Ev::Incoming { to, uri } => incoming(u, &to, &uri),
+            Ev::Incoming { to, uri, from } => incoming(u, &to, &uri, &from),
             Ev::Ringing if (*l).call.on => {
                 t3::rdof_t3_phone_progress((*u).site, (*l).call.r, t3::LINE_RINGING, 0, now);
             }
