@@ -37,6 +37,9 @@ use crate::tracker::{RdofBurst, RdofFrame};
 
 #[path = "t3bm.rs"]
 mod t3bm;
+#[path = "t3phline.rs"]
+pub mod t3phline;
+pub use t3phline::{LineCounts, PhoneCfg};
 #[path = "t3watch.rs"]
 mod t3watch;
 
@@ -141,6 +144,8 @@ pub struct Io {
     /// A network call the site airs on channel ch starts (start) or ends, for last heard. NULL: none.
     pub net_call:
         Option<unsafe extern "C" fn(ctx: *mut c_void, start: bool, ch: c_int, src: u32, dst: u32, group: bool)>,
+    /// A datagram for phone calls' socket sock (t3phline SOCK_*) to ip (host order):port. NULL: no phone line.
+    pub udp: Option<unsafe extern "C" fn(ctx: *mut c_void, sock: c_int, ip: u32, port: u16, d: *const u8, len: usize)>,
 }
 
 /// rdof_t3unit_counts_t
@@ -671,6 +676,8 @@ pub struct Unit {
     // the web page's view of registrations and recent activity (t3watch.rs)
     watch: t3watch::Watch,
     records_gen: u32, // moves on each record change: the records file is written again (rdof_t3unit_records_gen)
+    // phone calls' line (t3phline.rs)
+    phone: t3phline::Line,
 }
 
 pub const NET_MQTT: usize = 0;
@@ -1390,6 +1397,10 @@ unsafe fn drain(u: *mut Unit) {
                 o.bytes(b")");
             }),
             t3::EV_LOG => log(u, |o| (o.bytes(b"tier3: "), o.bytes(cstr(&e.text))).1),
+            t3::EV_PHONE => {
+                (*u).watch.add((*u).now_ms, &e);
+                t3phline::event(u, &e);
+            }
             _ => {}
         }
     }
@@ -1503,6 +1514,7 @@ unsafe extern "C" fn io_uplink(ctx: *mut c_void, ch: c_int, f: *const RdofFrame)
             t3bm::bm_frame(u, ch as usize, &*f);
         }
     }
+    t3phline::uplink(u, ch, &*f);
 }
 
 // ── packet data with the site as a party (tier3.md 3.16) ──────────────────────
@@ -2550,6 +2562,7 @@ pub unsafe extern "C" fn rdof_t3unit_init(
         return false;
     }
     ptr::write_bytes(u.cast::<u8>(), 0, total);
+    ptr::write(addr_of_mut!((*u).phone), t3phline::Line::new());
     let cfg = &*cfg;
     (*u).io = *io;
     (*u).site = site_mem.cast();
@@ -2925,6 +2938,7 @@ pub unsafe extern "C" fn rdof_t3unit_tick(u: *mut Unit, now_ms: i64) {
     }
     drain(u);
     t3bm::bm_tick(u);
+    t3phline::tick(u);
     if (*u).connected && now_ms - (*u).status_ms >= STATUS_S * 1000 {
         publish_status(u);
     }
@@ -3083,7 +3097,7 @@ macro_rules! layout {
 }
 
 /// The mqtt-net heads: to the end of ctx (what the Rust touches); the C side gives offsetof(ctx) + sizeof(void *).
-static LAYOUTS: [Layout; 22] = [
+static LAYOUTS: [Layout; 24] = [
     layout!("rdof_t3unit_peer_t", Peer),
     layout!("rdof_t3unit_io_t", Io),
     layout!("rdof_t3unit_counts_t", Counts),
@@ -3105,8 +3119,29 @@ static LAYOUTS: [Layout; 22] = [
     layout!("rdof_mn_cmd_t", MnCmd),
     layout!("rdof_mn_up_t head", offset_of!(MnUpHead, ctx) + size_of::<*mut c_void>(), align_of::<MnUpHead>()),
     layout!("rdof_mn_down_t head", offset_of!(MnDownHead, ctx) + size_of::<*mut c_void>(), align_of::<MnDownHead>()),
+    layout!("rdof_t3phone_cfg_t", PhoneCfg),
+    layout!("rdof_t3unit_phone_counts_t", LineCounts),
     Layout { name: null(), size: 0, align: 0 },
 ];
+
+/// Phone calls' line (tier3.md 3.23): false when it's off or its addresses unresolved.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone(u: *mut Unit, c: *const PhoneCfg) -> bool {
+    t3phline::start(u, &*c)
+}
+
+/// A datagram on phone calls' socket sock from ip (host order):port.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_rx(u: *mut Unit, sock: c_int, ip: u32, port: u16, d: *const u8, len: usize) {
+    if !d.is_null() {
+        t3phline::rx(u, sock, crate::sip::Addr { ip, port }, core::slice::from_raw_parts(d, len));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_counts(u: *const Unit) -> *const LineCounts {
+    addr_of!((*u).phone.n)
+}
 
 #[no_mangle]
 pub extern "C" fn rdof_t3unit_layout(i: usize) -> *const Layout {

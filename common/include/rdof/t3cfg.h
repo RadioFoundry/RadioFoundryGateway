@@ -43,6 +43,27 @@ bool rdof_t3cfg_check(const rdof_t3_cfg_t *cfg, char *err, size_t cap);
 bool rdof_t3cfg_plan(const struct rdof_plan *p, int unit, rdof_t3_cfg_t *cfg, rdof_t3_policy_t *pol, char *err,
                          size_t cap);
 
+/* Phone calls' line (tier3.md 3.23): the tier3 app's "phone". Text NUL-padded; the three addresses (IPv4, host
+   order) are the application's to resolve and fill in. Mirrored by rust/src/t3phline.rs PhoneCfg. */
+typedef struct {
+    bool on;
+    uint8_t codec;    /* the RTP payload type offered first: 0 PCMU, 8 PCMA */
+    int8_t vox_dbfs;  /* the line's level that keys the channel */
+    uint8_t pad;
+    uint16_t port;         /* the SIP server's (5060) */
+    uint16_t sip_port;     /* ours (5060) */
+    uint16_t rtp_port;     /* ours, even (40000); RTCP the next */
+    uint16_t vocoder_port; /* the vocoder's (2460) */
+    uint32_t register_s;
+    uint32_t ms; /* a call from the line naming no MS goes to it; 0: the caller dials one, then # */
+    uint32_t server_ip, vocoder_ip, local_ip;
+    char server[64], domain[64], user[32], auth_user[32], password[64], vocoder[64];
+} rdof_t3phone_cfg_t;
+
+/* The plan's trunked site's line (unit -1: the plan's one) into o; o->on false when it has none. False with err set:
+   a key refused. */
+bool rdof_t3cfg_phone(const struct rdof_plan *p, int unit, rdof_t3phone_cfg_t *o, char *err, size_t cap);
+
 /* The manager's provisioning, resolved (rdof/mnctl.h rdof_mn_cfg_site), over cfg and pol: the values it has; its
    timers by name. Neighbors and enabled are the caller's. false with err set (cfg and pol may be half applied: keep a
    copy). */

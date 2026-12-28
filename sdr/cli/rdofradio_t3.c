@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -89,7 +91,10 @@ static struct {
     /* the records file in --state-dir (tier3.md 6.2): the change it holds, and when the next is written */
     uint32_t rec_gen;
     int64_t rec_due;
-} T = {.mu = PTHREAD_MUTEX_INITIALIZER};
+    /* phone calls' line (tier3.md 3.23): its sockets (RDOF_T3PHONE_SOCK_*) */
+    bool ph_on;
+    int ph_sock[4];
+} T = {.mu = PTHREAD_MUTEX_INITIALIZER, .ph_sock = {-1, -1, -1, -1}};
 
 /* messages from libmosquitto's thread, taken by the loop */
 #define INQ 1024
@@ -274,6 +279,100 @@ static void bm_packet(void *ctx, const uint8_t *d, size_t n)
 {
     if (n >= 4 && !memcmp(d, "DMRD", 4))
         rdof_t3unit_bm_dmrd(T.u, d, n);
+}
+
+/* ── phone calls' line (tier3.md 3.23): four UDP sockets for the unit's SIP, RTP, RTCP and vocoder ── */
+
+static void io_udp(void *ctx, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len)
+{
+    (void)ctx;
+    if (!T.ph_on || sock < 0 || sock > 3 || T.ph_sock[sock] < 0)
+        return;
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip)};
+    (void)sendto(T.ph_sock[sock], d, len, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof to);
+}
+
+/* host's IPv4 address (host order), 0 when it doesn't resolve */
+static uint32_t ph_resolve(const char *host)
+{
+    struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *r = NULL;
+    if (getaddrinfo(host, NULL, &hint, &r) || !r)
+        return 0;
+    const uint32_t ip = ntohl(((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr);
+    freeaddrinfo(r);
+    return ip;
+}
+
+static int ph_bind(uint16_t port)
+{
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    const int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return fd;
+}
+
+static void ph_stop(void)
+{
+    for (int i = 0; i < 4; i++)
+        if (T.ph_sock[i] >= 0)
+            close(T.ph_sock[i]), T.ph_sock[i] = -1;
+    T.ph_on = false;
+}
+
+/* The line: its server and vocoder resolved, our address toward the server, the sockets bound. Not started: said,
+   and the site refuses phone calls (its line is down). */
+static void ph_start(const rdof_t3phone_cfg_t *pc)
+{
+    rdof_t3phone_cfg_t c = *pc;
+    c.server_ip = ph_resolve(c.server), c.vocoder_ip = ph_resolve(c.vocoder);
+    if (!c.server_ip || !c.vocoder_ip) {
+        tsay("phone: %s doesn't resolve: phone calls refused", !c.server_ip ? c.server : c.vocoder);
+        return;
+    }
+    const int probe = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(c.port), .sin_addr.s_addr = htonl(c.server_ip)},
+                       me;
+    socklen_t ml = sizeof me;
+    if (probe >= 0 && !connect(probe, (struct sockaddr *)&to, sizeof to) &&
+        !getsockname(probe, (struct sockaddr *)&me, &ml))
+        c.local_ip = ntohl(me.sin_addr.s_addr);
+    if (probe >= 0)
+        close(probe);
+    const uint16_t ports[4] = {c.sip_port, c.rtp_port, (uint16_t)(c.rtp_port + 1), 0};
+    for (int i = 0; i < 4; i++)
+        if ((T.ph_sock[i] = ph_bind(ports[i])) < 0) {
+            tsay("phone: UDP port %u: %s: phone calls refused", ports[i], strerror(errno));
+            ph_stop();
+            return;
+        }
+    T.ph_on = true;
+    if (!rdof_t3unit_phone(T.u, &c)) {
+        tsay("phone: the line didn't start: phone calls refused");
+        ph_stop();
+    }
+}
+
+/* Datagrams in on the line's sockets. Under T.mu. */
+static void ph_poll(void)
+{
+    uint8_t buf[2048];
+    for (int i = 0; T.ph_on && i < 4; i++)
+        for (int k = 0; k < 64; k++) {
+            struct sockaddr_in from;
+            socklen_t fl = sizeof from;
+            const ssize_t n = recvfrom(T.ph_sock[i], buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+            if (n <= 0)
+                break;
+            rdof_t3unit_phone_rx(T.u, i, ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), buf, (size_t)n);
+        }
 }
 
 static void bm_say(const char *line)
@@ -652,8 +751,8 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
         snprintf(err, cap, "no memory");
         return false;
     }
-    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log,  io_cache,
-                                 io_rand,    NULL,         io_data, io_dmrd, io_net_call};
+    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log,  io_cache,    io_rand,
+                                 NULL,       io_data,      io_dmrd, io_net_call, io_udp};
     if (!rdof_t3unit_init(T.u, T.site_mem, &t->cfg, &t->pol, &io, T.net ? (mq ? t->root : "DMR") : NULL,
                              T.net ? T.node : NULL, t->path, "rdofradio " RDOF_VERSION, err, cap))
         return false;
@@ -688,6 +787,8 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
     }
     rdof_t3unit_set_now(T.u, wall_ms());
     records_load();
+    if (t->phone.on)
+        ph_start(&t->phone);
     cache_load();
     if (c->has_ipgw && c->ipgw.on && !rdofgw_on() && !rdofgw_start(&c->ipgw, t3_gw_send, NULL))
         tsay("ip gateway: no memory: packet data to the site goes unanswered");
@@ -942,6 +1043,7 @@ static void poll_locked(int64_t now_ms)
     }
     bm_statics_tick(now_ms);
     standby_tick();
+    ph_poll();
     rdof_t3unit_tick(T.u, now_ms);
     records_tick(now_ms, false);
     gw_drain();
@@ -955,6 +1057,7 @@ static void stop_common(void)
         pthread_mutex_unlock(&T.mu);
         records_flush();
     }
+    ph_stop();
     if (T.bm_on) {
         pthread_mutex_lock(&T.mu); /* the web publisher reads the peer */
         rdofnet_peer_close(&T.bm); /* RPTCL */
@@ -991,10 +1094,12 @@ typedef struct {
 #define ACT_SETSUPP 0xF7   /* rdof_t3ms_set_supp (text, binary format) */
 #define ACT_MISSACK 0xF8   /* rdof_t3ms_miss_acks: arg how many */
 #define ACT_POWER 0xF9     /* an air MS switched off (arg 0: it neither hears nor sends) or on (1) */
+#define ACT_PHONE 0xFA     /* rdof_t3ms_dial: the digits in text, talk_ms */
 #define AIR_RADIO_NET 0x0C000000u /* 12.0.0.0/8: a radio's address, its id in the low 24 bits */
 #define AIR_FILL_MAX ((RDOF_IPGW_MAX_PACKET - 28) / 2) /* data *N: characters at most, one UDP/IPv4 datagram */
 #define ACT_HELP                                                                                                       \
     "ID register [TG] | deregister | group TG [TALK_MS] | egroup TG [TALK_MS] | private ID [TALK_MS] | status ID N | gstatus TG N | "        \
+    "phone DIGITS [TALK_MS] | "                                                                                       \
     "sdm ID TEXT | gsdm TG TEXT | upoll ID [BLOCKS] | setpoll TEXT | setsupp [TEXT] | "                               \
     "ipadv [A.B.C.D] [del] | data ID [@A.B.C.D] TEXT | "                                                                         \
     "cdata ID TEXT | gdata TG TEXT "                                                                                  \
@@ -1051,7 +1156,16 @@ static int act_parse(const char *text, act_t *x)
         x->flags = what[0] == 'e' ? RDOF_T3MS_F_EMERGENCY : 0;
     else if (!strcmp(what, "private") && got >= 3)
         x->what = RDOF_T3MS_DO_PRIVATE, x->arg = (uint32_t)a1, x->talk_ms = got >= 4 ? (uint32_t)a2 : 2000;
-    else if (!strcmp(what, "als") && got >= 3)
+    else if (!strcmp(what, "phone")) { /* a phone call (PSTNI): 0-9, * and #, 1 to 44 of them */
+        char digits[48];
+        unsigned long talk = 2000;
+        const char *t = strstr(line, what) + strlen(what);
+        const int k = sscanf(t, " %47[0-9*#] %lu", digits, &talk);
+        if (k < 1 || strlen(digits) > 44)
+            return -1;
+        x->what = ACT_PHONE, x->len = (uint8_t)strlen(digits), x->talk_ms = (uint32_t)talk;
+        memcpy(x->text, digits, x->len);
+    } else if (!strcmp(what, "als") && got >= 3)
         x->what = RDOF_T3MS_DO_PRIVATE, x->arg = (uint32_t)a1, x->flags = RDOF_T3MS_F_ALS;
     else if ((!strcmp(what, "interrupt") || !strcmp(what, "ginterrupt")) && got >= 3)
         x->what = RDOF_T3MS_DO_INTERRUPT, x->arg = (uint32_t)a1, x->talk_ms = got >= 4 ? (uint32_t)a2 : 2000,
@@ -1207,6 +1321,8 @@ static bool act_run(rdof_t3ms_t *ms, const act_t *a, int64_t now)
     }
     if (a->what == ACT_UPOLL)
         return rdof_t3ms_upoll(ms, a->arg, 4, a->len, now);
+    if (a->what == ACT_PHONE)
+        return rdof_t3ms_dial(ms, (const uint8_t *)a->text, a->len, a->talk_ms, now);
     if (a->what == ACT_IPADV)
         return rdof_t3ms_ip_advice(ms, a->arg, !(a->flags & 1), now);
     /* a status sent is the one it answers a poll with after (as a radio does) */

@@ -1,0 +1,71 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
+# No RF: phone calls on a one-carrier Tier III site on a file device with two simulated MSs (--air-ms), its line to
+# t3phone_peer.py on this host: a SIP server, the far phone and a network vocoder (DVSI's AMBE-3000 packets over
+# UDP) in one (tier3.md 3.23). The site registers (digest); MS 1000001 dials 5550123 (C_RAND to PSTNI, its digits
+# by UDT), the server challenges the INVITE, rings and answers, the MS talks (its voice decoded and on to the line
+# by RTP) and hangs up (BYE). Then the line calls MS 1000002 by number: it's granted from PSTNI, the far phone's
+# tone coded and heard on the channel, and the far end hangs up. Last a call to the site's own number: answered, the
+# caller dials 1000001 then # by RFC 4733 events, and the call goes to it.
+#
+#   sh host-tests/e2e_t3_phone.sh <dir with rdofradio> [base port]
+set -u
+BIN=$1 P=${2:-47031}
+D=$(mktemp -d "${TMPDIR:-/tmp}/rdof-t3ph.XXXXXX")
+trap 'kill $PEER 2>/dev/null; rm -rf "$D"' EXIT
+HERE=$(cd "$(dirname "$0")" && pwd)
+SIP=$((P + 5)) RTP=$(((P + 7) / 2 * 2))
+cat > "$D/site.json" <<J
+{"version": 3, "name": "t3ph", "id": 9990121, "callsign": "N0CALL", "defaults": {"cc": 2},
+ "devices": [{"name": "sdr", "kind": "sdr", "driver": "iio", "match": {"uri": "local:"}, "tx": {},
+              "transmits": ["OUT"]}],
+ "frequencies": [{"name": "OUT", "freq": 438.75}, {"name": "IN", "freq": 438.25, "tx": false}],
+ "apps": [{"name": "SITE", "type": "tier3", "system": {"model": "small", "net": 5, "site": 1, "par": "ab"},
+           "carriers": [{"out": "OUT", "in": "IN", "chan": 1, "tscc": true}],
+           "registration": "open", "wide_tg": "1-99999", "timers": {"hang_s": 2},
+           "phone": {"sip": {"server": "127.0.0.1", "port": $P, "domain": "sip.example.com", "user": "site1",
+                             "password": "secret", "local_port": $SIP, "rtp_port": $RTP},
+                     "vocoder": "127.0.0.1:$((P + 3))", "ring_s": 20}}]}
+J
+printf '10 1000001 phone 5550123 3000\n' > "$D/script"
+python3 "$HERE/t3phone_peer.py" $P $SIP 44 22 31 > "$D/peer" 2>&1 &
+PEER=$!
+sleep 0.3
+"$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/site.json" --air-ms 2 --sim-tg 1 \
+    --sim-script "$D/script" --seconds 43 > "$D/log" 2>&1
+wait $PEER 2>/dev/null
+fail=0
+check() { # file, pattern, what
+    grep -q "$2" "$D/$1" || { echo "FAIL: $3"; fail=1; }
+}
+over() { # file, pattern with the count as its last number, least, what
+    n=$(grep "$2" "$D/$1" | head -1 | sed 's/.* \([0-9][0-9]*\)$/\1/')
+    [ "${n:-0}" -ge "$3" ] || { echo "FAIL: $4 (${n:-none})"; fail=1; }
+}
+check peer "register: ok" "the site registers with its digest"
+check log "phone: the line is up" "the line is ready (registered, the vocoder answering)"
+check peer "invite: auth ok, to 5550123" "the MS's call goes out with the digits it dialed"
+check log "phone: 1000001 dials 5550123" "the site takes the digits from the MS's upload"
+check log "phone: 1000001's call: ringing" "the line rings: C_ACKD(MS_Alerting)"
+check log "phone: answered" "the line answers"
+check log "phone: call 1000001 -> 16776896 on ch 1" "the MS is granted to PSTNI"
+check peer "out: BYE from the site" "the MS hangs up: BYE"
+over peer "out: rtp to the site .*, voice" 50 "the MS's voice reaches the line"
+check log "air MS 1000001: idle, registered on ch 0; calls 1 done" "the MS's call ends done"
+check peer "in: answered" "the line's call to 1000002 is answered"
+check log "phone: call 16776896 -> 1000002 on ch 1" "1000002 is granted from PSTNI"
+check log "air MS 1000002: payload, registered on ch 1; .* heard 16776896 -> 1000002" "1000002 hears the line"
+check peer "in: BYE answered 200" "the far end hangs up"
+check peer "od: dialed by events" "the caller dials an MS by events"
+check log "phone: the caller dialed 1000001" "the site takes the events"
+check log "phone: call 16776896 -> 1000001 on ch 1" "1000001 is granted from PSTNI"
+check peer "od: BYE answered 200" "the overdialed call ends"
+check peer "vocoder: probe [1-9][0-9]*, config [1-9]" "the vocoder probed, its rate and init set"
+check peer "vocoder: .*encode [1-9][0-9][0-9]*," "the line's voice coded"
+check peer "vocoder: .*decode [1-9][0-9][0-9]*," "the MS's voice decoded"
+check peer "vocoder: .*bad 0$" "every vocoder packet well formed"
+[ $fail = 0 ] && echo "phone calls: all passed" && exit 0
+cat "$D/peer"
+grep "phone\|air MS\|tier3" "$D/log" | head -60
+exit 1

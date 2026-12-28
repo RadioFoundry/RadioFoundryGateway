@@ -232,6 +232,13 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_ipgw COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_ipgw.sh
                  $<TARGET_FILE_DIR:rdofradio> 47013)
         set_tests_properties(rdofradio_e2e_t3_ipgw PROPERTIES TIMEOUT 120)
+        # no RF: phone calls through PSTNI to a SIP server, a far phone and a network vocoder on this host
+        find_program(RDOF_PYTHON3 python3)
+        if(RDOF_PYTHON3)
+            add_test(NAME rdofradio_e2e_t3_phone COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone.sh
+                     $<TARGET_FILE_DIR:rdofradio> 47031)
+            set_tests_properties(rdofradio_e2e_t3_phone PROPERTIES TIMEOUT 90)
+        endif()
         # no RF: a two-carrier site, both out of the SDR; rdofsdr decodes the transmit file at both outs
         add_test(NAME rdofradio_e2e_t3_car2 COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_car2.sh
                  $<TARGET_FILE_DIR:rdofradio>)

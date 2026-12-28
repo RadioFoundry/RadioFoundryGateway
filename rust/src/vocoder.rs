@@ -18,6 +18,7 @@ pub const SAMPLES: usize = 160;
 
 /// What a vocoder's answer gave.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[allow(clippy::large_enum_variant)] // one at a time, on the stack: no box
 pub enum Out {
     None,
     /// A frame decoded.
@@ -211,8 +212,9 @@ impl Vocoder for Ambe3000 {
 
     fn reset(&mut self, now: i64, send: &mut dyn FnMut(&[u8])) {
         if self.state == S_UP {
-            let mut b = [0u8; 8];
-            let n = packet(TYPE_CONTROL, &[&[F_INIT, INIT_BOTH]], &mut b);
+            // the rate again too: a server may have forgotten a client gone quiet
+            let mut b = [0u8; 12];
+            let n = packet(TYPE_CONTROL, &[&[F_RATET, RATE_DMR], &[F_INIT, INIT_BOTH]], &mut b);
             self.ask(now, &b[..n], send);
         }
     }
@@ -348,17 +350,24 @@ pub mod tests {
         v.encode(&pcm, t, &mut sent(&mut out));
         let req = out.remove(0);
         assert_eq!(req.len(), 4 + 2 + 320 + 2);
-        assert_eq!(&req[..6], &[0x61, 0x01, 0x44, 0x02, 0x00, 160]);
-        assert_eq!(&req[6..8], &1000i16.to_be_bytes());
+        assert_eq!(&req[..6], &[0x61, 0x01, 0x44, 0x02, 0x00, 0xA0]);
+        assert_eq!(&req[6..8], &[0x03, 0xE8], "big-endian samples");
+        assert_eq!(req[326], 0x2F);
+        assert_eq!(req[327], req[1..327].iter().fold(0, |a, &b| a ^ b));
         assert_eq!(v.rx(&fake(&req, bits, 0).unwrap(), t, &mut sent(&mut out)), Out::Bits(bits));
         v.decode(&bits, t, &mut sent(&mut out));
         let req = out.remove(0);
-        assert_eq!(&req[..6], &[0x61, 0x00, 0x0D, 0x01, 0x01, 72]);
+        assert_eq!(&req[..6], &[0x61, 0x00, 0x0D, 0x01, 0x01, 0x48]);
+        assert_eq!(&req[6..15], &bits);
+        assert_eq!(req[15], 0x2F);
+        assert_eq!(req[16], req[1..16].iter().fold(0, |a, &b| a ^ b), "parity: LENGTH through 0x2F");
+        assert_eq!(req.len(), 17);
         assert_eq!(v.rx(&fake(&req, bits, -7).unwrap(), t, &mut sent(&mut out)), Out::Pcm([-7; SAMPLES]));
-        // a new call: init again
+        // a new call: the rate and init again
         v.reset(t, &mut sent(&mut out));
-        assert_eq!(parse(&out.remove(0)), Some((TYPE_CONTROL, &[F_INIT, INIT_BOTH][..])));
-        v.rx(&[0x61, 0x00, 0x02, 0x00, F_INIT, 0x00], t, &mut sent(&mut out));
+        let x = 0x06 ^ 0x09 ^ 0x21 ^ 0x0B ^ 0x03 ^ 0x2F;
+        assert_eq!(out.remove(0), [0x61, 0x00, 0x06, 0x00, 0x09, 0x21, 0x0B, 0x03, 0x2F, x]);
+        v.rx(&[0x61, 0x00, 0x04, 0x00, F_RATET, 0x00, F_INIT, 0x00], t, &mut sent(&mut out));
         assert!(v.up());
         // it stops answering: down, then probing again
         v.encode(&pcm, t, &mut sent(&mut out));
