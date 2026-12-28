@@ -769,8 +769,10 @@ static void stop_common(void)
         pthread_mutex_unlock(&T.mu);
     }
     if (T.bm_on) {
+        pthread_mutex_lock(&T.mu); /* the web publisher reads the peer */
         rdofnet_peer_close(&T.bm); /* RPTCL */
         T.bm_on = false;
+        pthread_mutex_unlock(&T.mu);
     }
 #ifdef RDOF_MQTT
     if (T.mq) {
@@ -3502,12 +3504,17 @@ size_t rdofradio_t3_web_json(char *out, size_t cap)
     return n;
 }
 
+/* the web publisher's (the main thread): the peer is polled and closed under T.mu by the site's threads */
 bool rdofradio_t3_bm(char *out, size_t cap, bool *up, unsigned *tx, unsigned *rx)
 {
-    if (!T.on || !T.bm_on || !rdof_hb_peer_login_status(&T.bm.peer, out, cap))
+    if (!T.on)
         return false;
-    *up = T.bm.peer.up, *tx = T.bm.peer.tx, *rx = T.bm.peer.rx;
-    return true;
+    pthread_mutex_lock(&T.mu);
+    const bool ok = T.bm_on && rdof_hb_peer_login_status(&T.bm.peer, out, cap);
+    if (ok)
+        *up = T.bm.peer.up, *tx = T.bm.peer.tx, *rx = T.bm.peer.rx;
+    pthread_mutex_unlock(&T.mu);
+    return ok;
 }
 
 void rdofradio_t3_stop(void)
