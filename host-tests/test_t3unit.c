@@ -448,6 +448,7 @@ static void test_layouts(void)
         LAYOUT(rdof_mn_trunk_info_t),   LAYOUT(rdof_mn_timer_t),      LAYOUT(rdof_mn_site_cfg_t),
         LAYOUT(rdof_mn_tg_cfg_t),       LAYOUT(rdof_mn_ms_cfg_t),     LAYOUT(rdof_mn_cfg_t),
         LAYOUT(rdof_mn_cmd_t),          HEAD(rdof_mn_up_t),           HEAD(rdof_mn_down_t),
+        LAYOUT(rdof_t3phone_cfg_t),     LAYOUT(rdof_t3unit_phone_counts_t),
     };
     const size_t n = sizeof c / sizeof c[0];
     size_t i = 0;

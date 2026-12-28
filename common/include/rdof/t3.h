@@ -553,6 +553,9 @@ bool rdof_t3ms_set_poll(rdof_t3ms_t *ms, uint8_t format, const uint8_t *data, si
 bool rdof_t3ms_upoll(rdof_t3ms_t *ms, uint32_t dst, uint8_t format, uint8_t blocks, int64_t at_ms);
 /* supplementary user data its voice calls carry from now on (6.4.13: SUPED_SV; up to 46 octets, len 0 none) */
 bool rdof_t3ms_set_supp(rdof_t3ms_t *ms, const uint8_t *data, size_t len);
+/* A phone call (361-4 6.6.2.1.2): C_RAND to PSTNI, the digits (0-9, *, #; 1 to 44) uploaded when the site asks, then
+   it talks talk_ms. False: not a dial string, or its queue is full. */
+bool rdof_t3ms_dial(rdof_t3ms_t *ms, const uint8_t *digits, size_t len, uint32_t talk_ms, int64_t at_ms);
 /* the last supplementary user data it took (from SUPLI): its octets into out (up to cap, *len; trailing zero padding
  * included). Returns how many it has taken (0: none, nothing written). */
 uint32_t rdof_t3ms_supp_inbox(const rdof_t3ms_t *ms, uint8_t *out, size_t cap, size_t *len);

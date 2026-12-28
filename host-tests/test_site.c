@@ -905,6 +905,76 @@ static void test_trunk(const char *dir)
     CHECK(apply_text("{\"system\": {\"model\": \"tiny\", \"net\": 511, \"site\": 7}}", "x", &c, &pol, err, sizeof err) &&
               c.area_bits == 3,
           "tiny: %s", err);
+    /* phone calls (tier3.md 3.23.6): the controller's part here, the line's from the plan */
+    rdof_t3cfg_default(&c, &pol);
+    CHECK(!c.phone && c.line_ms == 300000 && c.ring_ms == 45000 &&
+              apply_text("{\"phone\": {\"sip\": {}, \"call_s\": 120, \"ring_s\": 30}}", "x", &c, &pol, err,
+                         sizeof err) &&
+              c.phone == 1 && c.line_ms == 120000 && c.ring_ms == 30000,
+          "phone: %s", err);
+    CHECK(apply_text("{\"phone\": {\"enabled\": false}}", "x", &c, &pol, err, sizeof err) && !c.phone, "phone off");
+    CHECK(!apply_text("{\"phone\": {\"ring_s\": 4}}", "x", &c, &pol, err, sizeof err) &&
+              !strcmp(err, "x.phone.ring_s: 5 to 120"),
+          "%s", err);
+    CHECK(!apply_text("{\"phone\": {\"dial\": 1}}", "x", &c, &pol, err, sizeof err) &&
+              !strcmp(err, "x.phone.dial: not a key here"),
+          "%s", err);
+    {
+        static const char *const site =
+            "{\"version\": 3, \"id\": 9990121, \"callsign\": \"N0CALL\", \"defaults\": {\"cc\": 2},"
+            " \"devices\": [{\"name\": \"sdr\", \"kind\": \"sdr\", \"driver\": \"iio\","
+            " \"match\": {\"uri\": \"local:\"}, \"tx\": {}, \"transmits\": [\"OUT\"]}],"
+            " \"frequencies\": [{\"name\": \"OUT\", \"freq\": 438.75},"
+            " {\"name\": \"IN\", \"freq\": 438.25, \"tx\": false}],"
+            " \"apps\": [{\"name\": \"SITE\", \"type\": \"tier3\","
+            " \"system\": {\"model\": \"small\", \"net\": 5, \"site\": 1},"
+            " \"carriers\": [{\"out\": \"OUT\", \"in\": \"IN\", \"chan\": 1, \"tscc\": true}], \"phone\": %s}]}";
+        static const struct {
+            const char *phone, *why; /* why "": taken */
+        } PH[] = {
+            {"{\"sip\": {\"server\": \"sip.example.com\", \"user\": \"site1\", \"password\": \"secret\", \"codec\": "
+             "\"pcma\", \"rtp_port\": 41000}, \"vocoder\": \"vocoder.example.com\", \"ms\": 1000001,"
+             " \"vox_dbfs\": -40}",
+             ""},
+            {"{\"sip\": {\"server\": \"sip.example.com\", \"user\": \"site1\"}, \"vocoder\": \"10.0.0.9:2470\"}", ""},
+            {"{\"vocoder\": \"vocoder.example.com\"}", "apps.SITE.phone.sip: the SIP account (server, user, password)"},
+            {"{\"sip\": {\"server\": \"sip.example.com\"}, \"vocoder\": \"v\"}", "apps.SITE.phone.sip.user"},
+            {"{\"sip\": {\"server\": \"s\", \"user\": \"u\"}}", "apps.SITE.phone.vocoder: \"host\" or \"host:port\""},
+            {"{\"sip\": {\"server\": \"s\", \"user\": \"u\"}, \"vocoder\": \"v:0\"}",
+             "apps.SITE.phone.vocoder: its port"},
+            {"{\"sip\": {\"server\": \"s\", \"user\": \"u\", \"rtp_port\": 41001}, \"vocoder\": \"v\"}",
+             "apps.SITE.phone.sip.rtp_port: even"},
+            {"{\"sip\": {\"server\": \"s\", \"user\": \"u\", \"codec\": \"g729\"}, \"vocoder\": \"v\"}",
+             "apps.SITE.phone.sip.codec"},
+        };
+        static char txt[2048];
+        static rdof_t3phone_cfg_t ph;
+        for (size_t i = 0; i < sizeof PH / sizeof PH[0]; i++) {
+            snprintf(txt, sizeof txt, site, PH[i].phone);
+            err[0] = 0;
+            rdof_plan_t *pp = rdof_plan_open(txt, strlen(txt), err, sizeof err);
+            CHECK(pp, "phone plan %zu: %s", i, err);
+            if (!pp)
+                continue;
+            bool ok = rdof_t3cfg_phone(pp, -1, &ph, err, sizeof err);
+            if (!PH[i].why[0])
+                CHECK(ok && ph.on, "phone %zu: %s", i, err);
+            else
+                CHECK(!ok && !strncmp(err, PH[i].why, strlen(PH[i].why)), "phone %zu: %s", i, err);
+            if (i == 0)
+                CHECK(!strcmp(ph.server, "sip.example.com") && ph.port == 5060 && !strcmp(ph.domain, "") &&
+                          !strcmp(ph.user, "site1") && !strcmp(ph.password, "secret") && ph.codec == 8 &&
+                          ph.rtp_port == 41000 && ph.sip_port == 5060 && ph.register_s == 300 &&
+                          !strcmp(ph.vocoder, "vocoder.example.com") && ph.vocoder_port == 2460 && ph.ms == 1000001 &&
+                          ph.vox_dbfs == -40,
+                      "the line's settings");
+            if (i == 1)
+                CHECK(!strcmp(ph.vocoder, "10.0.0.9") && ph.vocoder_port == 2470 && ph.codec == 0 && !ph.ms &&
+                          ph.vox_dbfs == -50 && ph.rtp_port == 40000,
+                      "defaults, the vocoder's port");
+            rdof_plan_close(pp);
+        }
+    }
 #endif
 }
 

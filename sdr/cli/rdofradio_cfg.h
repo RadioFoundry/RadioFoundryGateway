@@ -32,6 +32,7 @@
 #include "rdof/site.h"
 #include "rdof/siteplan.h"
 #include "rdof/t3.h"
+#include "rdof/t3cfg.h"
 #include "rdof/txvr.h"
 #include "rdof/sdr/config.h"
 
@@ -96,6 +97,8 @@ typedef struct {
        cwid_early_s before that when the site is quiet */
     char cwid[41];
     double cwid_every_s, cwid_early_s;
+    /* "phone" (tier3.md 3.23): phone calls' line; phone.on false: none */
+    rdof_t3phone_cfg_t phone;
 } rdofradio_t3_cfg_t;
 
 typedef struct {

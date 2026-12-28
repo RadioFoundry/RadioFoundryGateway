@@ -570,7 +570,34 @@
         "standby": {"oneOf": [{"type": "boolean"},
                               {"type": "object", "additionalProperties": false,
                                "properties": {"takeover_s": {"type": "number", "minimum": 12, "maximum": 120},
-                                              "fence_s": {"type": "number", "minimum": 9, "maximum": 60}}}]}
+                                              "fence_s": {"type": "number", "minimum": 9, "maximum": 60}}}]},
+        "phone": {
+          "type": "object", "additionalProperties": false, "required": ["sip", "vocoder"],
+          "description": "Phone calls through the PSTN gateway (docs/spec/fw/tier3.md 3.23).",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "sip": {
+              "type": "object", "additionalProperties": false, "required": ["server", "user"],
+              "properties": {
+                "server": {"type": "string", "maxLength": 63},
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "domain": {"type": "string", "maxLength": 63},
+                "user": {"type": "string", "maxLength": 31},
+                "auth_user": {"type": "string", "maxLength": 31},
+                "password": {"type": "string", "maxLength": 63},
+                "local_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "rtp_port": {"type": "integer", "minimum": 2, "maximum": 65532, "multipleOf": 2},
+                "register_s": {"type": "integer", "minimum": 60, "maximum": 86400},
+                "codec": {"enum": ["pcmu", "pcma"]}
+              }
+            },
+            "vocoder": {"type": "string", "maxLength": 63, "description": "host or host:port (2460)"},
+            "ms": {"type": "integer", "minimum": 0, "maximum": 16776415},
+            "call_s": {"type": "number", "minimum": 0, "maximum": 4094},
+            "ring_s": {"type": "number", "minimum": 5, "maximum": 120},
+            "vox_dbfs": {"type": "integer", "minimum": -90, "maximum": -10}
+          }
+        }
       }
     },
     "app3": {

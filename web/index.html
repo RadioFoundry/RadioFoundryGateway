@@ -595,6 +595,7 @@ const T3_GW = {0xFFFEC0: 'Phone', 0xFFFEC1: 'PABX', 0xFFFEC2: 'Line gateway', 0x
   0xFFFED4: 'All radios', 0xFFFED5: 'IP gateway', 0xFFFED7: 'Talkgroups', 0xFFFFFD: 'All call (site)', 0xFFFFFE: 'All call (area)',
   0xFFFFFF: 'All call'};
 const callee = c => T3_GW[c.dst] ? '<span title="' + c.dst + '">' + esc(L(T3_GW[c.dst])) + '</span>' : (c.group ? 'TG ' : '') + c.dst;
+const caller = c => T3_GW[c.src] ? '<span title="' + c.src + '">' + esc(L(T3_GW[c.src])) + '</span>' : c.src;
 function callRow(c, now, brief) {
   const a = (now - c.t0) / 1000, d = c.active ? a : c.duration;
   const sig = [c.rssi != null && sMeter(c.rssi) + c.rssi + ' dBm', c.ber != null && c.ber.toFixed(1) + '% BER'].filter(Boolean).join(' · ');
@@ -603,7 +604,7 @@ function callRow(c, now, brief) {
     c.end == 'lost' && sp('warn', 'lost')].filter(Boolean).join(', ');
   const tt = c.start_ms ? new Date(c.start_ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '';
   return '<tr' + (c.active ? ' class="live"' : '') + '><td title="' + tt + '">' + (c.active ? sp('ok', '&#9679; live') : ago(a)) + '</td><td>' +
-    pill(c.dir, c.dir.toUpperCase()) + '</td><td class="n">' + c.src + '</td><td>' + callee(c) + '</td>' +
+    pill(c.dir, c.dir.toUpperCase()) + '</td><td class="n">' + caller(c) + '</td><td>' + callee(c) + '</td>' +
     (brief ? '' : '<td class="n">' + c.slot + '</td>') + '<td>' + esc(c.radio) + (c.channel ? ' / ' + esc(c.channel) : '') +
     (brief ? ' <span class="mute">TS' + c.slot + (c.freq ? ' ' + (c.freq / 1e6).toFixed(4) : '') + '</span>' : '') + '</td>' +
     (brief ? '' : '<td class="w">' + (c.freq ? (c.freq / 1e6).toFixed(5) : '') + (c.cc != null ? ' CC' + c.cc : '') + '</td>') +
@@ -665,7 +666,7 @@ const T3_PDU = {C_ACKD: 'Acknowledged', C_NACKD: 'Refused', C_QACKD: 'Queued', C
 const T3_END = {hang: 'hang time over', timer: 'call time limit', disconnect: 'ended by the radio', command: 'cleared by a command',
   withdrawn: 'site off the air', preempted: 'pre-empted by an emergency call', interrupted: 'interrupted'};
 const T3_QUEUE = {queued: 'Call queued', dequeued: 'Left the queue', dropped: 'Dropped from the queue'};
-const t3Who = (id, group) => (group ? 'TG ' : '') + id;
+const t3Who = (id, group) => (group ? 'TG ' : '') + callId(id, group);
 const t3Where = x => x.carrier ? ' <span class="mute">· ' + L('carrier') + ' ' + x.carrier + ', ' + L('slot') + ' ' + x.slot + '</span>' : '';
 const t3Id = id => '<a href="#site" class="id" data-id="' + id + '">' + id + '</a>';
 const t3Age = ms => { const d = T3.d; return ago((d.now - ms) / 1000 + (Date.now() - T3.at) / 1000); };
@@ -703,6 +704,13 @@ function t3Event(a) {
   if (T3_QUEUE[a.what])
     return [a.what == 'dropped' ? 'warn' : '', esc(L(T3_QUEUE[a.what])), t3Who(a.to, a.group) + (a.reason != null ? ', ' + t3Reason(a.reason) : ''), 'call'];
   if (a.what == 'refuse') return ['bad', esc(L('Request refused')), t3Reason(a.reason), 'call'];
+  if (a.what == 'phone') {
+    const T3_PHONE = {dial: ['', 'Phone call dialed'], connect: ['ok', 'Phone call connected'], alerting: ['', 'Phone call ringing'],
+      failed: ['bad', 'Phone call not made'], end: ['', 'Phone call ended'], cancel: ['warn', 'Phone call cancelled']};
+    const p = T3_PHONE[a.op] || ['', a.op];
+    return [p[0], esc(L(p[1])), t3Who(a.to) + (a.carrier ? t3Where(a) : '') + (a.reason ? ', ' + t3Reason(a.reason) : '') +
+      (T3_END[a.why] ? ', ' + esc(L(T3_END[a.why])) : ''), 'call'];
+  }
   if (a.what == 'end')
     return ['', esc(L('Call ended')), t3Who(a.to, a.group) + t3Where(a) + (T3_END[a.why] ? ', ' + esc(L(T3_END[a.why])) : ''), 'call'];
   return ['', esc(a.what), '', 'call'];

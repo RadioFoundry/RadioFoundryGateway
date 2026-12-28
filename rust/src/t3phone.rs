@@ -262,6 +262,7 @@ impl Site {
                 q.state = P_ALERTING;
                 q.next_ack_ms = self.now + WACK_EVERY_MS;
                 self.ack(R_MS_ALERTING, p.caller, PSTNI); // local ringing (figure 6.49)
+                self.log(format_args!("phone: {}'s call: ringing", p.caller));
             }
             LINE_ANSWERED if matches!(p.state, P_PHONE | P_ALERTING) => {
                 self.pend[i].state = P_AHOY; // answered: what fails later is the call's

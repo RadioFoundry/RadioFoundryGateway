@@ -307,6 +307,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         if (yn)
             t->cwid_early_s = yn->num;
     }
+    if (!rdof_t3cfg_phone(p, unit, &t->phone, err, cap))
+        return false;
     /* the IP gateway app beside the site: the site's packet data goes to it (tier3.md 3.16) */
     o->has_ipgw = false;
     if (rdof_site_app_of(s, RDOF_APP_IPGW) >= 0) {

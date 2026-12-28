@@ -524,6 +524,7 @@ struct Call {
     auth_tries: u8,
     answered: bool,
     bye_after: bool, // a 200 that comes after our CANCEL: ACK then BYE
+    rang: bool,      // Ev::Ringing given
 }
 
 impl Default for Call {
@@ -545,6 +546,7 @@ impl Default for Call {
             auth_tries: 0,
             answered: false,
             bye_after: false,
+            rang: false,
         }
     }
 }
@@ -933,16 +935,14 @@ impl Ua {
             let mut toh = [0u8; 160];
             set(&mut toh, to);
             if m.code < 200 {
-                if self.call.state == C_CALLING || self.call.state == C_CANCELLING {
-                    if self.call.state == C_CALLING {
-                        self.call_tx.on = false;
-                    }
-                }
-                if self.call.state == C_CALLING && m.code > 100 {
+                // any provisional ends the INVITE's retransmissions; 180 or 183 (not 100) is the far end ringing
+                if self.call.state == C_CALLING {
+                    self.call_tx.on = false;
                     self.call.state = C_RINGING;
+                }
+                if self.call.state == C_RINGING && m.code > 100 && !self.call.rang {
+                    self.call.rang = true;
                     self.ev(Ev::Ringing);
-                } else if self.call.state == C_CALLING {
-                    self.call.state = C_RINGING; // 100: no retransmissions, no ringing yet
                 }
                 return;
             }
@@ -1022,7 +1022,7 @@ impl Ua {
         }
         w.s(b"From: ").s(m.header(b"from").unwrap_or(b"")).s(b"\r\nTo: ").s(z(&self.call.local));
         w.s(b"\r\nCall-ID: ").s(m.call_id()).s(b"\r\nCSeq: ").s(m.header(b"cseq").unwrap_or(b"")).s(b"\r\n");
-        if code >= 180 && code < 300 {
+        if (180..300).contains(&code) {
             self.contact(&mut w);
         }
         Self::tail(&mut w, body.is_some(), body.unwrap_or(b""));
@@ -1350,8 +1350,14 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         let inv2 = out[1].clone();
         let m2 = Msg::parse(&inv2).unwrap();
         assert!(m2.header(b"proxy-authorization").is_some());
+        // 100 stops the retransmissions; 180 (once) is the far end ringing
+        run(|o| ua.rx(&resp(&inv2, "100 Trying", "", ""), SRV, 15, o));
+        assert_eq!(ua.next_ev(), None);
+        assert!(run(|o| ua.tick(3000, o)).iter().all(|d| Msg::parse(d).unwrap().method != b"INVITE"));
         run(|o| ua.rx(&resp(&inv2, "180 Ringing", "", ""), SRV, 20, o));
+        run(|o| ua.rx(&resp(&inv2, "180 Ringing", "", ""), SRV, 25, o));
         assert_eq!(ua.next_ev(), Some(Ev::Ringing));
+        assert_eq!(ua.next_ev(), None);
         let body = "v=0\r\nc=IN IP4 192.0.2.50\r\nm=audio 20000 RTP/AVP 0 101\r\na=rtpmap:101 telephone-event/8000\r\n";
         let ok = resp(&inv2, "200 OK", "Contact: <sip:far@192.0.2.50:5070>\r\nContent-Type: application/sdp\r\n", body);
         let out = run(|o| ua.rx(&ok, SRV, 30, o));

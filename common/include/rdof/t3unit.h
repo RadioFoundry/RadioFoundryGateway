@@ -33,6 +33,7 @@
 #include "rdof/mnctl.h"
 #include "rdof/mqttnet.h"
 #include "rdof/t3.h"
+#include "rdof/t3cfg.h"
 #include "rdof/t3rf.h"
 
 #ifdef __cplusplus
@@ -77,7 +78,23 @@ typedef struct {
     void (*dmrd)(void *ctx, const uint8_t *pkt, size_t len);
     /* A network call the site airs on channel ch starts (start) or ends, for last heard. NULL: none. */
     void (*net_call)(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group);
+    /* A datagram from phone calls' socket sock (RDOF_T3PHONE_SOCK_*) to ip (host order):port. NULL: no phone line. */
+    void (*udp)(void *ctx, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len);
 } rdof_t3unit_io_t;
+
+/* phone calls' sockets (tier3.md 3.23): UDP, each bound to its local port (RTCP rtp_port + 1, the vocoder's any) */
+#define RDOF_T3PHONE_SOCK_SIP 0
+#define RDOF_T3PHONE_SOCK_RTP 1
+#define RDOF_T3PHONE_SOCK_RTCP 2
+#define RDOF_T3PHONE_SOCK_VOCODER 3
+
+/* phone calls' counters */
+typedef struct {
+    uint32_t calls_out, calls_in, refused, rtp_in, rtp_out;
+    uint32_t frames_up;   /* the MS's voice frames, decoded */
+    uint32_t frames_down; /* the line's, coded and sent on the channel */
+    uint32_t dropped;     /* the line's frames the channel didn't take (the MS talking) */
+} rdof_t3unit_phone_counts_t;
 
 /* counters */
 typedef struct {
@@ -163,6 +180,12 @@ int rdof_t3unit_bm_statics(rdof_t3unit_t *u, const char *text, size_t len);
 /* A read of the statics starts at a login: no talkgroup is keyed until rdof_t3unit_bm_statics answers (25 s at most),
    so a static isn't keyed before the site knows it. */
 void rdof_t3unit_bm_statics_wait(rdof_t3unit_t *u);
+/* Phone calls' line (tier3.md 3.23) from c, its addresses resolved: false when it's off or they aren't. After
+   rdof_t3unit_init; io's udp sends its datagrams. */
+bool rdof_t3unit_phone(rdof_t3unit_t *u, const rdof_t3phone_cfg_t *c);
+/* A datagram on phone calls' socket sock from ip (host order):port. */
+void rdof_t3unit_phone_rx(rdof_t3unit_t *u, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len);
+const rdof_t3unit_phone_counts_t *rdof_t3unit_phone_counts(const rdof_t3unit_t *u);
 /* The login came up (logged in) or went down. Call rdof_t3unit_link too with whether any network is up. */
 void rdof_t3unit_bm_link(rdof_t3unit_t *u, bool up);
 /* A DMRD packet from the master (HBlink's form). */
