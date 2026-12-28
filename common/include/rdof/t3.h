@@ -240,9 +240,9 @@ typedef struct {
 #define RDOF_T3_INTR_CEASED 2   /* the talker stopped */
 #define RDOF_T3_INTR_GAVE_UP 3  /* the talker didn't stop: the call goes on (an ALS call is cleared) */
 #define RDOF_T3_INTR_TALKS 4    /* the interrupting MS talks on the channel */
-/* a C_RAND heard on the TSCC, for the web page (not published): svc its Service_Kind, why its Service_Options, src the
- * MS, dst its target, op what became of it (RDOF_T3_HEARD_*), reason 1 when it was a registration for another
- * system (discarded) */
+/* a C_RAND heard on the TSCC, for the web page (not published): svc its Service_Kind, why its Service_Options, flags
+ * the 4 bits that depend on the service, src the MS, dst its target, op what became of it (RDOF_T3_HEARD_*), reason 1
+ * when it was a registration for another system (discarded) */
 #define RDOF_T3_ACT_HEARD 9
 #define RDOF_T3_HEARD_NONE 0     /* no answer */
 #define RDOF_T3_HEARD_ANSWERED 1 /* an answer queued on the TSCC */

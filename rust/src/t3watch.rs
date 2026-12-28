@@ -6,7 +6,9 @@
 //! events as the unit drains them: 32 bytes each, no text until a page asks.
 
 use super::*;
-use crate::t3pdu::{reason_type, OP_ACKD, OP_AHOY, OP_BTV_GRANT, OP_MOVE, OP_PV_GRANT, OP_TV_GRANT, SO_REG};
+use crate::t3pdu::{
+    reason_type, ADRNULL, OP_ACKD, OP_AHOY, OP_BTV_GRANT, OP_MOVE, OP_PV_GRANT, OP_TV_GRANT, SK_REG, SO_REG,
+};
 
 /// Activity entries kept (the newest; the page gets them all).
 pub const WATCH: usize = 128;
@@ -165,7 +167,17 @@ fn entry_json(o: &mut Out, w: &Entry) {
             } else {
                 str_(o, b",\"service\":", s);
             }
-            int(o, b",\"to\":", i64::from(w.dst));
+            if w.svc == SK_REG && w.why & SO_REG != 0 {
+                // what it registers to (TRGT_ADR_CNTS, table 6.9): a talkgroup, none (ADRNULL), a list to come
+                match w.flags >> 2 {
+                    1 if w.dst != ADRNULL => int(o, b",\"tg\":", i64::from(w.dst)),
+                    1 => bool_(o, b",\"no_tg\":", true),
+                    2 => bool_(o, b",\"tg_list\":", true),
+                    _ => {}
+                }
+            } else if w.svc != SK_REG {
+                int(o, b",\"to\":", i64::from(w.dst));
+            }
             let a: &[u8] = match w.op {
                 t3::HEARD_ANSWERED => b"sent",
                 t3::HEARD_OWN_SLOT => b"own_slot",

@@ -212,7 +212,7 @@ static void fake_trunk(char *out, size_t cap, int t)
                   "{\"seq\":4,\"t\":%lld,\"what\":\"answer\",\"id\":7654321,\"pdu\":\"C_NACKD\",\"reason\":43,"
                   "\"after_ms\":90},"
                   "{\"seq\":3,\"t\":%lld,\"what\":\"deny\",\"id\":7654321,\"reason\":43},"
-                  "{\"seq\":2,\"t\":%lld,\"what\":\"heard\",\"id\":7654321,\"service\":\"registration\",\"to\":91,"
+                  "{\"seq\":2,\"t\":%lld,\"what\":\"heard\",\"id\":7654321,\"service\":\"registration\",\"tg\":91,"
                   "\"answer\":\"sent\"},"
                   "{\"seq\":1,\"t\":%lld,\"what\":\"register\",\"id\":1234567,\"tg\":91,\"reason\":98}]}",
                   6, now - 4000, now - 4100, now - 20000, now - 20090, now - 20100, reg);

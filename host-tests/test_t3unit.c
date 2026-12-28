@@ -935,7 +935,7 @@ static void test_web(void)
                                      "\"answer\":\"sent\"}") : NULL;
     const char *ans = act ? strstr(act, "\"what\":\"answer\",\"id\":3100001,\"pdu\":\"C_ACKD\",\"reason\":98,") : NULL;
     const char *reg = act ? strstr(act, "\"what\":\"register\",\"id\":3100001,\"tg\":9,\"reason\":98}") : NULL;
-    const char *heard = act ? strstr(act, "\"what\":\"heard\",\"id\":3100001,\"service\":\"registration\",\"to\":9,"
+    const char *heard = act ? strstr(act, "\"what\":\"heard\",\"id\":3100001,\"service\":\"registration\",\"tg\":9,"
                                         "\"answer\":\"sent\"}") : NULL;
     CHECK(grant && rq && ans && reg && heard, "the activity: %s", act ? act : j);
     CHECK(grant < rq && rq < ans && ans < reg && reg < heard, "newest first");

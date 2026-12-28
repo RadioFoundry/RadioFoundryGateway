@@ -424,8 +424,9 @@ pub const ACT_QUEUE: u8 = 3;
 pub const ACT_SETUP: u8 = 4;
 pub const ACT_REFUSE: u8 = 5;
 pub const ACT_STATUS: u8 = 6;
-/// A C_RAND heard on the TSCC: svc its Service_Kind, why its Service_Options, src the MS, dst its target, op what
-/// became of it (HEARD_*), reason why it went unanswered (HEARD_OTHER_SYSTEM; 0 none). Not published (the web page)
+/// A C_RAND heard on the TSCC: svc its Service_Kind, why its Service_Options, flags the 4 bits that depend on the
+/// service (Rand.dep), src the MS, dst its target, op what became of it (HEARD_*), reason why it went unanswered
+/// (HEARD_OTHER_SYSTEM; 0 none). Not published (the web page)
 pub const ACT_HEARD: u8 = 9;
 /// The answer to a C_RAND going out: op its CSBK opcode, reason a C_xACKD's reason (0 other PDUs), src the MS, dst
 /// the answer's source address, ref the slots since the C_RAND. Not published (the web page)
@@ -1248,6 +1249,7 @@ impl Site {
             op,
             svc: r.service_kind,
             why: r.service_options,
+            flags: r.dep,
             reason: self.rand_drop,
             src: r.source,
             dst: r.target,
