@@ -150,6 +150,20 @@ pub struct LineCounts {
     pub dropped: u32,     // the line's frames the channel didn't take (the MS talking)
 }
 
+/// A call's audio both ways, counted for the line at its end: where a one-way call loses its audio.
+#[derive(Clone, Copy, Default)]
+struct PerCall {
+    rtp_in: u32,     // RTP packets from the far end
+    rtp_from: Addr,  // the first one's source (the SDP's address unless NAT is in the way)
+    line_frames: u32, // 20 ms frames of the line's audio
+    loud: u32,       // of them, over vox_dbfs (with its hang)
+    coded: u32,      // coded by the vocoder
+    down: u32,       // sent on the channel
+    held: u32,       // not: the MS had the channel
+    up: u32,         // the MS's frames decoded
+    rtp_out: u32,    // RTP packets to the far end
+}
+
 pub struct Line {
     pub on: bool,
     cfg: PhoneCfg,
@@ -166,6 +180,7 @@ pub struct Line {
     loud_r: usize,
     loud_n: usize,
     vox_thr: i64, // the mean square that's talking
+    pc: PerCall,  // this call's audio, for its end's log line
     vox_until: i64,
     talk: bool, // a talkspurt on the channel's outbound
     burst_n: c_int,
@@ -196,6 +211,7 @@ impl Line {
             loud_r: 0,
             loud_n: 0,
             vox_thr: 0,
+            pc: PerCall::default(),
             vox_until: 0,
             talk: false,
             burst_n: 0,
@@ -359,6 +375,32 @@ unsafe fn end_call(u: *mut Unit) {
     let l = line(u);
     let c = (*l).call;
     if c.on && c.media.addr.ip != 0 {
+        let (p, m) = ((*l).pc, c.media.addr);
+        log(u, |o| {
+            say(o, b"call audio: line to MS: ");
+            o.int(i64::from(p.rtp_in), 0);
+            o.bytes(b" RTP in from ");
+            ip_port(o, p.rtp_from);
+            o.bytes(b" (SDP ");
+            ip_port(o, m);
+            o.bytes(b"), ");
+            o.int(i64::from(p.line_frames), 0);
+            o.bytes(b" frames, ");
+            o.int(i64::from(p.loud), 0);
+            o.bytes(b" over the VOX, ");
+            o.int(i64::from(p.coded), 0);
+            o.bytes(b" coded, ");
+            o.int(i64::from(p.down), 0);
+            o.bytes(b" sent, ");
+            o.int(i64::from(p.held), 0);
+            o.bytes(b" held; MS to line: ");
+            o.int(i64::from(p.up), 0);
+            o.bytes(b" decoded, ");
+            o.int(i64::from(p.rtp_out), 0);
+            o.bytes(b" RTP out");
+        });
+    }
+    if c.on && c.media.addr.ip != 0 {
         let mut b = [0u8; 8];
         b[0] = 0x81; // V 2, one SSRC
         b[1] = 203; // BYE (RFC 3550 6.6)
@@ -378,6 +420,17 @@ unsafe fn end_call(u: *mut Unit) {
     (*l).loud_n = 0;
 }
 
+fn ip_port(o: &mut Out, a: Addr) {
+    for (i, sh) in [24, 16, 8, 0].into_iter().enumerate() {
+        if i > 0 {
+            o.bytes(b".");
+        }
+        o.int(i64::from((a.ip >> sh) & 0xFF), 0);
+    }
+    o.bytes(b":");
+    o.int(i64::from(a.port), 0);
+}
+
 /// RTP starts (a call answered either way): the vocoder from a clean state.
 unsafe fn media_on(u: *mut Unit, m: Media) {
     let l = line(u);
@@ -387,6 +440,7 @@ unsafe fn media_on(u: *mut Unit, m: Media) {
     (*l).marker = true;
     (*l).voc.reset((*u).now_ms, &mut voc_out(u));
     (*l).loud_n = 0;
+    (*l).pc = PerCall::default();
 }
 
 /// The controller's news of a phone call (EV_PHONE).
@@ -606,6 +660,7 @@ unsafe fn feed(u: *mut Unit) {
             h.new_stream = true;
             if !rdof_t3rf_net(rf(u), c.ch, &h) {
                 (*l).n.dropped += 3;
+                (*l).pc.held += 3;
                 continue; // the MS is talking: the line waits its turn
             }
             (*l).talk = true;
@@ -620,9 +675,11 @@ unsafe fn feed(u: *mut Unit) {
         b.dst = c.ms;
         if rdof_t3rf_net(rf(u), c.ch, &b) {
             (*l).n.frames_down += 3;
+            (*l).pc.down += 3;
             (*l).burst_n = ((*l).burst_n + 1) % 6;
         } else {
             (*l).n.dropped += 3;
+            (*l).pc.held += 3;
             (*l).talk = false; // the MS took the channel: a new talkspurt after it
         }
     }
@@ -635,6 +692,10 @@ unsafe fn line_frame(u: *mut Unit, pcm: &[i16; SAMPLES]) {
     let ms: i64 = pcm.iter().map(|&s| i64::from(s) * i64::from(s)).sum::<i64>() / SAMPLES as i64;
     if ms >= (*l).vox_thr {
         (*l).vox_until = now + VOX_HANG_MS;
+    }
+    (*l).pc.line_frames += 1;
+    if now < (*l).vox_until {
+        (*l).pc.loud += 1;
     }
     if (*l).loud_n == LOUD {
         return; // the vocoder's behind: this frame dropped
@@ -651,6 +712,7 @@ unsafe fn line_bits(u: *mut Unit, bits: &[u8; FRAME_BYTES]) {
     if (*l).loud_n == 0 {
         return;
     }
+    (*l).pc.coded += 1;
     let loud = (*l).loud[(*l).loud_r];
     (*l).loud_r = ((*l).loud_r + 1) % LOUD;
     (*l).loud_n -= 1;
@@ -668,7 +730,7 @@ unsafe fn line_bits(u: *mut Unit, bits: &[u8; FRAME_BYTES]) {
 }
 
 /// An RTP packet from the line (RFC 3550 5.1): G.711 to the vocoder, telephone events (RFC 4733) for the overdial.
-unsafe fn rtp_in(u: *mut Unit, d: &[u8]) {
+unsafe fn rtp_in(u: *mut Unit, from: Addr, d: &[u8]) {
     let l = line(u);
     let c = (*l).call;
     if !c.on || c.media.addr.ip == 0 || d.len() < 12 || d[0] >> 6 != 2 {
@@ -688,6 +750,10 @@ unsafe fn rtp_in(u: *mut Unit, d: &[u8]) {
     let (pt, p) = (d[1] & 0x7F, &d[off..end]);
     let ts = u32::from_be_bytes([d[4], d[5], d[6], d[7]]);
     (*l).n.rtp_in += 1;
+    if (*l).pc.rtp_in == 0 {
+        (*l).pc.rtp_from = from;
+    }
+    (*l).pc.rtp_in += 1;
     if pt == c.media.pt && c.ch >= 0 && !c.overdial {
         let mut s = [0i16; 1024];
         let n = p.len().min(s.len());
@@ -751,6 +817,7 @@ unsafe fn rtp_out(u: *mut Unit) {
         (*l).rtp_seq = (*l).rtp_seq.wrapping_add(1);
         (*l).rtp_ts = (*l).rtp_ts.wrapping_add(SAMPLES as u32);
         (*l).n.rtp_out += 1;
+        (*l).pc.rtp_out += 1;
     }
     if now >= (*l).rtcp_next {
         // a sender report (RFC 3550 6.4.1)
@@ -783,12 +850,13 @@ pub unsafe fn rx(u: *mut Unit, sock: c_int, from: Addr, d: &[u8]) {
             (*l).ua.rx(d, from, now, &mut sip_out(u));
             sip_events(u);
         }
-        SOCK_RTP => rtp_in(u, d),
+        SOCK_RTP => rtp_in(u, from, d),
         SOCK_VOCODER => {
             match (*l).voc.rx(d, now, &mut voc_out(u)) {
                 VOut::Pcm(p) => {
                     (*l).up.push(&p);
                     (*l).n.frames_up += 1;
+                    (*l).pc.up += 1;
                 }
                 VOut::Bits(b) => line_bits(u, &b),
                 VOut::None => {}
