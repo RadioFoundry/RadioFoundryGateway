@@ -11,7 +11,7 @@ use core::ptr::null_mut;
 
 use crate::ffi::{
     dmrCachDeinterleave, dmrCachInterleave, dmrCachTactDecode, dmrCachTactEncode, rdof_bptc196_decode,
-    rdof_check_crc16, rdof_crc16_ccitt, rdof_duplex_data, rdof_duplex_lc_burst, rdof_rate1_encode,
+    rdof_check_crc16, rdof_crc16_ccitt, rdof_duplex_data, rdof_duplex_silence, rdof_duplex_lc_burst, rdof_rate1_encode,
     rdof_rate1_payload, rdof_trellis34_decode_block, rdof_trellis34_encode, rdof_voice_regen_burst, rdof_voice_regen_init,
     RDOF_DT_CSBK, RDOF_DT_DATA_HEADER, RDOF_DT_MBC_CONTINUATION, RDOF_DT_MBC_HEADER, RDOF_DT_TERMINATOR_WITH_LC,
     RDOF_DT_VOICE, RDOF_DT_VOICE_LC_HEADER, RDOF_DT_VOICE_SYNC, RDOF_MASK_CSBK, RDOF_MASK_DATA_HEADER,
@@ -23,6 +23,7 @@ use crate::layer2::{
 use crate::mmdvm::{rdof_mmdvm_frame, RDOF_SYNC_DATA};
 use crate::pdu::{rdof_decode_voice_lc, RdofFullLc};
 use crate::repeater::RdofVoiceRegen;
+use crate::jitter::{rdof_jb_reframe, rdof_jb_silent};
 use crate::t3rc::{rc_bits, rc_decode};
 use crate::t3site::RC_SEND;
 use crate::tracker::{RdofBurst, RdofFrame};
@@ -31,6 +32,10 @@ pub const CARRIERS: usize = 4;
 pub const CHANNELS: usize = 2 * CARRIERS;
 pub const QUEUE: usize = 24;
 pub const NET_PREBUFFER: usize = 4;
+/// The most a network stream falls behind for late bursts before it catches up on its own silences (480 ms).
+pub const NET_SHIFT_MAX: c_int = 8;
+/// Silences aired in a row for a quiet stream before the channel goes idle (360 ms).
+pub const NET_GAP_MAX: c_int = 6;
 pub const WARMUP: c_int = 2;
 pub const LOST_K: i64 = 17;
 pub const BURST_BYTES: usize = 33;
@@ -141,6 +146,12 @@ pub struct T3rfCh {
     pub so: u8,
     pub hang: bool,
     pub hang_lc: [u8; 9],
+    pub net_pos: c_int,   // the network voice position expected next (0 A ... 5 F); -1 not known
+    pub net_shift: c_int, // bursts the outbound voice runs behind the stream (silence aired for late bursts)
+    pub net_gap: c_int,   // silences aired in a row for a stream that went quiet
+    pub net_filled: u32,  // silences in place of bursts the network lost
+    pub net_late: u32,    // silences aired where a burst was late
+    pub net_trimmed: u32, // silent bursts dropped to catch up
 }
 
 /// rdof_t3rf_io_t
@@ -421,6 +432,7 @@ pub unsafe extern "C" fn rdof_t3rf_init(
     for (i, c) in t.ch.iter_mut().enumerate() {
         c.index = i as c_int;
         c.cc = cc;
+        c.net_pos = -1;
     }
     true
 }
@@ -432,6 +444,7 @@ fn flush(c: &mut T3rfCh) {
     c.net_started = false;
     c.net_regen_on = false;
     c.net_held = 0;
+    c.net_pos = -1;
 }
 
 fn push(c: &mut T3rfCh, control: u8, net: bool, b: &Burst) {
@@ -757,6 +770,27 @@ pub unsafe extern "C" fn rdof_t3rf_rx(t: *mut T3rf, c: c_int, k: i64, b: *const 
     }
 }
 
+fn net_stream_reset(c: &mut T3rfCh) {
+    c.net_pos = 0; // the header: A next (a late entry sets it from its first burst)
+    c.net_shift = 0;
+    c.net_gap = 0;
+}
+
+/// Network voice for stream position p (its burst, or silence) as it goes out: moved to its outbound position (p
+/// plus the shift for late bursts) and regenerated with the call's embedded LC. Returns its control byte.
+fn net_voice_out(c: &mut T3rfCh, p: c_int, burst: Option<&Burst>, out: &mut Burst) -> u8 {
+    let n = (p + c.net_shift).rem_euclid(6);
+    let mut moved = [0u8; BURST_BYTES];
+    let control = unsafe {
+        match burst {
+            Some(x) => rdof_jb_reframe(x, n, c.cc, true, 0, core::ptr::null(), &mut moved),
+            None => rdof_duplex_silence(n, c.cc, moved.as_mut_ptr()),
+        }
+    };
+    unsafe { rdof_voice_regen_burst(&mut c.net_regen, control, moved.as_ptr(), out.as_mut_ptr()) };
+    control
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFrame) -> bool {
     let Some(c) = channel(&mut *t, ch) else { return false };
@@ -781,6 +815,7 @@ pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFr
                 c.net = true;
                 c.net_started = false;
                 c.net_held = 0;
+                net_stream_reset(c);
             }
             rdof_voice_regen_init(&mut c.net_regen, lc9.as_ptr(), c.cc);
             c.net_regen_on = true;
@@ -799,9 +834,34 @@ pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFr
             c.net = true;
             c.net_started = false;
             c.net_held = 0;
+            net_stream_reset(c);
         }
-        control = if f.dt == RDOF_DT_VOICE_SYNC { SYNC_AUDIO } else { (f.n & 0x0F) as u8 };
-        rdof_voice_regen_burst(&mut c.net_regen, control, f.burst.as_ptr(), out.as_mut_ptr());
+        let p = if f.dt == RDOF_DT_VOICE_SYNC { 0 } else { (f.n & 0x0F).clamp(1, 5) };
+        let lost = if c.net_pos < 0 { 0 } else { (p - c.net_pos).rem_euclid(6) };
+        if lost >= 4 {
+            // a burst whose place already went out as silence (or a stream far off): dropped
+            c.net_dropped += 1;
+            return false;
+        }
+        c.net_gap = 0;
+        for i in 0..lost {
+            // the network lost them: silence in their places keeps the superframe whole
+            if c.qn == QUEUE as c_int {
+                break;
+            }
+            let mut sil = [0u8; BURST_BYTES];
+            let ctl = net_voice_out(c, c.net_pos + i, None, &mut sil);
+            push(c, ctl, true, &sil);
+            c.net_filled += 1;
+        }
+        c.net_pos = (p + 1) % 6;
+        if c.net_shift > 0 && c.net_started && c.qn > NET_PREBUFFER as c_int && rdof_jb_silent(&f.burst) {
+            // ahead of the prebuffer after late bursts: a silent burst dropped to catch up
+            c.net_shift -= 1;
+            c.net_trimmed += 1;
+            return true;
+        }
+        control = net_voice_out(c, p, Some(&f.burst), &mut out);
     } else {
         c.net_dropped += 1; // data and control blocks from the network: not carried here
         return false;
@@ -984,6 +1044,21 @@ fn ch_burst(t: &mut T3rf, ch: c_int, control: &mut u8, out: &mut Burst) -> c_int
         return OUT_TRAFFIC;
     } else if c.net_started && c.qn == 0 {
         c.net_started = c.net; // an underrun mid stream: it carries on as bursts come
+        if c.net && c.net_regen_on && c.net_pos >= 0 && c.net_gap < NET_GAP_MAX {
+            // a late burst: silence in its place, and the stream runs a burst behind (the late one keeps its
+            // voice); past NET_SHIFT_MAX the late one is dropped when it comes
+            let p = c.net_pos;
+            *control = net_voice_out(c, p, None, out);
+            if c.net_shift < NET_SHIFT_MAX {
+                c.net_shift += 1;
+            } else {
+                c.net_pos = (p + 1) % 6;
+            }
+            c.net_gap += 1;
+            c.net_late += 1;
+            c.tx_traffic += 1;
+            return OUT_TRAFFIC;
+        }
     }
     if c.open && c.hang {
         // 361-1 5.2.1.4: in the call hang time the BS "shall maintain the channel in the Busy state by transmitting
@@ -1222,3 +1297,4 @@ static LAYOUTS: [Layout; 6] = layouts![
 pub extern "C" fn rdof_t3rf_layout(i: usize) -> *const Layout {
     LAYOUTS.get(i).map_or(core::ptr::null(), |l| l as *const Layout)
 }
+

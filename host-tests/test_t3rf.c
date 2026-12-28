@@ -718,6 +718,87 @@ static void test_hang(void)
     rdof_t3rf_close(&t, ch);
 }
 
+/* Network voice with gaps: a burst the network lost goes out as silence in its place, and a late one as silence
+ * with the stream a burst behind after it, never an idle burst mid call (the radio would end the call there). */
+static void net_burst(rdof_t3rf_t *t, int ch, int p)
+{
+    rdof_frame_t f;
+    memset(&f, 0, sizeof f);
+    if (p < 0) {
+        uint8_t lc9[9];
+        rdof_group_lc(9990001, 91, true, 0, lc9);
+        rdof_lc_burst(lc9, RDOF_DT_VOICE_LC_HEADER, CC, rdof_data_sync(RDOF_BS_VOICE), f.burst);
+        f.dt = RDOF_DT_VOICE_LC_HEADER;
+    } else {
+        f.dt = p ? RDOF_DT_VOICE : RDOF_DT_VOICE_SYNC, f.n = p;
+        rdof_silence_burst(p, CC, true, NULL, f.burst);
+    }
+    rdof_t3rf_net(t, ch, &f);
+}
+
+/* What the channel airs next, n bursts: 0-5 the voice position, 9 the header, -1 anything else. */
+static void net_pull(rdof_t3rf_t *t, int ch, int64_t *k, int n, int *got)
+{
+    uint8_t control, out[33];
+    for (int i = 0; i < n; i++, *k += 2) {
+        rdof_t3rf_out_t o = rdof_t3rf_ch_next(t, ch, *k, &control, out);
+        got[i] = o != RDOF_T3RF_TRAFFIC                         ? -1
+                 : control == 0x20                              ? 0
+                 : control == (RDOF_SYNC_DATA | RDOF_DT_VOICE_LC_HEADER) ? 9
+                 : control & RDOF_SYNC_DATA                     ? -1
+                                                                : control & 0x0F;
+    }
+}
+
+static void test_net_gaps(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 5000;
+    int got[16];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+
+    rdof_t3rf_open(&t, ch, 9990001, 91, true, 0);
+    net_burst(&t, ch, -1);
+    const int lost[] = {0, 1, 2, 4, 5, 0, 1}; /* D lost */
+    for (int i = 0; i < 7; i++)
+        net_burst(&t, ch, lost[i]);
+    net_pull(&t, ch, &k, 9, got);
+    const int want1[] = {9, 0, 1, 2, 3, 4, 5, 0, 1};
+    CHECK(!memcmp(got, want1, sizeof want1) && t.ch[ch].net_filled == 1,
+          "a lost burst: silence in its place: %d %d %d %d %d %d %d %d %d", got[0], got[1], got[2], got[3], got[4],
+          got[5], got[6], got[7], got[8]);
+    rdof_t3rf_close(&t, ch);
+
+    rdof_t3rf_open(&t, ch, 9990001, 91, true, 0);
+    net_burst(&t, ch, -1);
+    for (int p = 0; p < 3; p++)
+        net_burst(&t, ch, p);
+    net_pull(&t, ch, &k, 5, got);
+    const int want2[] = {9, 0, 1, 2, 3};
+    CHECK(!memcmp(got, want2, sizeof want2) && t.ch[ch].net_late == 1,
+          "dry before D: silence in D's place: %d %d %d %d %d", got[0], got[1], got[2], got[3], got[4]);
+    for (int p = 3; p < 7; p++)
+        net_burst(&t, ch, p % 6);
+    net_pull(&t, ch, &k, 4, got);
+    const int want3[] = {4, 5, 0, 1};
+    CHECK(!memcmp(got, want3, sizeof want3) && t.ch[ch].net_shift == 1 && t.ch[ch].net_dropped == 0,
+          "the late D keeps its voice, a burst on: %d %d %d %d", got[0], got[1], got[2], got[3]);
+    rdof_t3rf_close(&t, ch);
+
+    rdof_t3rf_open(&t, ch, 9990001, 91, true, 0);
+    net_burst(&t, ch, -1);
+    for (int p = 0; p < 3; p++)
+        net_burst(&t, ch, p);
+    net_pull(&t, ch, &k, 4 + RDOF_T3RF_NET_GAP_MAX + 2, got);
+    bool ok = got[3] == 2;
+    for (int i = 4; i < 4 + RDOF_T3RF_NET_GAP_MAX; i++)
+        ok = ok && got[i] >= 0;
+    ok = ok && got[4 + RDOF_T3RF_NET_GAP_MAX] == -1 && got[5 + RDOF_T3RF_NET_GAP_MAX] == -1;
+    CHECK(ok, "a stream gone quiet: %d silences, then idle", RDOF_T3RF_NET_GAP_MAX);
+    rdof_t3rf_close(&t, ch);
+}
+
 int main(void)
 {
     test_layouts();
@@ -728,6 +809,7 @@ int main(void)
     test_hang();
     test_tscc();
     test_rc();
+    test_net_gaps();
     test_split(true);
     test_split(false);
     printf("%s\n", fails ? "trunkrf: FAILED" : "trunkrf: ok");

@@ -1797,8 +1797,17 @@ called about one slot plus the TX lead ahead of air: the controller decides a sl
 - packet data (3.16): data headers and blocks repeated the same way; the unit counts each message
   (`rdof_t3_rx_data`) and, when the site is a party, hands the bursts to its `data` hook instead of the uplink; the
   site's own data goes on the queue with `rdof_t3rf_data` (`rdof_t3rf_room` says how much fits);
-- network bursts for the channel's call (from the mqtt-net downlink, after a 240 ms prebuffer) queued the same way,
-  unless RF holds the channel;
+- network bursts for the channel's call (from the mqtt-net downlink or the BrandMeister login, after a 240 ms
+  prebuffer) queued the same way, unless RF holds the channel. Gaps never put an idle burst in a call, since the radio
+  ends the call there:
+  - a burst the network lost (its voice position skipped) goes out as silence in its place, so the superframe stays
+    whole (`net_filled`);
+  - a late burst (the queue runs dry mid stream) goes out as silence in its place, and the stream then runs a burst
+    behind, up to `RDOF_T3RF_NET_SHIFT_MAX` (480 ms); past that, the late burst is dropped when it comes
+    (`net_late`). While behind, with more than the prebuffer queued, a silent burst from the network is dropped to
+    catch up (`net_trimmed`);
+  - a stream that stays quiet gets `RDOF_T3RF_NET_GAP_MAX` silences (360 ms), then idle until its terminator or its
+    end;
 - an LC the layer makes itself (voice joined late from RF, with no header heard; network voice without an LC) has
   the call's addresses and its Service Options from `rdof_t3rf_ch_t.so`: Emergency (80h) for an emergency call,
   Broadcast (08h) for an all-call or a broadcast call (361-2 5.3.2.1, 5.3.3.1, table 7.11). The unit sets `so` from
