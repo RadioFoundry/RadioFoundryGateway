@@ -99,7 +99,7 @@ typedef struct {
      * in (361-4 6.4.7.1); 0: never waits */
     uint32_t ps_hold_ms;
     uint8_t payload_le; /* 1: Late_Entry grants on a payload slot itself in its call's gaps (tier3.md 3.22) */
-    uint8_t pad1;
+    uint8_t composite_bm; /* 1: BrandMeister talkgroup calls may take the composite TSCC's slot too (tier3.md 3.19) */
     uint16_t clear_chan; /* P_CLEAR's channel; 0: none named (tier3.md 3.22) */
     uint32_t park_ms;    /* P_PROTECT(ILLEGALLY_PARKED) this long while a new call waits for voice; 0 off (3.22) */
     uint8_t ack_first;   /* 1: a group call from RF: C_ACKD(Message_Accepted) on the TSCC before its grant (3.22) */

@@ -822,6 +822,36 @@ fn network_group_on_composite_tscc() {
     assert_eq!(air.ms[0].state(), t3ms::PAYLOAD, "A's call on TS2 goes on");
 }
 
+/// The same from the BrandMeister login: it doesn't take the TSCC's slot unless composite_brandmeister allows it (a
+/// busy talkgroup's overs could hold the TSCC for minutes, with no Aloha, access or registration meanwhile); it waits
+/// for a payload channel and the TSCC stays the control channel.
+#[test]
+fn brandmeister_group_on_composite_tscc() {
+    for allow in [false, true] {
+        let mut s = site_with(|c| {
+            c.composite = 1;
+            c.composite_bm = allow as u8;
+        });
+        let mut p = Policy::default_open();
+        p.wide_tg = IdSet::of(&[(TG, TG)]);
+        s.policy_set(&p);
+        s.set_link(true);
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001, &[8], &[1]), ms(1002, &[TG], &[1])], T0);
+        register_all(&mut air, &mut log);
+        reg_tg(&mut air, &mut log, 1, TG);
+        let now = air.now();
+        air.ms[0].act(t3ms::DO_GROUP, 8, 20_000, 0, now);
+        assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD && a.ms[0].status().ch == 1));
+        let now = air.now();
+        air.site.net_group_in(77, 5555, TG, F_FROM_BM, now);
+        let follows = air.until(3000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD);
+        assert_eq!(follows, allow, "B follows it on the TSCC's slot only when allowed");
+        assert_eq!(log.of(EV_CH_OPEN).iter().any(|e| e.stream == 77 && e.ch == 0), allow);
+        assert_eq!(air.ms[0].state(), t3ms::PAYLOAD, "A's call on TS2 goes on");
+    }
+}
+
 /// A network group call with no channel free waits `net_queue_s` (2 s) in the queue, then is dropped (congestion,
 /// SYSbusy in the queue event); with net_queue_s 0 it's dropped at once. A static talkgroup is carried with no member
 /// here (tier3.md 3.14); one nobody wants isn't.

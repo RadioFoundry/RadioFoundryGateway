@@ -76,6 +76,7 @@ const SERVICES_KEYS: &[&[u8]] = &[
     b"duplex",
     b"composite_tscc",
     b"composite_late_entry",
+    b"composite_brandmeister",
     b"payload_late_entry",
     b"illegally_parked_s",
     b"clear_lpcn",
@@ -547,6 +548,7 @@ impl<'a> Cx<'a> {
                 || !self.bool_of(sv, c"duplex", p, &mut cfg.duplex)
                 || !self.bool_of(sv, c"composite_tscc", p, &mut cfg.composite)
                 || !self.bool_of(sv, c"composite_late_entry", p, &mut cfg.composite_le)
+                || !self.bool_of(sv, c"composite_brandmeister", p, &mut cfg.composite_bm)
                 || !self.bool_of(sv, c"payload_late_entry", p, &mut cfg.payload_le)
                 || !self.ms_in(sv, c"illegally_parked_s", p, 0.0, 60.0, &mut cfg.park_ms)
                 || !self.u16_in(sv, c"clear_lpcn", p, 0, 4095, &mut cfg.clear_chan)
