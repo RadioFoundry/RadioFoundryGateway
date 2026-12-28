@@ -53,10 +53,11 @@ for l in log log2 log3; do
     check $l "its slot grid from its own status" "the grid from GET_STATUS"
     check $l "carrier 1 (modem): trunk slot [0-9]* is its slot" "the modem's slots placed on the trunk's"
     check $l "sim-hat: 1 key-ups, 1 unkeys, 0 watchdog drops" "one key-up held all run, unkeyed as it ends"
-    # (a loaded machine may skip a slot or be a slot late now and then; none may stay off its slot)
+    # (a loaded machine may skip a slot or be a slot late now and then; none may stay off its slot). Idle TS1 slots
+    # left for the AT aren't written: the 16 s run writes about 390
     grep "carrier 1 (modem): [0-9]* written, .* grids" "$D/$l" | sed 's/.*(modem): //' | awk -v l=$l '
         { n = 1; w = $1; ok = $3; off = $7 + $9 + $11; g = $17; print l ": " $0 }
-        END { if (!n || w < 400 || ok + 12 < w || off > w / 100) { print "FAIL: " l ": bursts not on their slots"; exit 1 } }' || fail=1
+        END { if (!n || w < 300 || ok + 12 < w || off > w / 100) { print "FAIL: " l ": bursts not on their slots"; exit 1 } }' || fail=1
     # every CSBK sent on the TSCC decodes off the air
     grep -A1 "(modem): sent TS1" "$D/$l" | awk -v l=$l '
         /sent TS1/ { s = $7 } /decoded TS1/ { n++; if ($9 + 4 < s || $13 > 0 || s < 50) bad = 1 }

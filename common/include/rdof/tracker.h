@@ -116,6 +116,7 @@ typedef struct {
     rdof_slot_state_t slots[2];
     int mode; /* 0 = none yet, 1 = DMR, 2 = idle */
     double last_activity;
+    double trunked_at; /* a Tier III control channel's C_ALOHA / C_BCAST last heard, 0 = never */
 } rdof_tracker_t;
 
 #if RDOF_FEATURE_TRACKER

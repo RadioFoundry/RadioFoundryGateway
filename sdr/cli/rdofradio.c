@@ -5284,9 +5284,11 @@ static double trunk_tx_lo(void) { return R.tx_lo; }
 static void on_burst(void *ctx, int c, const rdof_sdr_burst_t *b, double t)
 {
 #ifdef RDOF_TIER3
-    if (rdofradio_t3_on()) /* carrier 1's inbound (the TSCC's), carrier 2's */
+    if (rdofradio_t3_on()) { /* carrier 1's inbound (the TSCC's), carrier 2's */
         rdofradio_t3_heard(c, b, rdof_sdr_rx_correction_at(&R.rx, c, b->position + RDOF_AFC_AT) + b->freq_offset_hz -
                                      xtal_base_hz(c));
+        R.rx.trackers[c].trunked_at = t; /* our own Aloha goes out, never in: the tracker names Tier III CSBKs */
+    }
 #endif
     pthread_mutex_lock(&BT.mu);
     if (BT.active && c == BT.heard_ch)
@@ -8820,7 +8822,12 @@ static void mm_heard(int slot, uint8_t control, const uint8_t *burst, int rssi)
     rdof_burst_t b;
     rdof_modem_burst(control, burst, rdof_radio_rssi(&R.radio, rssi, f, &dbm) ? (double)dbm : NAN, cc, slot, &b);
     MT.freq_hz = f;
-    rdof_tracker_feed(&MT, &b, wall_s());
+    const double now = wall_s();
+#ifdef RDOF_TIER3
+    if (hat_on) /* our own Aloha goes out, never in: the tracker names Tier III CSBKs */
+        MT.trunked_at = now;
+#endif
+    rdof_tracker_feed(&MT, &b, now);
     mm_heard_n++;
 }
 
