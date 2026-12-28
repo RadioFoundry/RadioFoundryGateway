@@ -152,6 +152,7 @@ pub struct T3rfCh {
     pub net_filled: u32,  // silences in place of bursts the network lost
     pub net_late: u32,    // silences aired where a burst was late
     pub net_trimmed: u32, // silent bursts dropped to catch up
+    pub gw: bool, // a gateway's call (rdof_t3rf_gw): the outbound is the network's, the inbound only goes up
 }
 
 /// rdof_t3rf_io_t
@@ -480,6 +481,7 @@ pub unsafe extern "C" fn rdof_t3rf_open(
         c.warmup = warmup.max(0);
         c.hang = false;
     }
+    c.gw = false; // a new call on it: its own owner says
     c.open = true;
     c.src = src;
     c.dst = dst;
@@ -491,6 +493,7 @@ fn close(t: &mut T3rf, ch: c_int) {
     let Some(c) = channel(t, ch) else { return };
     flush(c);
     c.duplex = false;
+    c.gw = false;
     c.so = 0;
     c.hang = false;
     c.open = false;
@@ -514,6 +517,17 @@ pub unsafe extern "C" fn rdof_t3rf_duplex(t: *mut T3rf, ch: c_int, on: bool) -> 
     match channel(&mut *t, ch) {
         Some(c) => {
             c.duplex = on;
+            true
+        }
+        None => false,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3rf_gw(t: *mut T3rf, ch: c_int, on: bool) -> bool {
+    match channel(&mut *t, ch) {
+        Some(c) => {
+            c.gw = on;
             true
         }
         None => false,
@@ -661,7 +675,9 @@ unsafe fn payload_rx(io: &T3rfIo, c: &mut T3rfCh, k: i64, b: &RdofBurst, rssi: c
             return;
         }
         if b.dt == RDOF_DT_VOICE_LC_HEADER {
-            rf_takes(c);
+            if !c.gw {
+                rf_takes(c);
+            }
             let fresh = !c.rf;
             c.rf = true;
             c.rf_src = if lc.src_id >= 0 { lc.src_id as u32 } else { c.src };
@@ -671,7 +687,9 @@ unsafe fn payload_rx(io: &T3rfIo, c: &mut T3rfCh, k: i64, b: &RdofBurst, rssi: c
             c.rf_regen_on = true;
             c.rf_last = k;
             rdof_duplex_lc_burst(lc.raw.as_ptr(), RDOF_DT_VOICE_LC_HEADER, c.cc, out.as_mut_ptr());
-            push(c, RDOF_SYNC_DATA | RDOF_DT_VOICE_LC_HEADER as u8, false, &out);
+            if !c.gw {
+                push(c, RDOF_SYNC_DATA | RDOF_DT_VOICE_LC_HEADER as u8, false, &out);
+            }
             if fresh {
                 activity(io, c, k, HEADER);
             }
@@ -682,7 +700,9 @@ unsafe fn payload_rx(io: &T3rfIo, c: &mut T3rfCh, k: i64, b: &RdofBurst, rssi: c
             return; // a terminator of nothing heard
         }
         rdof_duplex_lc_burst(lc.raw.as_ptr(), RDOF_DT_TERMINATOR_WITH_LC, c.cc, out.as_mut_ptr());
-        push(c, RDOF_SYNC_DATA | RDOF_DT_TERMINATOR_WITH_LC as u8, false, &out);
+        if !c.gw {
+            push(c, RDOF_SYNC_DATA | RDOF_DT_TERMINATOR_WITH_LC as u8, false, &out);
+        }
         up(io, c, b.dt, 0, &out, false);
         activity(io, c, k, TERM);
         c.rf = false;
@@ -698,7 +718,9 @@ unsafe fn payload_rx(io: &T3rfIo, c: &mut T3rfCh, k: i64, b: &RdofBurst, rssi: c
     let mut late = false;
     if !c.rf_regen_on {
         // late entry: the channel's call
-        rf_takes(c);
+        if !c.gw {
+            rf_takes(c);
+        }
         c.rf_src = c.src;
         c.rf_dst = c.dst;
         c.rf_group = c.group;
@@ -711,7 +733,9 @@ unsafe fn payload_rx(io: &T3rfIo, c: &mut T3rfCh, k: i64, b: &RdofBurst, rssi: c
     c.rf_last = k;
     let control = if b.dt == RDOF_DT_VOICE_SYNC { SYNC_AUDIO } else { (b.n & 0x0F) as u8 };
     rdof_voice_regen_burst(&mut c.rf_regen, control, b.burst.as_ptr(), out.as_mut_ptr());
-    push(c, control, false, &out);
+    if !c.gw {
+        push(c, control, false, &out);
+    }
     if late || b.dt == RDOF_DT_VOICE_SYNC {
         activity(io, c, k, VOICE); // and once a superframe: the controller's talker is still there
     }
@@ -794,7 +818,7 @@ fn net_voice_out(c: &mut T3rfCh, p: c_int, burst: Option<&Burst>, out: &mut Burs
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFrame) -> bool {
     let Some(c) = channel(&mut *t, ch) else { return false };
-    if !c.open || c.rf || c.close_after {
+    if !c.open || (c.rf && !c.gw) || c.close_after {
         c.net_dropped += 1;
         return false;
     }
@@ -909,7 +933,7 @@ pub unsafe extern "C" fn rdof_t3rf_tick(t: *mut T3rf, k: i64) {
     for i in 0..2 * t.ncarriers {
         let Some(c) = channel(t, i) else { continue };
         if c.rf && k - c.rf_last > LOST_K {
-            if c.rf_regen_on && !c.duplex {
+            if c.rf_regen_on && !c.duplex && !c.gw {
                 // the talker went without its terminator: the site sends one (the call hang time follows,
                 // 361-1 5.2.1.4)
                 let mut out = [0u8; BURST_BYTES];
@@ -1046,7 +1070,7 @@ fn ch_burst(t: &mut T3rf, ch: c_int, control: &mut u8, out: &mut Burst) -> c_int
         return OUT_TRAFFIC;
     } else if c.net_started && c.qn == 0 {
         c.net_started = c.net; // an underrun mid stream: it carries on as bursts come
-        if c.net && c.net_regen_on && c.net_pos >= 0 && c.net_gap < NET_GAP_MAX {
+        if c.net && c.net_regen_on && c.net_pos >= 0 && (c.net_gap < NET_GAP_MAX || c.gw) {
             // a late burst: silence in its place, and the stream runs a burst behind (the late one keeps its
             // voice); past NET_SHIFT_MAX the late one is dropped when it comes
             let p = c.net_pos;

@@ -1249,11 +1249,15 @@ The call is an individual voice call on one payload channel, in aligned timing:
   (20 ms, 8 kHz) and sent by RTP: G.711 (PCMU or PCMA as the far end chose), 20 ms a packet, after a 60 ms
   start buffer; silence fills the gaps.
 - The line's voice goes to the MS. RTP's G.711 is decoded, coded by the vocoder, and sent on the channel's
-  outbound as a voice call from PSTNI to the MS (the voice LC header, superframes, the terminator) while the line's
-  level is over `vox_dbfs`, with 800 ms of hang. That level is the VOX: a quiet line sends nothing.
-- Half duplex: the radio layer gives the outbound to the MS's inbound while it transmits (RF beats the network,
-  9.2), so the MS hears the line only between its transmissions. Both audio paths run all the time; only the
-  channel's rule takes turns.
+  outbound as a voice call from PSTNI to the MS: one voice LC header, then superframes with the embedded LC from
+  answer to clear, and the terminator at the end. A quiet line goes out as its quiet audio; when RTP stops, the
+  radio layer fills silence. The outbound never drops, so the MS stays on the channel through the far end's pauses
+  (TV_Inactive) and an MS that returns late enters from the embedded LC.
+- With `vox` on, the line keys the outbound only while its level is over `vox_dbfs`, with 800 ms of hang: a voice
+  call per talkspurt, the call hang time's terminators between them (361-1 5.2.1.4).
+- The channel is a gateway's call in the radio layer (`rdof_t3rf_gw`): the MS's inbound goes up to the line and
+  isn't repeated, and the MS's voice doesn't take the outbound (RF doesn't beat the network here, 9.2). The MS
+  hears the line between its own transmissions; the line hears the MS whenever it transmits.
 - No hang time ends a phone call: it ends on the MS's P_MAINT DISCON, the line's BYE, the call timer
   (`call_s`, T_MS-LINE_TIMER), or the site's own clear.
 - C_BCAST CallTimer_Parms (table 7.70) carries T_MS-LINE_TIMER (table A.5) when `phone` is on.
@@ -1318,7 +1322,8 @@ Under the `tier3` app:
 | `ms` | 0-16776415 | 0 | the MS a call from the line that names none goes to; 0: the caller dials one (3.23.2) |
 | `call_s` | 0-4094 | 300 | the call timer (T_MS-LINE_TIMER); 0: the individual call's (3.8), none broadcast |
 | `ring_s` | 5-120 | 45 | how long the site waits for the far end to answer |
-| `vox_dbfs` | -90 to -10 | -50 | the line's level that keys the channel |
+| `vox` | true, false | false | the line keys the outbound only while it talks (3.23.3); false: the outbound runs for the whole call |
+| `vox_dbfs` | -90 to -10 | -50 | with `vox`: the line's level that keys the outbound |
 | `max_calls` | 1-4 | 1 | calls at once: each takes a payload channel, two RTP ports and a vocoder session |
 
 `enabled`, `call_s` and `ring_s` are the controller's (`rdof_t3cfg_apply`, the manager's `cfg` may carry them);
@@ -1377,12 +1382,10 @@ slot"; 6.6.1.6.1; 6.6.2.1 c: "the corresponding full duplex gateways"). What it 
   the other outbound slot. A line call takes one inbound and one outbound slot, so an offset carrier carries two
   duplex line calls, or one MS-to-MS duplex call (3.13). The TSCC's carrier stays aligned. The controller marks the
   carrier offset while a duplex call holds it, as 3.13 does.
-- **The site.** A duplex phone pend and channel (`F_DUPLEX` with `phone`); no PTT turn-taking: the line's voice
-  goes out continuously (a voice LC header at the start, superframes until the end, no VOX, or VOX with silence
-  frames); the MS's goes in continuously.
+- **The site.** A duplex phone pend and channel (`F_DUPLEX` with `phone`); the line's voice goes out as it does
+  now (3.23.3); the MS's goes in continuously.
 - **The radio layer.** `rdof_t3rf_duplex` on the carrier (it exists for 3.13): the MS's inbound read from the
-  other slot, and the "RF beats the network" rule lifted on the outbound slot the line uses, since the MS's own
-  transmission is on the other slot.
+  other slot. The gateway's call (`rdof_t3rf_gw`) already keeps the outbound the line's.
 - **The line.** Nothing new: both audio paths and the vocoder's encoder and decoder already run at once. Two duplex
   calls at once need two vocoder channels (a second channel per call, or a server's PKT_CHANNEL field) and two
   SIP dialogs.
@@ -1462,7 +1465,7 @@ in table 6.5 and the off-air captures), `par` (`a`, `b`, `ab`), `area_bits` (1..
 | `broadcast` | object | section 3.2 | `adjacent_s`, `chan_freq_s`, `local_time_s`, `call_timers_s`, `vote_now_s`, `ann_tscc_s` (0 = off, else 1-600 s; the last three off by default, section 3.11); `vote_blk` (2-10 TDMA frames, 6): VOTE_BLK after a Vote_Now; `priority` (0-7, 0): the site's priority for the Radiated Preference Strategy (table 6.81: 1 highest, 7 lowest, 0 non-preferred), sent as the confirmed priority with each neighbor and in `info` (section 3.11). Local settings: the manager's `cfg` doesn't carry them |
 | `services` | object | | `emergency_preempt` (bool, false): clear a running call for a waiting emergency (section 3.9); `power_save` (0-7, 0): the largest PowerSave_RQ granted, 0 none; `power_save_awake_s` (0.1-60, 1); `power_save_group_hold_s` (0-10, 2): how long a group call waits for its sleeping members' wake frame (section 3.11); `mass_reg_at_start_s` (0-200000, 0): a mass re-registration at start within this time (section 3.11); `hibernate_s` (0 or 1-300, 0): T_BS_Inactive of the asynchronous TSCC, 0 never (section 3.12); `duplex` (bool, false): full-duplex individual calls (section 3.13); `composite_tscc` (bool, false): the TSCC's slot carries a call when no payload channel is free (section 3.19); `composite_late_entry` (bool, false): while that slot is lent, Late_Entry grants as P_GRANTs on it in its call's hang time (section 3.19); `composite_brandmeister` (bool, false): BrandMeister talkgroup calls may take that slot too (section 3.19); `payload_late_entry` (bool, false), `illegally_parked_s` (0-60, 0), `clear_lpcn` (0-4095, 0), `ack_before_grant` (bool, false), `ack_before_grant_gap_s` (0-2, 0.12): field-site behaviors on a payload channel (section 3.22); `transmit_interrupt` (bool, false): payload interrupt, ALS termination and the call timer de-key (section 3.20); `ip_address_upload` (bool, false): packet data to IPI uploads the IP address first (section 3.16), and IP connection advice at registration is offered (section 3.4; off, it gets IP_Connection_failed). Local settings only for now; the manager's `cfg` doesn't carry them |
 | `auth` | `off`, `registration`, `required` | `off` | MS authentication (section 3.14): challenge MSs with a key at registration, or every MS. Local settings only; the manager's `cfg` doesn't carry it |
-| `phone` | object | none | phone calls through PSTNI (section 3.23.6): `sip` (the account: `server`, `user`, `password` ...), `vocoder` (`host:port`), `ms`, `call_s`, `ring_s`, `vox_dbfs`, `max_calls`, `enabled` |
+| `phone` | object | none | phone calls through PSTNI (section 3.23.6): `sip` (the account: `server`, `user`, `password` ...), `vocoder` (`host:port`), `ms`, `call_s`, `ring_s`, `vox`, `vox_dbfs`, `max_calls`, `enabled` |
 
 Checks (refusals name the key): exactly one `tscc` carrier; every carrier's `out` on a device that transmits and its
 `in` on a device that receives; the TSCC carrier's `in` and `out` on one full-duplex SDR, every carrier's `in` on that SDR, another carrier's `out` on

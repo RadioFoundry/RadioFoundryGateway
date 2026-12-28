@@ -24,7 +24,7 @@ use crate::t3cfg::{rdof_t3cfg_check, rdof_t3cfg_site};
 use crate::t3pdnet::{NetData, PdNet, HELD, RESULT_DELIVERED, RESULT_NO_RESPONSE, RESULT_UNCONFIRMED};
 use crate::t3rf::{
     rdof_t3rf_block_burst, rdof_t3rf_burst_block, rdof_t3rf_channel, rdof_t3rf_close, rdof_t3rf_control,
-    rdof_t3rf_data, rdof_t3rf_duplex, rdof_t3rf_init, rdof_t3rf_net, rdof_t3rf_net_end, rdof_t3rf_open,
+    rdof_t3rf_data, rdof_t3rf_duplex, rdof_t3rf_gw, rdof_t3rf_init, rdof_t3rf_net, rdof_t3rf_net_end, rdof_t3rf_open,
     rdof_t3rf_rc, rdof_t3rf_room, rdof_t3rf_rx, rdof_t3rf_slot, rdof_t3rf_split_pump, rdof_t3rf_tick, T3rf,
     T3rfIo, T3rfSplit, WARMUP,
 };

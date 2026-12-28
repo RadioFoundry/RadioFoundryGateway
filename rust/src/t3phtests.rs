@@ -390,3 +390,24 @@ fn line_timer() {
     let end = log.phone_op(PH_END).expect("the line timer ends it");
     assert_eq!((end.r#ref, end.why), (r, CLOSE_TIMER));
 }
+
+/// An MS that left its phone call for the TSCC (it lost the payload) and asks for PSTNI again is granted back to
+/// its call, on the same channel.
+#[test]
+fn ms_back_on_the_tscc_rejoins_its_call() {
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    let r = air.site.phone_call(1002);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD), "the call goes on");
+    let ch = air.ms[1].ch();
+    let rand = Rand { service_options: 0, proxy: false, dep: 0, service_kind: 0, target: PSTNI, source: 1002 };
+    air.site.rx_pdu(0, DT_CSBK, &rand.encode());
+    let out = tscc_out(&mut air, &mut log, 500);
+    let g: Vec<Grant> = csbks(&out).filter_map(Grant::decode).filter(|g| g.target == 1002).collect();
+    assert!(!g.is_empty(), "a PV_GRANT back to its call");
+    assert!(g.iter().all(|g| g.op == OP_PV_GRANT && g.source == PSTNI), "{g:?} (ch {ch})");
+    assert!(acks(&out, 1002).is_empty(), "no refusal");
+    air.site.phone_end(r);
+}

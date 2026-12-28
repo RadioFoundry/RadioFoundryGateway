@@ -67,7 +67,7 @@ const BROADCAST_KEYS: &[&[u8]] = &[
     b"priority",
 ];
 const PHONE_KEYS: &[&[u8]] =
-    &[b"enabled", b"sip", b"vocoder", b"ms", b"call_s", b"ring_s", b"vox_dbfs", b"max_calls"];
+    &[b"enabled", b"sip", b"vocoder", b"ms", b"call_s", b"ring_s", b"vox", b"vox_dbfs", b"max_calls"];
 const SIP_KEYS: &[&[u8]] = &[
     b"server", b"port", b"domain", b"user", b"auth_user", b"password", b"local_port", b"rtp_port", b"register_s",
     b"codec",
@@ -966,7 +966,12 @@ impl Cx<'_> {
         {
             return false;
         }
+        let mut vox_on = 0u8;
+        if !self.bool_of(ph, c"vox", p, &mut vox_on) {
+            return false;
+        }
         (o.register_s, o.ms, o.vox_dbfs, o.calls) = (reg as u32, ms as u32, vox as i8, calls as u8);
+        o.vox = vox_on != 0;
         if o.rtp_port & 1 != 0 || u32::from(o.rtp_port) + 2 * u32::from(o.calls) > 65536 {
             return self.fail(&[S(spath), S(b".rtp_port: even, RTCP takes the next, each call after it two more")]);
         }

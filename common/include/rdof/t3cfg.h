@@ -48,7 +48,7 @@ bool rdof_t3cfg_plan(const struct rdof_plan *p, int unit, rdof_t3_cfg_t *cfg, rd
 typedef struct {
     bool on;
     uint8_t codec;    /* the RTP payload type offered first: 0 PCMU, 8 PCMA */
-    int8_t vox_dbfs;  /* the line's level that keys the channel */
+    int8_t vox_dbfs;  /* with vox: the line's level that keys the channel */
     uint8_t calls;    /* calls at once, 1 to RDOF_T3PHONE_CALLS ("max_calls", 1) */
     uint16_t port;         /* the SIP server's (5060) */
     uint16_t sip_port;     /* ours (5060) */
@@ -58,6 +58,7 @@ typedef struct {
     uint32_t ms; /* a call from the line naming no MS goes to it; 0: the caller dials one, then # */
     uint32_t server_ip, vocoder_ip, local_ip;
     char server[64], domain[64], user[32], auth_user[32], password[64], vocoder[64];
+    bool vox; /* the line keys the channel only while it talks (vox_dbfs); false: the call's outbound runs throughout */
 } rdof_t3phone_cfg_t;
 
 /* The plan's trunked site's line (unit -1: the plan's one) into o; o->on false when it has none. False with err set:
