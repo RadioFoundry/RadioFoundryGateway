@@ -100,6 +100,13 @@ pub mod t3fetch;
 pub mod t3hat;
 #[cfg(all(feature = "t3", not(feature = "t3_no_alone")))]
 pub mod t3soft;
+// phone calls' line side (tier3.md 3.23): G.711, the SIP user agent, the network vocoder's client
+#[cfg(feature = "t3")]
+pub mod g711;
+#[cfg(feature = "t3")]
+pub mod sip;
+#[cfg(feature = "t3")]
+pub mod vocoder;
 #[cfg(feature = "t3")]
 pub mod t3auth;
 #[cfg(feature = "t3")]

@@ -100,8 +100,8 @@ fn a_radio_dials_the_pstn() {
         let r = rand.expect("its C_RAND");
         assert_eq!((r.service_kind, r.proxy, r.source), (SK_IND_VOICE, proxy, 1001), "table 6.40");
         let a = ahoy.expect("C_AHOY from PSTNI");
-        let want =
-            Ahoy { appended: u8::from(proxy), service_kind: SK_IND_VOICE, target: 1001, source: PSTNI, ..Default::default() };
+        let (appended, service_kind) = (u8::from(proxy), SK_IND_VOICE);
+        let want = Ahoy { appended, service_kind, target: 1001, source: PSTNI, ..Default::default() };
         assert_eq!(a, want, "table 6.41");
         let e = log.phone_op(PH_DIAL).expect("the digits passed on");
         assert_eq!((e.src, e.dst, e.text()), (1001, PSTNI, core::str::from_utf8(digits).unwrap()));
