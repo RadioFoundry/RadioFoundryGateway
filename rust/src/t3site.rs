@@ -84,7 +84,7 @@ mod park;
 #[path = "t3phone.rs"]
 mod phone;
 pub use phone::{
-    bcd_blocks, bcd_digits, rdof_t3_phone_call, rdof_t3_phone_end, rdof_t3_phone_progress, rdof_t3_phone_ready,
+    bcd_blocks, bcd_digits, rdof_t3_phone_call, rdof_t3_phone_cli, rdof_t3_phone_end, rdof_t3_phone_progress, rdof_t3_phone_ready,
     DIGITS_MAX, EV_PHONE, LINE_ANSWERED, LINE_REJECTED, LINE_RINGING, PH_ALERTING, PH_CANCEL, PH_CONNECT, PH_DIAL,
     PH_END, PH_FAILED,
 };

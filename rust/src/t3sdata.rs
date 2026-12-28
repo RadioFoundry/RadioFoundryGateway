@@ -1359,20 +1359,21 @@ impl Site {
         }
     }
 
-    /// A diverted address to a caller (SD_NOTICE): source MSI or GPI, blocks the Address Format. False when
-    /// no transaction is free.
-    pub(super) fn sd_notice(&mut self, caller: u32, source: u32, blocks: &Blocks) -> bool {
+    /// A download that asks no answer (SD_NOTICE: Supplementary_Flag 1, UDT Response 0) to ms from source: a
+    /// diverted address to a caller (source MSI or GPI, the Address Format), or a line call's caller number ahead
+    /// of its C_AHOY (source PSTNI, BCD, table 6.33). False when no transaction is free.
+    pub(super) fn sd_notice(&mut self, ms: u32, source: u32, blocks: &Blocks, format: u8, pad: u8) -> bool {
         let Some(i) = self.sd_free() else { return false };
         self.sd.sds[i] = Sd {
             used: true,
             what: SD_NOTICE,
             state: S_GROUP,
-            value: FMT_ADDRESS,
+            value: format,
             tries: FINAL_REPEATS as u8,
             src: source,
-            dst: caller,
+            dst: ms,
             blocks: *blocks,
-            head: UdtHead { blocks: blocks.n, ..Default::default() },
+            head: UdtHead { blocks: blocks.n, pad_nibble: pad, ..Default::default() },
             next_ms: self.now,
             ..Default::default()
         };

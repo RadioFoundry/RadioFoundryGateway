@@ -420,9 +420,10 @@ void rdof_t3_withdraw(rdof_t3_site_t *s, bool off);
    talkgroup: a selective clear from its voice payload channel, 6.6.2.3.1.8; false when it's on none) */
 bool rdof_t3_command(rdof_t3_site_t *s, const char *cmd, uint32_t arg1, uint32_t arg2);
 /* Phone calls (tier3.md 3.23): whether the line can take calls now; a call from the line to MS ms (its ref, for the
-   RDOF_T3_EV_PHONE events that follow); the line's news for an MS's call (RDOF_T3_LINE_*, why for a refusal); the
-   line hung up. */
+   RDOF_T3_EV_PHONE events that follow), with its caller's number sent to the MS first when it's digits (false: not
+   sent); the line's news for an MS's call (RDOF_T3_LINE_*, why for a refusal); the line hung up. */
 void rdof_t3_phone_ready(rdof_t3_site_t *s, bool up);
+bool rdof_t3_phone_cli(rdof_t3_site_t *s, uint32_t ms, const uint8_t *digits, size_t n, int64_t now_ms);
 uint32_t rdof_t3_phone_call(rdof_t3_site_t *s, uint32_t ms, int64_t now_ms);
 void rdof_t3_phone_progress(rdof_t3_site_t *s, uint32_t ref, uint8_t op, uint8_t why, int64_t now_ms);
 void rdof_t3_phone_end(rdof_t3_site_t *s, uint32_t ref, int64_t now_ms);

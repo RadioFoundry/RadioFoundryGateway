@@ -219,6 +219,17 @@ impl Site {
         }
     }
 
+    /// A call from the line: its caller's number to MS ms ahead of the call (table 6.33: a UDT download from
+    /// PSTNI, BCD, Supplementary_Flag 1, no answer asked), so the MS can show who calls. False: not digits, * or #
+    /// (a name, "anonymous"), no line, or no transaction free; the call goes on without it.
+    pub fn phone_cli(&mut self, ms: u32, digits: &[u8]) -> bool {
+        if self.cfg.phone == 0 || digits.is_empty() {
+            return false;
+        }
+        let Some((b, pad)) = bcd_blocks(digits) else { return false };
+        self.sd_notice(ms, PSTNI, &b, crate::t3udt::FMT_BCD, pad)
+    }
+
     /// A call from the line to MS ms: its ref for what follows (EV_PHONE events, phone_end).
     pub fn phone_call(&mut self, ms: u32) -> u32 {
         let r#ref = self.new_stream();
@@ -359,6 +370,12 @@ impl Site {
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3_phone_ready(s: *mut Site, up: bool) {
     (*s).phone_ready(up);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3_phone_cli(s: *mut Site, ms: u32, digits: *const u8, n: usize, now_ms: i64) -> bool {
+    (*s).now = now_ms;
+    (*s).phone_cli(ms, core::slice::from_raw_parts(digits, n))
 }
 
 #[no_mangle]

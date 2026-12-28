@@ -1222,7 +1222,10 @@ C_ACKD(MS_Alerting)). An MS already on the call's channel gets its grant again.
 
 1. The MS it's for: the To header's user part, then the request-URI's, the first that is an MS ID (1-16776415)
    and isn't the account's own user; else `phone.ms`; else none.
-2. An MS named: the site runs the availability check from PSTNI (C_AHOY, OACSU or FOACSU as `foacsu` says) and
+2. An MS named: the caller's number (the From user part), when it's digits, * and #, goes to the MS first as a UDT
+   download from PSTNI (table 6.33: BCD, Supplementary_Flag 1, no answer asked), so the MS can show who calls;
+   a name or "anonymous" sends none (test: `line_call_sends_the_callers_number`, rust t3phtests). Then the site
+   runs the availability check from PSTNI (C_AHOY, OACSU or FOACSU as `foacsu` says) and
    answers 180 to the line. The MS accepts: a PV_GRANT, target the MS, source PSTNI, and 200 to the line. An MS
    not registered, busy or refusing: the INVITE refused (480, 486 or 603); no free channel: 503. Busy is an MS in an
    individual call, or the caller of any call still live (talking or in its hang): it's on that payload channel and
