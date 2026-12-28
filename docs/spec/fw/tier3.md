@@ -1204,7 +1204,9 @@ Half duplex today; full duplex is designed for (3.23.8). Code: `rust/src/t3phone
    MS uploads C_UDTHU (UDT_Format BCD, 0010b; target PSTNI; SF 1; table 6.35). BCD per B.3.3 and table 7.46: 0-9,
    `*` = 10, `#` = 11, the first digit in the high nibble, the rest DigitNULL (15); Pad_Nibble counts the unused
    nibbles. A damaged or missing upload gets C_NACKD(UDT_CRC, 0x30) (3.15's upload rules).
-4. The site sends C_WACKD and dials: an INVITE to `sip:DIGITS@domain`. It repeats C_WACKD while the line works.
+4. The site sends C_WACKD and dials: an INVITE to `sip:DIGITS@domain`, the MS's ID as the From's display name and
+   in a P-Asserted-Identity (RFC 3325), so a server that trusts the site shows the MS as the caller (test:
+   `a_call_names_its_caller`, rust sip). It repeats C_WACKD while the line works.
 5. The far end rings (180 or 183): C_ACKD(MS_Alerting, 0x46) from PSTNI, local ringing (figure 6.49).
 6. The far end answers (200): a PV_GRANT on a payload channel, target PSTNI, source the MS (table 7.9), twice,
    as an individual call's grant (6.6.2.1.5).
