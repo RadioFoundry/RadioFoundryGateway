@@ -48,12 +48,14 @@ canvas{display:block;width:100%;background:#0b0b10;border-radius:6px}#spec{heigh
 #spec,#wf{touch-action:pan-y;cursor:crosshair}.zoom{float:right}.zoom button{margin:0 0 0 4px;min-width:34px}.zoom button.on{border-color:var(--accent);color:var(--fg)}
 @media (max-width:640px){.w{display:none}}
 .nocap{display:none!important}
+.flt{margin:0 0 8px 8px;padding:3px 8px;width:9em;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+a.id{text-decoration:none}
 </style>
 </head>
 <body>
 <header>
 <div class="top"><h1 id="title">RadioFoundry Gateway</h1><a id="health" class="pill" href="#overview">...</a><span id="clock"></span></div>
-<nav id="nav"><a href="#overview">Overview</a><a href="#heard">Last heard</a><a href="#radios">Radios</a><a href="#network" data-cap="wifi netclock os_clock">Network</a><a href="#settings" data-cap="settings">Settings</a><a href="#maint">Logs &amp; maintenance</a></nav>
+<nav id="nav"><a href="#overview">Overview</a><a href="#heard">Last heard</a><a href="#radios">Radios</a><a href="#site" data-cap="trunk">Trunked site</a><a href="#network" data-cap="wifi netclock os_clock">Network</a><a href="#settings" data-cap="settings">Settings</a><a href="#maint">Logs &amp; maintenance</a></nav>
 </header>
 <main>
 <section data-tab="overview">
@@ -93,6 +95,17 @@ dimmed past its filter's cutoff, and channels that close make one strip.
 <canvas id="wf"></canvas>
 </div>
 <div class="card" id="noradio" hidden><span class="mute">This board runs no radio or SDR.</span></div>
+</section>
+
+<section data-tab="site">
+<div class="card" id="t3_site"></div>
+<div class="card"><h2>Registered radios <small id="t3_nreg"></small></h2><div class="wrap" id="t3_radios"></div></div>
+<div class="card">
+<h2>Activity <small>Requests the site heard, its answers, registrations and calls, newest first.</small></h2>
+<div class="seg" id="t3_seg"><button data-f="all" class="on">All</button><button data-f="reg">Registration</button><button data-f="call">Calls</button>
+<input id="t3_id" class="flt" inputmode="numeric" placeholder="Radio ID" title="Show one radio's activity (select an ID in either table)"></div>
+<div class="wrap" id="t3_act"></div>
+</div>
 </section>
 
 <section data-tab="network">
@@ -609,6 +622,108 @@ async function heard() {
 $('lh_seg').onclick = e => { const f = e.target.dataset.f; if (!f) return; S.f = f;
   for (const b of $('lh_seg').children) b.classList.toggle('on', b == e.target); renderHeard(); };
 
+// ── a trunked site (GET /api/trunk): its registered radios, and what it heard and answered ──
+const L = s => window.rdofT ? window.rdofT(s) : s;
+const T3 = {d: null, at: 0, id: '', f: 'all'};
+async function trunk() {
+  try { const r = await fetch('/api/trunk'); if (r.ok) { T3.d = await r.json(); T3.at = Date.now(); } } catch (e) {}
+}
+// The answers' reasons (ETSI TS 102 361-4 table 7.62), by the number in the activity
+const T3_REASON = {0x60: 'Accepted', 0x61: 'Stored for forwarding', 0x62: 'Registration accepted', 0x63: 'Accepted for polling',
+  0x64: 'Authentication response', 0x65: 'Registered, talkgroup refused', 0x44: 'Accepted by the radio', 0x45: 'Call back',
+  0x46: 'Radio alerting', 0x47: 'Accepted by the radio', 0x20: 'Not supported', 0x21: 'Not allowed', 0x22: 'Refused for now',
+  0x23: 'Refused by the system', 0x24: 'Radio not registered', 0x25: 'Radio not reachable', 0x26: 'Diversion failed',
+  0x27: 'System busy', 0x29: 'Cancel refused', 0x2A: 'Registration refused', 0x2B: 'Registration denied',
+  0x2C: 'IP connection failed', 0x2D: 'Not registered', 0x2E: 'Called radio busy', 0x2F: 'Talkgroup not allowed',
+  0x30: 'Upload damaged', 0x13: 'Radio busy', 0x14: 'Refused by the radio', 0x16: 'Duplex not supported', 0xA0: 'Queued',
+  0xA1: 'Queued, called radio busy', 0xE0: 'Wait'};
+const t3Reason = r => r == null ? '' : T3_REASON[r] ? esc(L(T3_REASON[r])) : 'reason 0x' + r.toString(16).toUpperCase().padStart(2, '0');
+const T3_SERVICE = {registration: 'Registration request', deregistration: 'Deregistration request', group_voice: 'Group call request',
+  private_voice: 'Private call request', private_data: 'Data call request', group_data: 'Group data call request',
+  private_udt: 'Short data', group_udt: 'Group short data', udt_poll: 'Short data poll', status: 'Status message',
+  divert: 'Call diversion request', call_answer: 'Call answer', duplex: 'Duplex call request',
+  supplementary: 'Supplementary service request', cancel: 'Cancel request'};
+const T3_REG = {register: 'Registered', deregister: 'Deregistered', expire: 'Registration expired', deny: 'Registration denied',
+  refuse: 'Registration refused', auth_ok: 'Authenticated', auth_fail: 'Authentication failed', auth_none: 'No authentication answer'};
+const T3_PDU = {C_ACKD: 'Acknowledged', C_NACKD: 'Refused', C_QACKD: 'Queued', C_WACKD: 'Wait', C_AHOY: 'Radio check',
+  grant: 'Channel grant', C_MOVE: 'Move to another channel'};
+const T3_END = {hang: 'hang time over', timer: 'call time limit', disconnect: 'ended by the radio', command: 'cleared by a command',
+  withdrawn: 'site off the air', preempted: 'pre-empted by an emergency call', interrupted: 'interrupted'};
+const T3_QUEUE = {queued: 'Call queued', dequeued: 'Left the queue', dropped: 'Dropped from the queue'};
+const t3Who = (id, group) => (group ? 'TG ' : '') + id;
+const t3Where = x => x.carrier ? ' <span class="mute">· ' + L('carrier') + ' ' + x.carrier + ', ' + L('slot') + ' ' + x.slot + '</span>' : '';
+const t3Id = id => '<a href="#site" class="id" data-id="' + id + '">' + id + '</a>';
+const t3Age = ms => { const d = T3.d; return ago((d.now - ms) / 1000 + (Date.now() - T3.at) / 1000); };
+const t3Time = ms => '<span title="' + new Date(ms).toISOString().replace('T', ' ').slice(0, 23) + ' UTC">' + new Date(ms).toISOString().slice(11, 19) + '</span>';
+function t3State(r) {
+  const st = {idle: ['ok', 'Control channel'], talking: ['ok', 'Talking'], call: ['ok', 'In a call'], group: ['net', 'Listening'],
+    setup: ['warn', 'Setting up a call']}[r.state] || ['', r.state];
+  return pill(st[0], esc(L(st[1]))) + (r.carrier ? ' ' + t3Who(r.peer, r.group) + t3Where(r) : '') +
+    (r.demanded ? ' ' + pill('warn', esc(L('Asked to register again'))) : '');
+}
+// An activity entry: [its tone, what happened, the detail], and which filter it belongs to (reg, call)
+function t3Event(a) {
+  if (a.what == 'heard') {
+    const reg = a.service == 'registration' || a.service == 'deregistration';
+    const to = reg ? (a.tg ? 'TG ' + a.tg : a.tg_list ? esc(L('talkgroup list')) : a.no_tg ? esc(L('no talkgroup')) : '') :
+      a.to != null ? t3Who(a.to, /^group/.test(a.service)) : '';
+    const ans = a.answer == 'none' ? sp(a.note ? 'bad' : 'warn', esc(L(a.note == 'other_system' ? 'No answer: registration for another system' : 'No answer'))) :
+      a.answer == 'own_slot' ? esc(L('Granted the control channel slot')) : '';
+    return [a.answer == 'none' ? 'warn' : '', esc(L(T3_SERVICE[a.service] || 'Request')) + (a.kind != null ? ' (' + a.kind + ')' : ''),
+      [to, ans].filter(Boolean).join(', '), reg ? 'reg' : 'call'];
+  }
+  if (a.what == 'answer') {
+    const nack = a.pdu == 'C_NACKD', what = a.reason != null ? t3Reason(a.reason) : esc(L(T3_PDU[a.pdu] || 'Answer'));
+    return [nack ? 'bad' : '', esc(L('Answer sent')), sp(nack ? 'bad' : '', what) + ' <span class="mute">+' + a.after_ms + ' ms</span>',
+      [0x62, 0x65, 0x2A, 0x2B].includes(a.reason) ? 'reg' : 'call'];
+  }
+  if (T3_REG[a.what]) {
+    const bad = /deny|refuse|fail/.test(a.what), warn = a.what == 'expire' || a.what == 'auth_none';
+    return [bad ? 'bad' : warn ? 'warn' : a.what == 'register' ? 'ok' : '', esc(L(T3_REG[a.what])),
+      [a.tg ? 'TG ' + a.tg : '', a.reason != null && ![0x62, 0x2A, 0x2B].includes(a.reason) ? t3Reason(a.reason) : ''].filter(Boolean).join(', '), 'reg'];
+  }
+  if (a.what == 'grant')
+    return ['ok', esc(L('Call granted')), t3Who(a.to, a.group) + t3Where(a) + (a.late ? ' ' + esc(L('(late entry)')) : '') +
+      (a.net ? ' ' + esc(L('(from the network)')) : ''), 'call'];
+  if (T3_QUEUE[a.what])
+    return [a.what == 'dropped' ? 'warn' : '', esc(L(T3_QUEUE[a.what])), t3Who(a.to, a.group) + (a.reason != null ? ', ' + t3Reason(a.reason) : ''), 'call'];
+  if (a.what == 'refuse') return ['bad', esc(L('Request refused')), t3Reason(a.reason), 'call'];
+  if (a.what == 'end')
+    return ['', esc(L('Call ended')), t3Who(a.to, a.group) + t3Where(a) + (T3_END[a.why] ? ', ' + esc(L(T3_END[a.why])) : ''), 'call'];
+  return ['', esc(a.what), '', 'call'];
+}
+function renderTrunk() {
+  const d = T3.d;
+  if (!d) { $('t3_site').innerHTML = '<h2>' + esc(L('Trunked site')) + '</h2><p class="mute">' + esc(L('Waiting for the site')) + '</p>'; return; }
+  const car = (d.carriers || []).map((c, i) => [esc(L('Carrier')) + ' ' + (i + 1), 'out ' + mhz(c.out) + ', in ' + mhz(c.in) +
+    (c.tscc ? ' <span class="mute">(' + esc(L('control channel')) + ')</span>' : '') + (c.enabled ? '' : ' ' + sp('warn', esc(L('Disabled'))))]);
+  $('t3_site').innerHTML = '<h2>' + esc(L('Trunked site')) + '</h2>' + kv([[esc(L('Registered radios')), num(d.regs)],
+    [esc(L('Requests heard')), num(d.rand) + ' <span class="mute">(' + cnt(d.collisions) + ' ' + esc(L('collided')) + ')</span>'],
+    [esc(L('Calls granted')), num(d.grants) + ' <span class="mute">(' + num(d.queue) + ' ' + esc(L('in the queue')) + ')</span>'],
+    [esc(L('Refused')), cnt(d.refused)], ...car]);
+  const id = T3.id.trim(), mine = x => !id || String(x.id) == id;
+  const rs = d.radios.filter(mine);
+  $('t3_nreg').textContent = d.radios_left_out ? d.radios.length + ' ' + L('most recently heard of') + ' ' + d.regs : '';
+  $('t3_radios').innerHTML = rs.length ? '<table><tr><th class="n">' + esc(L('Radio')) + '</th><th>' + esc(L('Talkgroups')) + '</th><th>' +
+    esc(L('Registered')) + '</th><th>' + esc(L('Last heard')) + '</th><th>' + esc(L('State')) + '</th></tr>' + rs.map(r =>
+      '<tr' + (r.carrier ? ' class="live"' : '') + '><td class="n">' + t3Id(r.id) + '</td><td>' + (r.tgs.length ? r.tgs.join(', ') : '-') +
+      '</td><td>' + t3Age(r.registered) + (r.how == 'call' ? ' <span class="mute">(' + esc(L('from a call')) + ')</span>' :
+        r.how == 'loaded' ? ' <span class="mute">(' + esc(L('restored')) + ')</span>' : '') + '</td><td>' + t3Age(r.heard) +
+      '</td><td>' + t3State(r) + '</td></tr>').join('') + '</table>' :
+    '<p class="mute">' + esc(L(id ? 'This radio isn\'t registered here.' : 'No radios registered.')) + '</p>';
+  const acts = d.activity.filter(mine).map(a => [a, t3Event(a)]).filter(([, e]) => T3.f == 'all' || e[3] == T3.f);
+  $('t3_act').innerHTML = acts.length ? '<table><tr><th>' + esc(L('Time (UTC)')) + '</th><th class="n">' + esc(L('Radio')) + '</th><th>' +
+    esc(L('Event')) + '</th><th>' + esc(L('Details')) + '</th></tr>' + acts.map(([a, e]) =>
+      '<tr><td>' + t3Time(a.t) + '</td><td class="n">' + t3Id(a.id) + '</td><td>' + (e[0] ? sp(e[0], e[1]) : e[1]) +
+      '</td><td style="white-space:normal">' + e[2] + '</td></tr>').join('') + '</table>' :
+    '<p class="mute">' + esc(L('Nothing yet.')) + '</p>';
+}
+$('t3_seg').onclick = e => { const f = e.target.dataset.f; if (!f) return; T3.f = f;
+  for (const b of $('t3_seg').querySelectorAll('button')) b.classList.toggle('on', b == e.target); renderTrunk(); };
+$('t3_id').oninput = () => { T3.id = $('t3_id').value; renderTrunk(); };
+for (const k of ['t3_radios', 't3_act']) $(k).onclick = e => { const a = e.target.closest('a[data-id]'); if (!a) return;
+  e.preventDefault(); T3.id = T3.id == a.dataset.id ? '' : a.dataset.id; $('t3_id').value = T3.id; renderTrunk(); };
+
 // ── polling: only what the open tab shows, nothing while the page is hidden ──
 async function status() {
   try {
@@ -636,6 +751,7 @@ async function tick() {
   if ((t == 'overview' || t == 'heard' || t == 'radios') ? k % 2 == 1 : k % 15 == 1) await heard();
   if (t == 'overview' || t == 'heard') renderHeard();
   if (t == 'maint' && $('logauto').checked && k % 5 == 0) loadLog();
+  if (t == 'site' && has(S.s, 'trunk')) { await trunk(); renderTrunk(); }
   clock();
 }
 function show() {
@@ -645,6 +761,7 @@ function show() {
   for (const a of $('nav').children) a.classList.toggle('on', a.hash == '#' + S.tab);
   if (S.tab == 'settings' && !$('cfg').value) config();
   if (S.tab == 'maint' && !$('log').textContent) loadLog();
+  if (S.tab == 'site') { renderTrunk(); if (has(S.s, 'trunk')) trunk().then(renderTrunk); }
   render();
 }
 window.onhashchange = show;
