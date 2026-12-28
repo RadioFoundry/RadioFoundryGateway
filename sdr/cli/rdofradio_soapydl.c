@@ -97,6 +97,8 @@ CALL(int, -1, SoapySDRDevice_setFrequency,
 CALL(int, -1, SoapySDRDevice_setSampleRate, (SoapySDRDevice * d, const int dir, const size_t ch, const double r),
      (d, dir, ch, r))
 CALL(double, 0, SoapySDRDevice_getSampleRate, (const SoapySDRDevice *d, const int dir, const size_t ch), (d, dir, ch))
+CALL(SoapySDRRange *, (*length = 0, NULL), SoapySDRDevice_getSampleRateRange,
+     (const SoapySDRDevice *d, const int dir, const size_t ch, size_t *length), (d, dir, ch, length))
 CALL(int, -1, SoapySDRDevice_setBandwidth, (SoapySDRDevice * d, const int dir, const size_t ch, const double bw),
      (d, dir, ch, bw))
 CALL(double, 0, SoapySDRDevice_getBandwidth, (const SoapySDRDevice *d, const int dir, const size_t ch), (d, dir, ch))
@@ -107,6 +109,7 @@ CALL(SoapySDRRange, (SoapySDRRange){0}, SoapySDRDevice_getGainRange,
      (const SoapySDRDevice *d, const int dir, const size_t ch), (d, dir, ch))
 CALL(int, -1, SoapySDRDevice_setGainMode, (SoapySDRDevice * d, const int dir, const size_t ch, const bool automatic),
      (d, dir, ch, automatic))
+CALL(bool, true, SoapySDRDevice_hasGainMode, (const SoapySDRDevice *d, const int dir, const size_t ch), (d, dir, ch))
 CALL(char *, NULL, SoapySDRDevice_getNativeStreamFormat,
      (const SoapySDRDevice *d, const int dir, const size_t ch, double *fullScale), (d, dir, ch, fullScale))
 CALL(int, -1, SoapySDRDevice_writeSetting, (SoapySDRDevice * d, const char *key, const char *value), (d, key, value))

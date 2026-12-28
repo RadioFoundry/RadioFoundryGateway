@@ -132,6 +132,19 @@ sum waits on each add: about 140 cycles an output on the S3). The phase step is 
 esp-dsp's `dsps_dotprod_f32` was tried and was slower at these lengths (its call cost). Measured: flat to 0.001 dB over the usable band, aliases under −60 dB
 (`test_sdr.c:test_resample`); on the S3, 135.6 cycles an output at 10 taps, 283 at 32 (kbench).
 
+`rdof_resamp_align`, before the first input, takes the filter's delay out of the count: output k is then the input's
+instant k·M/L, within half a prototype tap (0.5/L of an input sample), and comes once the K/2 inputs after it are in.
+`rdof_resamp_need` gives the inputs the next n outputs still need. Only `rdofradio` aligns: the front ends' positions
+count the delay as before.
+
+`rdofradio` puts one each way between a host device whose rate isn't a multiple of 48 kS/s and everything else
+(`sdr/cli/rdofradio_resamp.c`), a device itself: `rate = device rate · L/M`, exactly. All positions, the ring, the
+slot timing, the lag and loss counts and ppm are on the receiver's side of it. A loss the device reports passes
+through; the filters keep what they hold. A write the device didn't finish is kept, and nothing more is taken until
+it's gone, so a caller's samples go out once each. `devrate.rs` picks the pair of rates
+([reference.md](../../reference.md), "Device rates") and K (`rdof_devrate_taps`: 32 at 600 to 576 kS/s, 40 at 300 to
+288, 48 at 150 to 144). Measured both ways (`test_devrate.c`): flat within 0.001 dB, the rest 80 dB down.
+
 ## 4. Display spectrum and waterfall (`spectrum.c`, `sdr_task.c`)
 
 | Item | Value |

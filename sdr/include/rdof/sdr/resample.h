@@ -35,6 +35,12 @@ typedef struct {
  * 1000 / 1000). */
 int rdof_resamp_init(rdof_resamp_t *r, long in_rate, long out_rate, int K, double usable, int max_in);
 void rdof_resamp_free(rdof_resamp_t *r);
+/* Before the first run: the filter's delay taken out of the output's count. Output k is then the input's instant
+ * k M / L (within half a sample at L times the input rate), and it comes once the K / 2 inputs after that instant
+ * are in. Without it output k is K / 2 inputs earlier. */
+void rdof_resamp_align(rdof_resamp_t *r);
+/* The inputs still to give before n more outputs come out: exactly n of them when L <= M, n >= 1. */
+int rdof_resamp_need(const rdof_resamp_t *r, int n);
 /* At most rdof_resamp_max_out(r, n) outputs for n inputs. */
 int rdof_resamp_max_out(const rdof_resamp_t *r, int n);
 /* n inputs (n <= max_in) in, the outputs they complete into out; returns how many. */

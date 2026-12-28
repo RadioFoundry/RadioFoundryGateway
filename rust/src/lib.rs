@@ -18,6 +18,8 @@ pub mod bits;
 #[cfg(feature = "legacy")]
 pub mod config;
 #[cfg(feature = "legacy")]
+pub mod devrate;
+#[cfg(feature = "legacy")]
 pub mod dualport;
 #[cfg(feature = "legacy")]
 mod ffi;

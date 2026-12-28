@@ -74,7 +74,7 @@ build/rel/rdofsdr --soapy driver=rtlsdr -r 1536000 --gain 30 \
 - Each line starts with the channel's ID: `json` lines are the call JSON MQTT carries, `raw` lines each burst.
   `--bursts` adds a `burst` line per burst with its level and timing. A summary per channel (bursts, AFC) goes to
   stderr at the end.
-- `-r` must be a multiple of 48000 the device runs at exactly. The window is `-r` wide; every channel must fit.
+- `-r` must be a multiple of 48000 the device runs at exactly (`rdofradio` takes others too: section 4). The window is `-r` wide; every channel must fit.
   `--center HZ` (in Hz) sets its center, else it's planned over the channels. A recording needs its own center
   given.
 - `--ppm` corrects the dongle's crystal; `--setting biastee=true` powers an active antenna.
@@ -84,6 +84,7 @@ build/rel/rdofsdr --soapy driver=rtlsdr -r 1536000 --gain 30 \
 |---|---|---|---|
 | RTL-SDR | SoapyRTLSDR | 1536000 | tested |
 | PlutoSDR | SoapyPlutoSDR | 2400000 (2.4 MS/s or more) | tested |
+| an SX1255 HAT | SoapySX | `rdofradio` only: leave `-r` out, or 600000, 300000 | untested on the hardware |
 | LimeSDR, HackRF, B200, bladeRF, SDRplay, Airspy Mini | their own | [reference.md](reference.md), "rdofsdr" | untested |
 
 `rdofsdr` doesn't log in to HBlink4 or publish to MQTT. A receive-only site that does is an ESP32 board
@@ -119,6 +120,8 @@ build/rel/rdofradio --soapy driver=plutosdr -r 2400000 --allow-tx --rx 438.25 --
 - `--tx-offset 0.063` is the Pluto's transmit delay over USB at the default buffer size. `--monitor` measures it by
   hearing the outbound back.
 - `--iio ip:<pluto address>` or `--iio usb:` in place of `--soapy` uses libiio directly.
+- `-r` can be a rate that isn't a multiple of 48000, as an SX1255 HAT's 600000: `rdofradio` resamples. Without `-r`
+  it picks one the device has. See [reference.md](reference.md), "Device rates" and "An SX1255".
 - Timing, the rate, the transmit guard: [reference.md](reference.md), "rdofradio".
 
 ### With a settings file
