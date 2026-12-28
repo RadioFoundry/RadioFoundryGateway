@@ -413,6 +413,16 @@ CSBK addressing (`tracker.c:on_csbk`), `a` = octets 4–6, `z` = octets 7–9:
 
 CSBK descriptions (`tracker.c:csbk_desc`): 0x04 `Unit to Unit Voice Service Request`, 0x05 `Unit to Unit Voice Answer Response`, 0x26 `Negative Acknowledgment Response`, 0x3D `Preamble`, 0x1F `Call Alert`, 0x20 `Call Alert Ack`, 0x24 `Radio Check` (octet 3 = 0x80) or `Radio Check Ack`, 0x27 `Call Emergency`.
 
+On a Tier III carrier (a C_ALOHA or C_BCAST heard in the last 10 s; `tracker.c:t3_rand`, `t3_csbk_desc`), FID 0 only:
+0x20 is `Acknowledgment` and 0x1F, the random access request (C_RAND), is named by its Service_Kind (octet 3's low 4
+bits, TS 102 361-4 table 7.26): `Private Call Request`, `Group Call Request`, `Data Call Request`, `Group Data
+Request`, `Short Data`, `Group Short Data`, `Short Data Poll`, `Status Message`, `Call Diversion Request`, `Call
+Answer`, `Duplex Call Request`, `Supplementary Request`, `Registration Request` or `Deregistration Request` (octet 2
+bit 1, Reg_Dereg), `Cancel Request`; another kind is `Random Access Request`. Its target is a talkgroup (`group`) for
+the talkgroup kinds and for a registration with TRGT_ADR_CNTS 1 (octet 3's top 2 bits); a registration with none (the
+target is the system's code) or a list (in UDT blocks), and a deregistration, show REGI (0xFFFEC6) as the target. The
+other opcodes have no name there.
+
 ### 8.5 Outputs
 
 Sinks (`rdof_sink_t`, up to 4): `on_json(ctx, channel, json)`, `on_raw(ctx, channel, json)`, `on_frame(ctx, channel, frame)`, `on_call(ctx, channel, action, src, dst)`, `on_raw_burst(ctx, channel, rawburst)`; any may be NULL. Raw JSON is only built when some sink has `on_raw` (host tests, self-test); the board publishes `on_raw_burst` as binary (§9). Topics: [mqtt.md](mqtt.md). Frames → DMRD: [hblink.md](hblink.md). `on_call` fires on every start / late_entry / end / lost JSON (listen-before-talk, [roamer.md](roamer.md)).

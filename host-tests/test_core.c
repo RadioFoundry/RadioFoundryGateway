@@ -2205,20 +2205,43 @@ static void t_tracker_edges(void)
               "CSBK %02x/%02x addressing", cs[i].op, cs[i].fid);
     }
     /* on a Tier III carrier (a C_ALOHA heard) the opcodes are Tier III's: a random access request, not a call alert */
+    /* a C_RAND by its Service_Kind (octet 3's low 4 bits): a registration's target is its talkgroup with
+       TRGT_ADR_CNTS 1 (octet 3's top 2 bits), else no address (REGI); Reg_Dereg is octet 2's bit 1 */
     static const struct {
-        uint8_t op;
+        uint8_t op, b2, b3;
         const char *desc;
-    } t3[] = {{0x1F, "Random Access Request"}, {0x20, "Acknowledgment"}, {0x24, NULL}, {0x04, NULL}};
+        uint32_t dst;
+        bool group;
+    } t3[] = {
+        {0x1F, 0, 0x00, "Private Call Request", 100, false},
+        {0x1F, 0, 0x01, "Group Call Request", 100, true},
+        {0x1F, 0, 0x05, "Group Short Data", 100, true},
+        {0x1F, 0x02, 0x4E, "Registration Request", 100, true},
+        {0x1F, 0x02, 0x0E, "Registration Request", 0xFFFEC6, false},
+        {0x1F, 0x02, 0x8E, "Registration Request", 0xFFFEC6, false},
+        {0x1F, 0, 0x0E, "Deregistration Request", 0xFFFEC6, false},
+        {0x1F, 0, 0x0B, "Random Access Request", 100, false},
+        {0x20, 0, 0, "Acknowledgment", 100, false},
+        {0x24, 0, 0, NULL, 0, false},
+        {0x04, 0, 0, NULL, 0, false},
+    };
     for (size_t i = 0; i < sizeof t3 / sizeof t3[0]; i++) {
         trk_on(0, 0);
         trk_csbk(0x19, 0, 0, 0, 0, 0, b);
         trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 100.0);
-        trk_csbk(t3[i].op, 0, 0, 0, 100, 200, b);
+        trk_csbk(t3[i].op, 0, t3[i].b2, t3[i].b3, 100, 200, b);
+        trk.nframes = 0;
         trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 101.0);
         char want[96];
         snprintf(want, sizeof want, "\"csbk_desc\":\"%s\"", t3[i].desc ? t3[i].desc : "");
-        CHECK(t3[i].desc ? trk_said(want) : !trk_said("csbk_desc"), "Tier III CSBK %02x: %s", t3[i].op, trk.log);
+        CHECK(t3[i].desc ? trk_said(want) : !trk_said("csbk_desc"), "Tier III CSBK %02x/%02x: %s", t3[i].op, t3[i].b3,
+              trk.log);
         CHECK(!trk_said("Call Alert") && !trk_said("Radio Check"), "Tier III CSBK %02x: %s", t3[i].op, trk.log);
+        if (t3[i].desc)
+            CHECK(trk.nframes == 1 && trk.frames[0].src == 200 && trk.frames[0].dst == t3[i].dst &&
+                      trk.frames[0].group == t3[i].group,
+                  "Tier III CSBK %02x/%02x addressing: %u, group %d", t3[i].op, t3[i].b3,
+                  trk.nframes ? (unsigned)trk.frames[0].dst : 0, trk.nframes ? trk.frames[0].group : -1);
     }
     /* ... and conventional again once the control channel has been gone a while */
     trk_on(0, 0);
