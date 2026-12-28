@@ -56,6 +56,7 @@ Principles:
 | Talkgroup lists | Registration with a talkgroup subscription/attachment list (C_AHOY from TATTSI, the Address Format upload, one Response_Info bit per talkgroup); DGNA from an MS (C_AHOY from DGNAI, C_DGNAHU then C_DGNAHD) or from the site, both modes; the site carries the talkgroups either list holds (3.17) |
 | Supplementary services | Stun and revive from the site (C_AHOY from STUNI; a stunned MS gets no user services), with or without the MS authenticating the TSCC (C_ACKVIT, C_ACKD Authentication_Response); kill (from KILLI, always authenticated); the Ambient Listening Service between MSs at the site (a setting); call diversion of voice, packet data, short data and status to an MS or a talkgroup, set, cleared and canceled by the recipient, the caller told the diverted address (3.18) |
 | Transmit interrupt | A listener's payload interrupt of a group or individual call (status 125), the ALS caller's end of the call (status 123) and the call timer de-key (6.4.14.3.2-6.4.14.3.4): C_ACKD or C_NACKD from TSI, the RC cease command to the talker, then P_PROTECT(EN_PTT_ONE_MS) to the interrupter or P_CLEAR; a setting, off by default (section 3.20) |
+| Phone calls | Telephone interconnect through PSTNI (6.6.2.1.2, 6.6.1.4.1.2): an MS dials (C_RAND to PSTNI, the C_AHOY for the digits, their BCD upload, C_WACKD, C_ACKD(MS_Alerting) while it rings, the PV_GRANT), calls from the line to an MS (named by the SIP URI, a setting, or dialed by DTMF), half duplex on one payload channel; rdofradio's line: a SIP account (digest, INVITE/CANCEL/BYE both ways, G.711 RTP, RFC 4733 in) and a network vocoder (DVSI's AMBE-3000 packets over UDP); one call at a time; off by default (section 3.23) |
 | Refusals | C_NACKD(Not_Supported) for every other Service_Kind; Called_Party_Busy, Called_Group_Not_Allowed, Perm_User_Refused as provisioning says |
 | Network | Wide-area group calls both ways; individual calls across sites with an availability check over the network; Tier II to Tier III and back; registration records; site description; provisioning from the manager, cached at the site |
 | Services | The site controller (Rust, in RFG), the radio layer (C, in RFG), the router's additions, the manager and its dashboard (Python, network services), the MS simulator |
@@ -67,8 +68,9 @@ Multi-part packet data (extended addresses through gateways), dual-slot (HI_RATE
 short data to gateways (extended addresses, supplementary data), a second TSCC, TSCCAS (section 3.12
 says why), DGNA across sites for the site's records (a roaming MS's dynamic talkgroups), ALS from the site,
 transmit interrupt from a gateway or the network (3.20), call
-diversion to gateways or across sites, gateways (PSTN, PABX, dispatcher), duplex calls over the network and duplex
-packet data, trunking on the W12 (the LR2021 can't stay keyed: slot-timing.md),
+diversion to gateways or across sites, gateways other than the PSTN's (PABX, dispatcher), full-duplex phone calls
+(PSTNDI, 3.23.8), more than one phone call at a time, phone calls to an MS at another site, duplex calls over the
+network and duplex packet data, trunking on the W12 (the LR2021 can't stay keyed: slot-timing.md),
 encryption beyond pass-through.
 
 Two carriers out of one SDR, now built (9.4), were tried first on the Pluto (2026-11-06, with fixed test signals, not
@@ -281,8 +283,8 @@ Answer), 1010b (duplex, 3.13), 1101b to DGNAI (3.17), 1110b and 1111b gets C_NAC
 interrupt) are answered from TSI as section 3.20 says: C_NACKD(Not_Supported) with the setting off (6.4.14.3.3.1,
 6.4.14.3.4.2). A stunned MS's requests get
 Perm_User_Refused, and requests to it MSaway_Refused (3.18). Gateway addresses (PSTNI and the rest) as targets also
-get Not_Supported, TSI excepted for short data, status and packet data, and IPI for packet data (its IP address
-upload: 3.16).
+get Not_Supported, TSI excepted for short data, status and packet data, IPI for packet data (its IP address
+upload: 3.16), and PSTNI for an individual voice call when the site has phone calls (3.23).
 
 ### 3.8 Timers and constants (settings, under the app's `timers`)
 
@@ -1181,6 +1183,212 @@ Off by default; for a radio to meet on the bench what it met at a site (`rust/sr
 The TSCC's carrier's C_BCAST Chan_Freq (`broadcast.chan_freq_s`) already names every carrier, the TSCC's included.
 Host tests `t3ctltests::parked_call_protects_then_acks_and_clears`, `t3ctltests::ack_before_grant`.
 
+### 3.23 Phone calls (telephone interconnect, 361-4 6.6.2.1, 6.6.1.4.1.2)
+
+Voice calls between an MS and the PSTN gateway (PSTNI, table A.8). rdofradio bridges them to a telephone line: a
+SIP account (RFC 3261) and a network vocoder for the AMBE+2 voice. Off unless the app has `phone` (3.23.6); off,
+a C_RAND to PSTNI gets C_NACKD(Not_Supported) as before. One call at a time (the line has one vocoder channel).
+Half duplex today; full duplex is designed for (3.23.8). Code: `rust/src/t3phone.rs` (the controller's part),
+`rust/src/t3phline.rs` (the line), `rust/src/sip.rs`, `rust/src/g711.rs`, `rust/src/vocoder.rs`.
+
+#### 3.23.1 An MS calls a phone
+
+6.6.2.1.2, figures 6.44, 6.47-6.50:
+
+1. The MS sends C_RAND, Service_Kind 0000b (individual voice), target PSTNI, any service options. Proxy Flag 0
+   says 1-20 digits follow (one UDT block), 1 says 21-44 (two blocks), table 6.40.
+2. The site checks the request as an individual call (registration, `private`, a stunned MS), then the line: down
+   gets C_NACKD(Transient_Sys_Refused, 0x23), a call already on it C_NACKD(SYSbusy, 0x27), the MS in a call
+   C_NACKD(Called_Party_Busy, 0x2E).
+3. C_AHOY from PSTNI, Service_Kind 0000b, Appended_Blocks 1 or 2 (table 6.41): the site asks for the digits. The
+   MS uploads C_UDTHU (UDT_Format BCD, 0010b; target PSTNI; SF 1; table 6.35). BCD per B.3.3 and table 7.46: 0-9,
+   `*` = 10, `#` = 11, the first digit in the high nibble, the rest DigitNULL (15); Pad_Nibble counts the unused
+   nibbles. A damaged or missing upload gets C_NACKD(UDT_CRC, 0x30) (3.15's upload rules).
+4. The site sends C_WACKD and dials: an INVITE to `sip:DIGITS@domain`. It repeats C_WACKD while the line works.
+5. The far end rings (180 or 183): C_ACKD(MS_Alerting, 0x46) from PSTNI, local ringing (figure 6.49).
+6. The far end answers (200): a PV_GRANT on a payload channel, target PSTNI, source the MS (table 7.9), twice,
+   as an individual call's grant (6.6.2.1.5).
+7. The far end refuses, or doesn't answer within `ring_s`: C_NACKD from PSTNI. 486 or 600 gives
+   Called_Party_Busy (0x2E), 404, 410, 484 or 604 NoReg_MSaway (0x24), 408, 480 or 487 MSaway (0x25), 415, 488 or
+   501 Not_Supported (0x20), other 5xx SYSbusy (0x27), the rest Recipient_Refused (0x14).
+8. The MS cancels (Service_Kind 1111b, 6.6.1.2.1) before the answer: C_ACKD to it, CANCEL to the line.
+
+A repeated C_RAND while this goes on gets the answer it would have had (the upload asked again, C_WACKD, or
+C_ACKD(MS_Alerting)). An MS already on the call's channel gets its grant again.
+
+#### 3.23.2 A phone calls an MS
+
+6.6.1.4.1.2. An INVITE comes in from the SIP server:
+
+1. The MS it's for: the To header's user part, then the request-URI's, the first that is an MS ID (1-16776415)
+   and isn't the account's own user; else `phone.ms`; else none.
+2. An MS named: the site runs the availability check from PSTNI (C_AHOY, OACSU or FOACSU as `foacsu` says) and
+   answers 180 to the line. The MS accepts: 200 to the line, then a PV_GRANT, target the MS, source PSTNI. An MS
+   not registered, busy or refusing: the INVITE refused (480, 486 or 603); no free channel: 503.
+3. No MS named: the line answers at once (200) and the caller dials the MS's ID with RFC 4733 events (in-band
+   tones aren't decoded), then `#`, or stops for 4 s. The call then goes as in 2. No ID within 20 s, or not an
+   MS ID: BYE.
+4. The line hangs up (CANCEL) before the MS answers: the call is withdrawn (with FOACSU, a C_AHOY with
+   Service_Kind 1111b to the MS that had answered, 6.6.1.2.2).
+
+#### 3.23.3 On the payload channel
+
+The call is an individual voice call on one payload channel, in aligned timing:
+
+- The MS's voice goes to the line. Each voice burst's three frames are decoded by the vocoder to 160 samples each
+  (20 ms, 8 kHz) and sent by RTP: G.711 (PCMU or PCMA as the far end chose), 20 ms a packet, after a 60 ms
+  start buffer; silence fills the gaps.
+- The line's voice goes to the MS. RTP's G.711 is decoded, coded by the vocoder, and sent on the channel's
+  outbound as a voice call from PSTNI to the MS (the voice LC header, superframes, the terminator) while the line's
+  level is over `vox_dbfs`, with 800 ms of hang. That level is the VOX: a quiet line sends nothing.
+- Half duplex: the radio layer gives the outbound to the MS's inbound while it transmits (RF beats the network,
+  9.2), so the MS hears the line only between its transmissions. Both audio paths run all the time; only the
+  channel's rule takes turns.
+- No hang time ends a phone call: it ends on the MS's P_MAINT DISCON, the line's BYE, the call timer
+  (`call_s`, T_MS-LINE_TIMER), or the site's own clear.
+- C_BCAST CallTimer_Parms (table 7.70) carries T_MS-LINE_TIMER (table A.5) when `phone` is on.
+
+#### 3.23.4 Ends
+
+- The MS ends the call (P_MAINT DISCON) or the call timer runs out: P_CLEAR on the channel, BYE to the line.
+- The line ends it (BYE): P_CLEAR.
+- The line's vocoder stops answering, or its registration is lost: the line is down for new calls (2 in 3.23.1);
+  a call on the air goes on until either end clears it.
+- `activity` and the web page show each step (`phone` entries: dial, alerting, connect, failed, end, cancel). In
+  last heard, PSTNI shows as "Phone".
+
+#### 3.23.5 The line: SIP and RTP
+
+A minimal SIP user agent (RFC 3261, UDP only):
+
+- REGISTER to `sip.server` asking for `register_s`, renewed at half the time the server grants (its Expires);
+  digest authentication (RFC 2617, RFC 3261 22: MD5, qop `auth` or none) on 401 and 407, twice at most. A
+  refused registration is tried again a minute later.
+- INVITE, ACK, CANCEL and BYE both ways; OPTIONS answered 200. A second INVITE during a call gets 486, a
+  re-INVITE 491. Requests are retransmitted from 500 ms, doubling (non-INVITE to 4 s), and given up after 32 s.
+- Every request goes to `sip.server`: no DNS SRV, no Route sets, no TLS. NAT: `rport` in the Via; the SDP and
+  Contact carry the host's own address. A site behind NAT needs the server to fix up media (most do) or a public
+  address.
+- SDP (RFC 4566) offers and answers PCMU (0) and PCMA (8), `codec` first, and telephone-event (101). RTP (RFC 3550)
+  from `rtp_port`, RTCP from the next port: a sender report every 5 s and a BYE at the end. RFC 4733 events in
+  (DTMF for 3.23.2); none out.
+
+#### 3.23.6 Settings
+
+Under the `tier3` app:
+
+```json
+"phone": {
+  "sip": {"server": "sip.example.com", "user": "5550100", "password": "example", "rtp_port": 40000},
+  "vocoder": "vocoder.example.com:2460",
+  "ms": 0, "call_s": 300, "ring_s": 45
+}
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | true | off: the settings kept, phone calls refused as with no `phone` |
+| `sip.server` | host | required | the SIP server (registrar and proxy) |
+| `sip.port` | port | 5060 | its port |
+| `sip.domain` | text | `sip.server` | the domain in the account's and called URIs |
+| `sip.user` | text | required | the account's user |
+| `sip.auth_user`, `sip.password` | text | `sip.user`, `""` | its digest credentials |
+| `sip.local_port` | port | 5060 | the site's SIP port |
+| `sip.rtp_port` | port, even | 40000 | the site's RTP port; RTCP the next |
+| `sip.register_s` | 60-86400 | 300 | the registration's time |
+| `sip.codec` | `pcmu`, `pcma` | `pcmu` | the G.711 law offered first |
+| `vocoder` | `host` or `host:port` | required | the network vocoder (3.23.7), port 2460 unless given |
+| `ms` | 0-16776415 | 0 | the MS a call from the line that names none goes to; 0: the caller dials one (3.23.2) |
+| `call_s` | 0-4094 | 300 | the call timer (T_MS-LINE_TIMER); 0: the individual call's (3.8), none broadcast |
+| `ring_s` | 5-120 | 45 | how long the site waits for the far end to answer |
+| `vox_dbfs` | -90 to -10 | -50 | the line's level that keys the channel |
+
+`enabled`, `call_s` and `ring_s` are the controller's (`rdof_t3cfg_apply`, the manager's `cfg` may carry them);
+the rest are the line's (`rdof_t3cfg_phone`), local only. The password is in the settings file in clear, as
+the other networks' are.
+
+#### 3.23.7 The network vocoder
+
+The site has no AMBE+2 coder. It uses a network vocoder server that speaks DVSI's AMBE-3000 packet protocol over
+UDP (the AMBE-3000R manual's packet format, section 6): one packet a datagram, to `vocoder` (port 2460 by
+default), from an ephemeral port. Answers come back to that port, in the order asked. The client is behind a small
+interface (`vocoder::Vocoder`: frames in, PCM out and back), so another transport can be added beside it.
+
+Packets: START 0x61, LENGTH (2 bytes, big-endian: the bytes after TYPE, the parity field included), TYPE (0x00
+control, 0x01 channel, 0x02 speech), the fields, then the parity field: 0x2F and the XOR of every byte from
+LENGTH's first to the 0x2F. The client always sends the parity field; it takes answers with or without one (a
+wrong one is an error).
+
+What the client sends:
+
+| When | Packet (hex) | Answer it wants |
+|---|---|---|
+| Down: every 2 s; up and idle: every 10 s | `61 00 03 00 30 2F 1C`: PRODID | control: `30`, the product ID, `00` |
+| After a PRODID answer while down; at each call's start | `61 00 06 00 09 21 0B 03 2F 09`: RATET 33, INIT 3 (encoder and decoder) | control: `09 00 0B 00` |
+| Each 20 ms of the line's audio | `61 01 44 02 00 A0` + 320 bytes + `2F` + parity: SPCHD, 160 samples | channel: `01 48` + 9 bytes |
+| Each frame from the air | `61 00 0D 01 01 48` + 9 bytes + `2F` + parity: CHAND, 72 bits | speech: `00 A0` + 320 bytes |
+
+- Speech: 160 samples, 8000 a second, signed 16-bit big-endian, in SPCHD (field 0x00, its count 0xA0).
+- Channel: rate index 33 (3600 bps: 2450 voice, 1150 FEC, DMR's AMBE+2). CHAND (field 0x01) with its bit count
+  0x48 and the 9 bytes of one 72-bit air frame, passed straight through: the frame as the voice burst carries it,
+  FEC, interleave and scrambling in place (the burst's bits 0-107 and 156-263 joined; frame f is bits 72f to
+  72f+71, the first in byte 0's high bit).
+- A control answer's fields each carry a status byte (READY, 0x39, has none); any status other than 0 puts the
+  client down. A request not answered within 3 s puts it down; it probes again.
+- RATET and INIT go again at each call's start: a server may have forgotten a client gone quiet.
+- The client sends no PKT_CHANNEL0 field and no SAMPLES field. A server that wants them should take the one-byte
+  forms: PKT_CHANNEL0 (0x40) with no value byte, per the manual's table 32, though its prose and tables 97 and 105
+  show a 0x00 after it; SAMPLES is field 0x03 (table 108), not 0x30. The manual's example 6.11.2 has the wrong
+  LENGTH: it should be 0x0149.
+
+Up means the PRODID answered and RATET and INIT were taken. The line is ready when it's registered and the vocoder
+is up; the controller then takes phone calls (`rdof_t3_phone_ready`).
+
+#### 3.23.8 Full duplex (the next step, not built)
+
+361-4 offers full duplex to line gateways in offset timing (4.2: "full duplex Line Connected calls in a single
+slot"; 6.6.1.6.1; 6.6.2.1 c: "the corresponding full duplex gateways"). What it needs:
+
+- **PDUs.** The MS asks with C_RAND to PSTNDI (0xFFFED0) in place of PSTNI: Service_Kind 0000b (6.6.2.1 c; the
+  site should take 1010b too, which a radio may send); the C_AHOY and the digits' upload go to and from PSTNDI. A
+  call from the line: C_AHOY from PSTNDI. The grant is PV_GRANT_DX (table 7.10) to the MS, source PSTNDI, with
+  its LCN; never a PV_GRANT.
+- **Channel and slots.** Offset timing is a carrier's (361-1 5.1.1.2): the MS sends in inbound slot n and hears
+  the other outbound slot. A line call takes one inbound and one outbound slot, so an offset carrier carries two
+  duplex line calls, or one MS-to-MS duplex call (3.13). The TSCC's carrier stays aligned. The controller marks the
+  carrier offset while a duplex call holds it, as 3.13 does.
+- **The site.** A duplex phone pend and channel (`F_DUPLEX` with `phone`); no PTT turn-taking: the line's voice
+  goes out continuously (a voice LC header at the start, superframes until the end, no VOX, or VOX with silence
+  frames); the MS's goes in continuously.
+- **The radio layer.** `rdof_t3rf_duplex` on the carrier (it exists for 3.13): the MS's inbound read from the
+  other slot, and the "RF beats the network" rule lifted on the outbound slot the line uses, since the MS's own
+  transmission is on the other slot.
+- **The line.** Nothing new: both audio paths and the vocoder's encoder and decoder already run at once. Two duplex
+  calls at once need two vocoder channels (a second channel per call, or a server's PKT_CHANNEL field) and two
+  SIP dialogs.
+- **Echo.** The far end's line echo comes back to the MS while it talks; the SIP provider's echo cancelling has to
+  handle it.
+- **A one-carrier site (a HAT site, tier3-hat.md).** Its only carrier holds the TSCC in aligned timing, so it
+  has no offset carrier: duplex line calls need a second carrier. It answers PSTNDI with C_NACKD(Not_Supported),
+  and the MS may call PSTNI half duplex.
+- **Settings.** `services.duplex` (3.13) also covers PSTNDI.
+- **Tests.** The controller's scenarios (a duplex dial and a duplex call from the line, both talking at once, a
+  one-carrier refusal), and the e2e with the peer talking while the MS talks.
+
+#### 3.23.9 Tests
+
+- `rust/src/t3phtests.rs`: an MS dials (the exact form a radio sends: C_RAND Service_Kind 0 to PSTNI, 7 and 25
+  digits), the line answers and the MS hangs up, the line hangs up, calls from the line (OACSU, FOACSU, refusals),
+  busy both ways, the line refusing or ringing out, no line and cancel, the call timer.
+- `sip.rs`, `g711.rs`, `vocoder.rs`, `t3phline.rs` unit tests: SIP parsing and digest (RFC 2617's example),
+  registration, calls both ways, CANCEL, retransmissions; G.711 both laws; the vocoder's packets against the
+  manual's byte forms and a fake vocoder; voice bursts and dial strings.
+- `rdof_site_tests`: the settings, good and refused.
+- `rdofradio_e2e_t3_phone` (`host-tests/e2e_t3_phone.sh`, `t3phone_peer.py`): rdofradio with two air MSs; a SIP
+  server, a far phone and a fake vocoder on this host. The site registers (digest), MS 1000001 dials 5550123
+  (challenged, ringing, answered, voice both ways, BYE), the line calls MS 1000002 by number, then the site's own
+  number and dials 1000001 by RFC 4733 events.
+
 ## 4. Settings (config-v3 `tier3` app)
 
 The app takes the place reserved for it in config-v3.md section 6 ("a control frequency and a pool; it assigns its own
@@ -1234,6 +1442,7 @@ in table 6.5 and the off-air captures), `par` (`a`, `b`, `ab`), `area_bits` (1..
 | `broadcast` | object | section 3.2 | `adjacent_s`, `chan_freq_s`, `local_time_s`, `call_timers_s`, `vote_now_s`, `ann_tscc_s` (0 = off, else 1-600 s; the last three off by default, section 3.11); `vote_blk` (2-10 TDMA frames, 6): VOTE_BLK after a Vote_Now; `priority` (0-7, 0): the site's priority for the Radiated Preference Strategy (table 6.81: 1 highest, 7 lowest, 0 non-preferred), sent as the confirmed priority with each neighbor and in `info` (section 3.11). Local settings: the manager's `cfg` doesn't carry them |
 | `services` | object | | `emergency_preempt` (bool, false): clear a running call for a waiting emergency (section 3.9); `power_save` (0-7, 0): the largest PowerSave_RQ granted, 0 none; `power_save_awake_s` (0.1-60, 1); `power_save_group_hold_s` (0-10, 2): how long a group call waits for its sleeping members' wake frame (section 3.11); `mass_reg_at_start_s` (0-200000, 0): a mass re-registration at start within this time (section 3.11); `hibernate_s` (0 or 1-300, 0): T_BS_Inactive of the asynchronous TSCC, 0 never (section 3.12); `duplex` (bool, false): full-duplex individual calls (section 3.13); `composite_tscc` (bool, false): the TSCC's slot carries a call when no payload channel is free (section 3.19); `composite_late_entry` (bool, false): while that slot is lent, Late_Entry grants as P_GRANTs on it in its call's hang time (section 3.19); `composite_brandmeister` (bool, false): BrandMeister talkgroup calls may take that slot too (section 3.19); `payload_late_entry` (bool, false), `illegally_parked_s` (0-60, 0), `clear_lpcn` (0-4095, 0), `ack_before_grant` (bool, false), `ack_before_grant_gap_s` (0-2, 0.12): field-site behaviors on a payload channel (section 3.22); `transmit_interrupt` (bool, false): payload interrupt, ALS termination and the call timer de-key (section 3.20); `ip_address_upload` (bool, false): packet data to IPI uploads the IP address first (section 3.16), and IP connection advice at registration is offered (section 3.4; off, it gets IP_Connection_failed). Local settings only for now; the manager's `cfg` doesn't carry them |
 | `auth` | `off`, `registration`, `required` | `off` | MS authentication (section 3.14): challenge MSs with a key at registration, or every MS. Local settings only; the manager's `cfg` doesn't carry it |
+| `phone` | object | none | phone calls through PSTNI (section 3.23.6): `sip` (the account: `server`, `user`, `password` ...), `vocoder` (`host:port`), `ms`, `call_s`, `ring_s`, `vox_dbfs`, `enabled` |
 
 Checks (refusals name the key): exactly one `tscc` carrier; every carrier's `out` on a device that transmits and its
 `in` on a device that receives; the TSCC carrier's `in` and `out` on one full-duplex SDR, every carrier's `in` on that SDR, another carrier's `out` on
@@ -2168,6 +2377,7 @@ notice's fields, status not), cleared by TSI and DIVERTI, to a talkgroup, the up
 refusals (off, PSTNI, itself, a talkgroup not allowed), a UDT poll's Div_Cause_Fail | Rust tests (`cargo test`, run by ctest) |
 | Control channel features | Scenarios over `t3air` (`rust/src/t3ctltests.rs`): pre-emption and the RC cease, status delivery and alarms, 3 and 4 carriers, the C_BCASTs, mass re-registration, power save (a call, a status, packet data, short data and a poll to a sleeping MS in its wake frame; the poll's caller told to wait), C_MOVE, the asynchronous TSCC, full-duplex and broadcast calls; through the radio layer and `t3sim`: 4 carriers with pre-emption, a duplex call | Rust tests; C host test `rdof_t3unit_tests` |
 | Transmit interrupt | Scenarios over `t3air` (`rust/src/t3intests.rs`): a group call interrupted (the request and its C_ACKD, the RC in the TSCC's slot, the talker ceasing, P_PROTECT's fields and count, the interrupter talking, the others hearing it), the RC on a payload carrier, an individual call interrupted, in hang time, a talker that won't cease, an ALS call ended by its caller, the refusals (not the caller, G/I, no call, not a party, a broadcast call, the talker itself, a second interrupter), off by default, the call timer de-key on and off; P_PROTECT against table 7.31 (`t3spec_pdu.rs`); through the radio layer and `t3sim`: a group call interrupted, the RC and P_PROTECT read back from the air, the interrupter's voice header | Rust tests; C host test `rdof_t3unit_tests` |
+| Phone calls | Scenarios over `t3air` (`rust/src/t3phtests.rs`); the SIP user agent, G.711, the vocoder client against a fake vocoder; a site with a SIP server, a far phone and a fake vocoder on the host (section 3.23.9) | Rust tests; `rdofradio_e2e_t3_phone` |
 | C API | Init, a short scenario through the FFI, layouts | C host test `rdof_t3_tests` |
 | Web view | The C_RAND heard and answered events (order, fields, another system's registration), `radio_view` in a group call; the JSON during a call (radios, states, activity newest first, a small buffer) | Rust tests (`t3tests.rs`); `rdof_t3unit_tests`; `rdof_hostweb_tests` (`/api/trunk`, the cap) |
 | Packet data on bursts | MS to MS confirmed data and MS to the site's IP gateway (NAT, the gateway's ACK sent down by the site) over the burst path; across the two sites through the broker: confirmed MS to MS (the setup request with its data flag and the `data_pdu` message checked byte for byte but the stream ID), and the gateway's reply to an MS at the other site | `rdof_t3unit_tests` |
