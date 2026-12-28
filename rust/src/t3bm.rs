@@ -55,6 +55,8 @@ pub struct BmTg {
     heard_ms: i64, // the last stream down for it
     keyed_slot: u8, // the slot the site keyed it on (the master's dynamic there); 0 none
     fixed: u8,      // a slot the master carries it on that the site never keyed (a static there); 0 none
+    stray: u8,      // a slot whose dynamic doubles it, for tg_tick to drop; 0 none
+    stray_done: u8, // the slot last dropped for it (once: a static on both slots stays)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -339,12 +341,31 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
     b.downs[k] = DownSlot { stream: if x.terminator { 0 } else { id }, last_ms: now };
     if x.group {
         let i = tg_entry(b, x.dst);
+        let pin = b.pins.iter().find(|p| p.0 == x.dst).map_or(0, |p| p.1);
         let t = &mut b.tgs[i];
         let s = x.slot as u8;
-        if t.keyed_slot != 0 && t.keyed_slot != s && t.keyed_ms != 0 && now - t.keyed_ms < DYNAMIC_MS && t.fixed != s {
+        if pin != 0 && s != pin && t.stray_done != s && t.stray == 0 {
+            // pinned to the other slot: a dynamic here (keyed before a restart, or by hand) doubles it
+            t.stray = s;
+            log(u, |o| {
+                o.bytes(b"tier3: brandmeister: TG ");
+                o.int(i64::from(x.dst), 0);
+                o.bytes(b" is pinned to slot ");
+                o.int(i64::from(pin), 0);
+                o.bytes(b": dropping the dynamic on slot ");
+                o.int(i64::from(s), 0);
+            });
+        } else if pin == 0
+            && t.keyed_slot != 0
+            && t.keyed_slot != s
+            && t.keyed_ms != 0
+            && now - t.keyed_ms < DYNAMIC_MS
+            && t.fixed != s
+        {
             // down on a slot the site didn't key: a static there, so the site's dynamic on the other comes down
             // twice; calls go up on the static's slot, and tg_tick drops the dynamic
             t.fixed = s;
+            t.stray = t.keyed_slot;
             log(u, |o| {
                 o.bytes(b"tier3: brandmeister: TG ");
                 o.int(i64::from(x.dst), 0);
@@ -608,16 +629,18 @@ unsafe fn tg_tick(u: *mut Unit) {
     let nw = wanted(u, &mut want);
     let want = &want[..nw];
     let b = &mut *bm(u);
-    // a dynamic the site keyed on one slot for a talkgroup static on the other: drop that slot's dynamics
+    // a dynamic on one slot for a talkgroup pinned or static on the other: drop that slot's dynamics
     for i in 0..BM_TGS {
         let t = b.tgs[i];
-        if t.tg == 0 || t.fixed == 0 || t.keyed_slot == 0 || t.keyed_slot == t.fixed {
+        if t.tg == 0 || t.stray == 0 {
             continue;
         }
-        let s = t.keyed_slot;
+        let s = t.stray;
         if busy(b, usize::from(s - 1), now) {
             continue;
         }
+        b.tgs[i].stray = 0;
+        b.tgs[i].stray_done = s;
         for x in b.tgs.iter_mut() {
             if x.keyed_slot == s {
                 x.keyed_ms = 0;
