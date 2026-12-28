@@ -1024,6 +1024,32 @@ fn composite_tscc_emergency_before_preemption() {
     assert_eq!(air.ms[0].ceased(), 0, "A not pre-empted");
 }
 
+/// A BrandMeister emergency with TS2 busy and composite_brandmeister off: it may not take the TSCC's slot, so A's call
+/// on TS2 is pre-empted for it (the composite slot being free doesn't count for it), and it goes on TS2.
+#[test]
+fn composite_tscc_brandmeister_emergency_preempts() {
+    let mut s = site_with(|c| {
+        c.composite = 1;
+        c.preempt = 1;
+        c.net_queue_ms = 10_000;
+    });
+    let mut p = Policy::default_open();
+    p.wide_tg = IdSet::of(&[(9, 10)]);
+    p.static_tg = IdSet::of(&[(10, 10)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = one_carrier_busy(&mut log, &mut s, 20_000);
+    let now = air.now();
+    air.site.net_group_in(77, 5555, 10, F_FROM_BM | F_EMERGENCY, now);
+    let opened = air.until(3000, &mut log.f(), |a| a.site.status().ch[1].dst == 10);
+    assert!(opened, "the emergency on TS2 at once");
+    let close = log.of(EV_CH_CLOSE);
+    assert!(close.iter().any(|e| e.ch == 1 && e.why == CLOSE_PREEMPT && e.dst == 9), "A's call pre-empted");
+    let open = *log.of(EV_CH_OPEN).iter().find(|e| e.stream == 77).expect("opened");
+    assert_eq!(open.ch, 1, "on TS2, not the TSCC's slot");
+}
+
 /// A sleeping member and the composite slot: B (TG 10, registered with it) sleeps 1:4. With TS2 busy, C's call on TG
 /// 10 takes the TSCC's slot, and once the slot is lent the TSCC sends nothing, so no Late_Entry grant (6.6.2.4) can
 /// reach B later. So the composite grant, like any group call's, waits for B's wake frame (6.4.7.1; C_WACKD to C
