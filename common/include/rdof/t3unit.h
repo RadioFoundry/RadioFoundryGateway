@@ -84,9 +84,12 @@ typedef struct {
 
 /* phone calls' sockets (tier3.md 3.23): UDP, each bound to its local port (RTCP rtp_port + 1, the vocoder's any) */
 #define RDOF_T3PHONE_SOCK_SIP 0
-#define RDOF_T3PHONE_SOCK_RTP 1
-#define RDOF_T3PHONE_SOCK_RTCP 2
-#define RDOF_T3PHONE_SOCK_VOCODER 3
+/* call k's (0 to RDOF_T3PHONE_CALLS - 1): RTP on rtp_port + 2k, RTCP the next, the vocoder's on any port */
+#define RDOF_T3PHONE_SOCK_RTP(k) (1 + 3 * (k))
+#define RDOF_T3PHONE_SOCK_RTCP(k) (2 + 3 * (k))
+#define RDOF_T3PHONE_SOCK_VOCODER(k) (3 + 3 * (k))
+#define RDOF_T3PHONE_CALLS 4
+#define RDOF_T3PHONE_SOCKS (1 + 3 * RDOF_T3PHONE_CALLS)
 
 /* phone calls' counters */
 typedef struct {

@@ -4,11 +4,13 @@
 """The far side of a trunked site's phone calls for e2e_t3_phone.sh (docs/spec/fw/tier3.md 3.23), on this host:
 
 - a SIP server (RFC 3261) that challenges the site's REGISTER and INVITE (RFC 2617 digest, password "secret") and
-  answers the site's call to 5550123 after ringing;
+  answers each call the site places after ringing (the first "out", the next "out2", ...);
 - the far phone: a 1 kHz tone by RTP (G.711) into each call, the site's RTP counted, and two calls to the site, one to
   MS 1000002 by number, one to the site's own number that dials MS 1000001 by RFC 4733 events (then #);
 - a network vocoder speaking DVSI's AMBE-3000 packets over UDP: speech becomes a fixed frame, a frame becomes
-  PCM of 1000s.
+  PCM of 1000s; its sessions (client addresses) counted.
+
+INBOUND_AT or OVERDIAL_AT past SECONDS: that call isn't made.
 
   python3 t3phone_peer.py BASE_PORT SITE_SIP_PORT SECONDS INBOUND_AT OVERDIAL_AT
 
@@ -138,8 +140,7 @@ def sdp_port(body):
 
 # the calls: "out" the site's to 5550123, "in" ours to 1000002, "od" ours to the site's number (dialed by events)
 calls = {}
-answer_at = None
-pending_out = None
+pending_out = []  # (answer at, headers, source, name): the site's calls ringing here
 
 
 def call(name):
@@ -170,7 +171,6 @@ def in_dialog(name, method, cseq):
 
 
 def on_sip(d, src):
-    global answer_at, pending_out
     first, hdrs, body = parse(d)
     method = first.split()[0]
     if first.startswith("SIP/2.0"):
@@ -222,20 +222,27 @@ def on_sip(d, src):
             say("invite: bad digest")
             return
         user = first.split()[1].split(":")[1].split("@")[0]
-        say("invite: auth ok, to %s" % user)
-        c = call("out")
-        c["cid"] = hdr(hdrs, "call-id")
+        cid = hdr(hdrs, "call-id")
+        if any(c["cid"] == cid for c in calls.values()):
+            return  # a retransmission
+        n = sum(1 for k in calls if k.startswith("out"))
+        name = "out" if n == 0 else "out%d" % (n + 1)
+        pai = hdr(hdrs, "p-asserted-identity")
+        say("invite: auth ok, to %s%s" % (user, ", caller " + pai if pai else ""))
+        c = call(name)
+        c["cid"] = cid
         c["rtp_to"] = (HOST, sdp_port(body))
         sip.sendto(response(hdrs, "100 Trying"), src)
         sip.sendto(response(hdrs, "180 Ringing"), src)
-        pending_out = (hdrs, src)
-        answer_at = now() + 1.0
+        pending_out.append((now() + 1.0, hdrs, src, name))
     elif method == "ACK":
-        c = calls.get("out")
-        if c and c["cid"] == hdr(hdrs, "call-id") and pending_out is None and not c["up"] and answer_at is None:
+        cid = hdr(hdrs, "call-id")
+        name = next((n for n, c in calls.items() if n.startswith("out") and c["cid"] == cid), None)
+        c = calls.get(name)
+        if c and not c["up"] and not any(p[3] == name for p in pending_out):
             c["up"] = True
             c["until"] = now() + 30  # until the site hangs up
-            say("out: ACK")
+            say("%s: ACK" % name)
     elif method == "BYE":
         sip.sendto(response(hdrs, "200 OK"), src)
         name = next((n for n, c in calls.items() if c["cid"] == hdr(hdrs, "call-id")), "?")
@@ -250,6 +257,7 @@ def on_sip(d, src):
 # ── the vocoder: DVSI's AMBE-3000 packets ──
 
 counts = {"probe": 0, "config": 0, "encode": 0, "decode": 0, "bad": 0}
+sessions = set()
 
 
 def packet(ty, fields):
@@ -273,6 +281,7 @@ def on_vocoder(d, src):
         counts["bad"] += 1
         return
     ty, f = d[3], d[4:4 + n - 2]
+    sessions.add(src)
     if ty == 0 and f == b"\x30":
         counts["probe"] += 1
         voc.sendto(packet(0, b"\x30AMBE3000R\x00"), src)
@@ -321,12 +330,13 @@ while now() < SECS:
     if not done_od and t >= OD_AT:
         done_od = True
         invite_to_site("od", "site1")
-    if answer_at is not None and t >= answer_at:
-        hdrs, src = pending_out
-        contact = "Contact: <sip:5550123@%s:%d>" % (HOST, BASE)
+    for p in [p for p in pending_out if t >= p[0]]:
+        _, hdrs, src, name = p
+        user = hdr(hdrs, "to").split(":")[1].split("@")[0]
+        contact = "Contact: <sip:%s@%s:%d>" % (user, HOST, BASE)
         sip.sendto(response(hdrs, "200 OK", contact, sdp(0)), src)
-        answer_at, pending_out = None, None
-        say("out: answered")
+        pending_out.remove(p)
+        say("%s: answered" % name)
     if t >= next_rtp:
         next_rtp = t + 0.02
         ts += 160
@@ -347,7 +357,7 @@ while now() < SECS:
             if t < c["until"]:
                 rtp_send(c, c["pt"], tone(ts, alaw if c["pt"] == 8 else ulaw), c["sent"] == 0)
                 c["sent"] += 1
-            elif name != "out":
+            elif not name.startswith("out"):
                 c["until"] = 0
                 in_dialog(name, "BYE", 2)
                 say("%s: BYE to the site" % name)
@@ -358,4 +368,5 @@ while now() < SECS:
 
 for name, c in sorted(calls.items()):
     say("%s: rtp to the site %d, from it %d, voice %d" % (name, c["sent"], c["got"], c["voice"]))
+say("vocoder: sessions %d" % len(sessions))
 say("vocoder: probe %(probe)d, config %(config)d, encode %(encode)d, decode %(decode)d, bad %(bad)d" % counts)

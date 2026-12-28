@@ -238,6 +238,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
             add_test(NAME rdofradio_e2e_t3_phone COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone.sh
                      $<TARGET_FILE_DIR:rdofradio> 47031)
             set_tests_properties(rdofradio_e2e_t3_phone PROPERTIES TIMEOUT 90)
+            # two calls at once on a two-carrier site
+            add_test(NAME rdofradio_e2e_t3_phone2 COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone2.sh
+                     $<TARGET_FILE_DIR:rdofradio> 47131)
+            set_tests_properties(rdofradio_e2e_t3_phone2 PROPERTIES TIMEOUT 90)
         endif()
         # no RF: a two-carrier site, both out of the SDR; rdofsdr decodes the transmit file at both outs
         add_test(NAME rdofradio_e2e_t3_car2 COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_car2.sh

@@ -56,7 +56,7 @@ Principles:
 | Talkgroup lists | Registration with a talkgroup subscription/attachment list (C_AHOY from TATTSI, the Address Format upload, one Response_Info bit per talkgroup); DGNA from an MS (C_AHOY from DGNAI, C_DGNAHU then C_DGNAHD) or from the site, both modes; the site carries the talkgroups either list holds (3.17) |
 | Supplementary services | Stun and revive from the site (C_AHOY from STUNI; a stunned MS gets no user services), with or without the MS authenticating the TSCC (C_ACKVIT, C_ACKD Authentication_Response); kill (from KILLI, always authenticated); the Ambient Listening Service between MSs at the site (a setting); call diversion of voice, packet data, short data and status to an MS or a talkgroup, set, cleared and canceled by the recipient, the caller told the diverted address (3.18) |
 | Transmit interrupt | A listener's payload interrupt of a group or individual call (status 125), the ALS caller's end of the call (status 123) and the call timer de-key (6.4.14.3.2-6.4.14.3.4): C_ACKD or C_NACKD from TSI, the RC cease command to the talker, then P_PROTECT(EN_PTT_ONE_MS) to the interrupter or P_CLEAR; a setting, off by default (section 3.20) |
-| Phone calls | Telephone interconnect through PSTNI (6.6.2.1.2, 6.6.1.4.1.2): an MS dials (C_RAND to PSTNI, the C_AHOY for the digits, their BCD upload, C_WACKD, C_ACKD(MS_Alerting) while it rings, the PV_GRANT), calls from the line to an MS (named by the SIP URI, a setting, or dialed by DTMF), half duplex on one payload channel; rdofradio's line: a SIP account (digest, INVITE/CANCEL/BYE both ways, G.711 RTP, RFC 4733 in) and a network vocoder (DVSI's AMBE-3000 packets over UDP); one call at a time; off by default (section 3.23) |
+| Phone calls | Telephone interconnect through PSTNI (6.6.2.1.2, 6.6.1.4.1.2): an MS dials (C_RAND to PSTNI, the C_AHOY for the digits, their BCD upload, C_WACKD, C_ACKD(MS_Alerting) while it rings, the PV_GRANT), calls from the line to an MS (named by the SIP URI, a setting, or dialed by DTMF), half duplex on a payload channel; rdofradio's line: a SIP account (digest, INVITE/CANCEL/BYE both ways, G.711 RTP, RFC 4733 in, the MS's ID as the caller) and a network vocoder (DVSI's AMBE-3000 packets over UDP); up to `max_calls` calls at once (1 to 4); off by default (section 3.23) |
 | Refusals | C_NACKD(Not_Supported) for every other Service_Kind; Called_Party_Busy, Called_Group_Not_Allowed, Perm_User_Refused as provisioning says |
 | Network | Wide-area group calls both ways; individual calls across sites with an availability check over the network; Tier II to Tier III and back; registration records; site description; provisioning from the manager, cached at the site |
 | Services | The site controller (Rust, in RFG), the radio layer (C, in RFG), the router's additions, the manager and its dashboard (Python, network services), the MS simulator |
@@ -69,7 +69,7 @@ short data to gateways (extended addresses, supplementary data), a second TSCC, 
 says why), DGNA across sites for the site's records (a roaming MS's dynamic talkgroups), ALS from the site,
 transmit interrupt from a gateway or the network (3.20), call
 diversion to gateways or across sites, gateways other than the PSTN's (PABX, dispatcher), full-duplex phone calls
-(PSTNDI, 3.23.8), more than one phone call at a time, phone calls to an MS at another site, duplex calls over the
+(PSTNDI, 3.23.8), phone calls to an MS at another site, duplex calls over the
 network and duplex packet data, trunking on the W12 (the LR2021 can't stay keyed: slot-timing.md),
 encryption beyond pass-through.
 
@@ -1187,7 +1187,10 @@ Host tests `t3ctltests::parked_call_protects_then_acks_and_clears`, `t3ctltests:
 
 Voice calls between an MS and the PSTN gateway (PSTNI, table A.8). rdofradio bridges them to a telephone line: a
 SIP account (RFC 3261) and a network vocoder for the AMBE+2 voice. Off unless the app has `phone` (3.23.6); off,
-a C_RAND to PSTNI gets C_NACKD(Not_Supported) as before. One call at a time (the line has one vocoder channel).
+a C_RAND to PSTNI gets C_NACKD(Not_Supported) as before. Up to `max_calls` calls at once (1 by default, at most 4),
+each on its own payload channel, RTP port and vocoder session; past them a dial gets C_NACKD(SYSbusy) before its
+digits, and an INVITE 486 (test: `two_calls_on_the_line`, rust t3phtests; `two_calls_at_once`, rust sip;
+`e2e_t3_phone2.sh`). One SIP account carries them all; a one-carrier site has one payload channel, so 1 fits it.
 Half duplex today; full duplex is designed for (3.23.8). Code: `rust/src/t3phone.rs` (the controller's part),
 `rust/src/t3phline.rs` (the line), `rust/src/sip.rs`, `rust/src/g711.rs`, `rust/src/vocoder.rs`.
 
@@ -1295,7 +1298,7 @@ Under the `tier3` app:
 "phone": {
   "sip": {"server": "sip.example.com", "user": "5550100", "password": "example", "rtp_port": 40000},
   "vocoder": "vocoder.example.com:2460",
-  "ms": 0, "call_s": 300, "ring_s": 45
+  "ms": 0, "call_s": 300, "ring_s": 45, "max_calls": 1
 }
 ```
 
@@ -1308,7 +1311,7 @@ Under the `tier3` app:
 | `sip.user` | text | required | the account's user |
 | `sip.auth_user`, `sip.password` | text | `sip.user`, `""` | its digest credentials |
 | `sip.local_port` | port | 5060 | the site's SIP port |
-| `sip.rtp_port` | port, even | 40000 | the site's RTP port; RTCP the next |
+| `sip.rtp_port` | port, even | 40000 | the first call's RTP port, RTCP the next; each call after it two more |
 | `sip.register_s` | 60-86400 | 300 | the registration's time |
 | `sip.codec` | `pcmu`, `pcma` | `pcmu` | the G.711 law offered first |
 | `vocoder` | `host` or `host:port` | required | the network vocoder (3.23.7), port 2460 unless given |
@@ -1316,6 +1319,7 @@ Under the `tier3` app:
 | `call_s` | 0-4094 | 300 | the call timer (T_MS-LINE_TIMER); 0: the individual call's (3.8), none broadcast |
 | `ring_s` | 5-120 | 45 | how long the site waits for the far end to answer |
 | `vox_dbfs` | -90 to -10 | -50 | the line's level that keys the channel |
+| `max_calls` | 1-4 | 1 | calls at once: each takes a payload channel, two RTP ports and a vocoder session |
 
 `enabled`, `call_s` and `ring_s` are the controller's (`rdof_t3cfg_apply`, the manager's `cfg` may carry them);
 the rest are the line's (`rdof_t3cfg_phone`), local only. The password is in the settings file in clear, as
@@ -1325,7 +1329,8 @@ the other networks' are.
 
 The site has no AMBE+2 coder. It uses a network vocoder server that speaks DVSI's AMBE-3000 packet protocol over
 UDP (the AMBE-3000R manual's packet format, section 6): one packet a datagram, to `vocoder` (port 2460 by
-default), from an ephemeral port. Answers come back to that port, in the order asked. The client is behind a small
+default), from an ephemeral port: one port, so one server session, for each of the `max_calls` calls. Answers
+come back to that port, in the order asked. The client is behind a small
 interface (`vocoder::Vocoder`: frames in, PCM out and back), so another transport can be added beside it.
 
 Packets: START 0x61, LENGTH (2 bytes, big-endian: the bytes after TYPE, the parity field included), TYPE (0x00
@@ -1355,8 +1360,9 @@ What the client sends:
   show a 0x00 after it; SAMPLES is field 0x03 (table 108), not 0x30. The manual's example 6.11.2 has the wrong
   LENGTH: it should be 0x0149.
 
-Up means the PRODID answered and RATET and INIT were taken. The line is ready when it's registered and the vocoder
-is up; the controller then takes phone calls (`rdof_t3_phone_ready`).
+Up means the PRODID answered and RATET and INIT were taken. The line is ready when it's registered and the first
+call's vocoder session is up; it then tells the controller how many calls it carries (`rdof_t3_phone_ready`, 0
+while it's down), and the controller refuses a dial once that many are set up or on a channel.
 
 #### 3.23.8 Full duplex (the next step, not built)
 
@@ -1456,7 +1462,7 @@ in table 6.5 and the off-air captures), `par` (`a`, `b`, `ab`), `area_bits` (1..
 | `broadcast` | object | section 3.2 | `adjacent_s`, `chan_freq_s`, `local_time_s`, `call_timers_s`, `vote_now_s`, `ann_tscc_s` (0 = off, else 1-600 s; the last three off by default, section 3.11); `vote_blk` (2-10 TDMA frames, 6): VOTE_BLK after a Vote_Now; `priority` (0-7, 0): the site's priority for the Radiated Preference Strategy (table 6.81: 1 highest, 7 lowest, 0 non-preferred), sent as the confirmed priority with each neighbor and in `info` (section 3.11). Local settings: the manager's `cfg` doesn't carry them |
 | `services` | object | | `emergency_preempt` (bool, false): clear a running call for a waiting emergency (section 3.9); `power_save` (0-7, 0): the largest PowerSave_RQ granted, 0 none; `power_save_awake_s` (0.1-60, 1); `power_save_group_hold_s` (0-10, 2): how long a group call waits for its sleeping members' wake frame (section 3.11); `mass_reg_at_start_s` (0-200000, 0): a mass re-registration at start within this time (section 3.11); `hibernate_s` (0 or 1-300, 0): T_BS_Inactive of the asynchronous TSCC, 0 never (section 3.12); `duplex` (bool, false): full-duplex individual calls (section 3.13); `composite_tscc` (bool, false): the TSCC's slot carries a call when no payload channel is free (section 3.19); `composite_late_entry` (bool, false): while that slot is lent, Late_Entry grants as P_GRANTs on it in its call's hang time (section 3.19); `composite_brandmeister` (bool, false): BrandMeister talkgroup calls may take that slot too (section 3.19); `payload_late_entry` (bool, false), `illegally_parked_s` (0-60, 0), `clear_lpcn` (0-4095, 0), `ack_before_grant` (bool, false), `ack_before_grant_gap_s` (0-2, 0.12): field-site behaviors on a payload channel (section 3.22); `transmit_interrupt` (bool, false): payload interrupt, ALS termination and the call timer de-key (section 3.20); `ip_address_upload` (bool, false): packet data to IPI uploads the IP address first (section 3.16), and IP connection advice at registration is offered (section 3.4; off, it gets IP_Connection_failed). Local settings only for now; the manager's `cfg` doesn't carry them |
 | `auth` | `off`, `registration`, `required` | `off` | MS authentication (section 3.14): challenge MSs with a key at registration, or every MS. Local settings only; the manager's `cfg` doesn't carry it |
-| `phone` | object | none | phone calls through PSTNI (section 3.23.6): `sip` (the account: `server`, `user`, `password` ...), `vocoder` (`host:port`), `ms`, `call_s`, `ring_s`, `vox_dbfs`, `enabled` |
+| `phone` | object | none | phone calls through PSTNI (section 3.23.6): `sip` (the account: `server`, `user`, `password` ...), `vocoder` (`host:port`), `ms`, `call_s`, `ring_s`, `vox_dbfs`, `max_calls`, `enabled` |
 
 Checks (refusals name the key): exactly one `tscc` carrier; every carrier's `out` on a device that transmits and its
 `in` on a device that receives; the TSCC carrier's `in` and `out` on one full-duplex SDR, every carrier's `in` on that SDR, another carrier's `out` on

@@ -432,9 +432,10 @@ pub fn sdp(w: &mut W, ip: u32, port: u16, session: u32, pt: u8, other_pt: Option
 pub struct Account {
     pub server: Addr,
     pub local: Addr, // ours as the server sees it (Via, Contact, SDP)
-    pub rtp_port: u16,
+    pub rtp_port: u16, // the first call's (RTCP the next); each call after it two more
     pub expires_s: u32,
-    pub pt: u8, // the G.711 type preferred
+    pub pt: u8,    // the G.711 type preferred
+    pub calls: u8, // calls in hand at once, 1 to CALLS: past them a new one is refused (486), placing one fails
     pub domain: [u8; 64],
     pub user: [u8; 32],
     pub auth_user: [u8; 32],
@@ -449,6 +450,7 @@ impl Default for Account {
             rtp_port: 0,
             expires_s: 300,
             pt: 0,
+            calls: 1,
             domain: [0; 64],
             user: [0; 32],
             auth_user: [0; 32],
@@ -462,20 +464,21 @@ impl Default for Account {
 pub enum Ev {
     /// Registered (true), or not any more.
     Registered(bool),
-    /// A call came: the To, request-URI and From (the caller) user parts (NUL-padded). Answer with ring, answer or reject.
-    Incoming { to: [u8; 32], uri: [u8; 32], from: [u8; 32] },
-    /// The far end rings (180, 183).
-    Ringing,
-    /// The call is up: its audio.
-    Answered(Media),
-    /// A call placed won't go on: the final response's code (408: no answer from the server).
-    Failed(u16),
+    /// A call came, in slot c: the To, request-URI and From (the caller) user parts (NUL-padded). Answer with ring,
+    /// answer or reject.
+    Incoming { c: usize, to: [u8; 32], uri: [u8; 32], from: [u8; 32] },
+    /// Call c's far end rings (180, 183).
+    Ringing(usize),
+    /// Call c is up: its audio.
+    Answered(usize, Media),
+    /// Call c, placed, won't go on: the final response's code (408: no answer from the server).
+    Failed(usize, u16),
     /// The server refused the registration: its final response's code (403: the credentials, or the account's
     /// address rules). The next REGISTER waits 1 minute, doubling to 32 minutes, so a refused account doesn't trip
     /// the server's ban on repeated failures.
     Refused(u16),
-    /// The far end hung up (BYE, or CANCEL before the answer), or the call's dialog failed.
-    Ended,
+    /// Call c's far end hung up (BYE, or CANCEL before the answer), or its dialog failed.
+    Ended(usize),
 }
 
 const T1: i64 = 500;
@@ -559,6 +562,9 @@ impl Default for Call {
 
 const EVS: usize = 8;
 
+/// Calls in hand at most (Account::calls says how many the account takes).
+pub const CALLS: usize = 4;
+
 pub struct Ua {
     pub acct: Account,
     rng: u32,
@@ -575,9 +581,9 @@ pub struct Ua {
     reg_tx: Tx,
     // the address the server sees (its Via received= and rport=, RFC 3581) when it isn't ours: behind NAT
     public: Addr,
-    // the call
-    call: Call,
-    call_tx: Tx,
+    // the calls, each with its transaction
+    calls: [Call; CALLS],
+    txs: [Tx; CALLS],
     evs: [Option<Ev>; EVS],
     nev: usize,
     session: u32,
@@ -602,8 +608,8 @@ impl Ua {
             reg_refused: 0,
             reg_tx: Tx::default(),
             public: Addr::default(),
-            call: Call::default(),
-            call_tx: Tx::default(),
+            calls: [Call::default(); CALLS],
+            txs: [Tx::default(); CALLS],
             evs: [None; EVS],
             nev: 0,
             session: 0,
@@ -633,7 +639,7 @@ impl Ua {
 
     /// No call in hand.
     pub fn idle(&self) -> bool {
-        self.call.state == C_IDLE
+        self.calls.iter().all(|c| c.state == C_IDLE)
     }
 
     pub fn next_ev(&mut self) -> Option<Ev> {
@@ -849,13 +855,30 @@ impl Ua {
         self.rand()
     }
 
+    /// The call with this Call-ID.
+    fn find(&self, call_id: &[u8]) -> Option<usize> {
+        (0..CALLS).find(|&c| self.calls[c].state != C_IDLE && z(&self.calls[c].call_id) == call_id)
+    }
+
+    /// A slot for a new call, while fewer than the account's calls are in hand.
+    fn free_slot(&self) -> Option<usize> {
+        let busy = self.calls.iter().filter(|c| c.state != C_IDLE).count();
+        if busy >= usize::from(self.acct.calls.clamp(1, CALLS as u8)) {
+            return None;
+        }
+        self.calls.iter().position(|c| c.state == C_IDLE)
+    }
+
+    /// Call c's RTP port: the account's, then every second one (RTCP the next).
+    fn rtp_port(&self, c: usize) -> u16 {
+        self.acct.rtp_port.wrapping_add(2 * c as u16)
+    }
+
     /// Calls number (digits) at the server's domain for caller (an MS's ID as digits; empty: the account alone): it
     /// goes in the From's display name and a P-Asserted-Identity, which a server that trusts us shows as the caller
-    /// (RFC 3325). False: a call in hand already.
-    pub fn invite(&mut self, number: &[u8], caller: &[u8], out: Send) -> bool {
-        if self.call.state != C_IDLE {
-            return false;
-        }
+    /// (RFC 3325). The call's slot, or None: as many calls in hand as the account takes.
+    pub fn invite(&mut self, number: &[u8], caller: &[u8], out: Send) -> Option<usize> {
+        let k = self.free_slot()?;
         let mut c = Call::default();
         let mut w = W::new();
         let (a, b) = (self.rand(), self.rand());
@@ -878,29 +901,29 @@ impl Ua {
         r.s(b"<").s(w.bytes()).s(b">");
         set(&mut c.remote, r.bytes());
         c.state = C_CALLING;
-        self.call = c;
-        self.send_invite(None, out);
-        true
+        self.calls[k] = c;
+        self.send_invite(k, None, out);
+        Some(k)
     }
 
-    fn send_invite(&mut self, chal: Option<(&[u8], bool)>, out: Send) -> bool {
-        self.call.cseq += 1;
-        self.call.inv_cseq = self.call.cseq;
-        self.call.branch = self.rand();
+    fn send_invite(&mut self, c: usize, chal: Option<(&[u8], bool)>, out: Send) -> bool {
+        self.calls[c].cseq += 1;
+        self.calls[c].inv_cseq = self.calls[c].cseq;
+        self.calls[c].branch = self.rand();
         let mut body = W::new();
         let other = if self.acct.pt == 8 { 0 } else { 8 };
         self.session += 1;
-        sdp(&mut body, self.own().ip, self.acct.rtp_port, self.session, self.acct.pt, Some(other), 101);
+        sdp(&mut body, self.own().ip, self.rtp_port(c), self.session, self.acct.pt, Some(other), 101);
         let mut w = W::new();
-        let uri = self.call.uri;
+        let uri = self.calls[c].uri;
         w.s(b"INVITE ").s(z(&uri)).s(b" SIP/2.0\r\n");
-        let br = self.call.branch;
+        let br = self.calls[c].branch;
         self.via(&mut w, br);
-        w.s(b"From: ").s(z(&self.call.local)).s(b"\r\nTo: ").s(z(&self.call.remote));
-        w.s(b"\r\nCall-ID: ").s(z(&self.call.call_id)).s(b"\r\nCSeq: ").digits(self.call.cseq);
+        w.s(b"From: ").s(z(&self.calls[c].local)).s(b"\r\nTo: ").s(z(&self.calls[c].remote));
+        w.s(b"\r\nCall-ID: ").s(z(&self.calls[c].call_id)).s(b"\r\nCSeq: ").digits(self.calls[c].cseq);
         w.s(b" INVITE\r\n");
         self.contact(&mut w);
-        let caller = self.call.caller;
+        let caller = self.calls[c].caller;
         if caller[0] != 0 {
             w.s(b"P-Asserted-Identity: \"").s(z(&caller)).s(b"\" <sip:").s(z(&caller)).s(b"@");
             w.s(z(&self.acct.domain)).s(b">\r\n");
@@ -913,46 +936,46 @@ impl Ua {
         }
         Self::tail(&mut w, true, body.bytes());
         let (now, to) = (self.now, self.acct.server);
-        Self::start_tx(&mut self.call_tx, &w, to, now, true, out);
+        Self::start_tx(&mut self.txs[c], &w, to, now, true, out);
         true
     }
 
     /// ACK: for a 2xx a new transaction (branch new), else the INVITE's (RFC 3261 17.1.1.3); to's tag as given.
-    fn ack(&mut self, to_hdr: &[u8], two_xx: bool, out: Send) {
+    fn ack(&mut self, c: usize, to_hdr: &[u8], two_xx: bool, out: Send) {
         let mut w = W::new();
-        let target = if two_xx { self.call.target } else { self.call.uri };
+        let target = if two_xx { self.calls[c].target } else { self.calls[c].uri };
         w.s(b"ACK ").s(z(&target)).s(b" SIP/2.0\r\n");
-        let br = if two_xx { self.rand() } else { self.call.branch };
+        let br = if two_xx { self.rand() } else { self.calls[c].branch };
         self.via(&mut w, br);
-        w.s(b"From: ").s(z(&self.call.local)).s(b"\r\nTo: ").s(to_hdr);
-        w.s(b"\r\nCall-ID: ").s(z(&self.call.call_id)).s(b"\r\nCSeq: ").digits(self.call.inv_cseq);
+        w.s(b"From: ").s(z(&self.calls[c].local)).s(b"\r\nTo: ").s(to_hdr);
+        w.s(b"\r\nCall-ID: ").s(z(&self.calls[c].call_id)).s(b"\r\nCSeq: ").digits(self.calls[c].inv_cseq);
         w.s(b" ACK\r\n");
         Self::tail(&mut w, false, b"");
         out(self.acct.server, w.bytes());
     }
 
-    fn bye(&mut self, out: Send) {
-        self.call.cseq += 1;
+    fn bye(&mut self, c: usize, out: Send) {
+        self.calls[c].cseq += 1;
         let mut w = W::new();
-        w.s(b"BYE ").s(z(&self.call.target)).s(b" SIP/2.0\r\n");
+        w.s(b"BYE ").s(z(&self.calls[c].target)).s(b" SIP/2.0\r\n");
         let br = self.rand();
         self.via(&mut w, br);
-        w.s(b"From: ").s(z(&self.call.local)).s(b"\r\nTo: ").s(z(&self.call.remote));
-        w.s(b"\r\nCall-ID: ").s(z(&self.call.call_id)).s(b"\r\nCSeq: ").digits(self.call.cseq);
+        w.s(b"From: ").s(z(&self.calls[c].local)).s(b"\r\nTo: ").s(z(&self.calls[c].remote));
+        w.s(b"\r\nCall-ID: ").s(z(&self.calls[c].call_id)).s(b"\r\nCSeq: ").digits(self.calls[c].cseq);
         w.s(b" BYE\r\n");
         Self::tail(&mut w, false, b"");
         let (now, to) = (self.now, self.acct.server);
-        Self::start_tx(&mut self.call_tx, &w, to, now, false, out);
-        self.call.state = C_BYE;
+        Self::start_tx(&mut self.txs[c], &w, to, now, false, out);
+        self.calls[c].state = C_BYE;
     }
 
-    fn cancel(&mut self, out: Send) {
+    fn cancel(&mut self, c: usize, out: Send) {
         let mut w = W::new();
-        w.s(b"CANCEL ").s(z(&self.call.uri)).s(b" SIP/2.0\r\n");
-        let br = self.call.branch;
+        w.s(b"CANCEL ").s(z(&self.calls[c].uri)).s(b" SIP/2.0\r\n");
+        let br = self.calls[c].branch;
         self.via(&mut w, br);
-        w.s(b"From: ").s(z(&self.call.local)).s(b"\r\nTo: ").s(z(&self.call.remote));
-        w.s(b"\r\nCall-ID: ").s(z(&self.call.call_id)).s(b"\r\nCSeq: ").digits(self.call.inv_cseq);
+        w.s(b"From: ").s(z(&self.calls[c].local)).s(b"\r\nTo: ").s(z(&self.calls[c].remote));
+        w.s(b"\r\nCall-ID: ").s(z(&self.calls[c].call_id)).s(b"\r\nCSeq: ").digits(self.calls[c].inv_cseq);
         w.s(b" CANCEL\r\n");
         Self::tail(&mut w, false, b"");
         // the INVITE's retransmissions stop; its final response (487) still comes and is ACKed
@@ -960,99 +983,100 @@ impl Ua {
         let to = self.acct.server;
         let mut tx = Tx::default();
         Self::start_tx(&mut tx, &w, to, now, false, out);
-        self.call_tx = tx;
-        self.call.state = C_CANCELLING;
+        self.txs[c] = tx;
+        self.calls[c].state = C_CANCELLING;
     }
 
-    /// Hangs up whatever the call is at: CANCEL before an answer, BYE after, a refusal for one not answered.
-    pub fn hangup(&mut self, out: Send) {
-        match self.call.state {
-            C_CALLING | C_RINGING => self.cancel(out),
-            C_INCOMING => self.reject(480, out),
-            C_ANSWERING | C_UP => self.bye(out),
+    /// Hangs up call c whatever it's at: CANCEL before an answer, BYE after, a refusal for one not answered.
+    pub fn hangup(&mut self, c: usize, out: Send) {
+        if c >= CALLS {
+            return;
+        }
+        match self.calls[c].state {
+            C_CALLING | C_RINGING => self.cancel(c, out),
+            C_INCOMING => self.reject(c, 480, out),
+            C_ANSWERING | C_UP => self.bye(c, out),
             _ => {}
         }
     }
 
     fn call_response(&mut self, m: &Msg, out: Send) {
         let Some((n, method)) = m.cseq() else { return };
-        if m.call_id() != z(&self.call.call_id) {
-            return;
-        }
-        if method == b"INVITE" && n == self.call.inv_cseq {
+        let Some(c) = self.find(m.call_id()) else { return };
+        if method == b"INVITE" && n == self.calls[c].inv_cseq {
             let to = m.header(b"to").unwrap_or(b"");
             let mut toh = [0u8; 160];
             set(&mut toh, to);
             if m.code < 200 {
                 // any provisional ends the INVITE's retransmissions; 180 or 183 (not 100) is the far end ringing
-                if self.call.state == C_CALLING {
-                    self.call_tx.on = false;
-                    self.call.state = C_RINGING;
+                if self.calls[c].state == C_CALLING {
+                    self.txs[c].on = false;
+                    self.calls[c].state = C_RINGING;
                 }
-                if self.call.state == C_RINGING && m.code > 100 && !self.call.rang {
-                    self.call.rang = true;
-                    self.ev(Ev::Ringing);
+                if self.calls[c].state == C_RINGING && m.code > 100 && !self.calls[c].rang {
+                    self.calls[c].rang = true;
+                    self.ev(Ev::Ringing(c));
                 }
                 return;
             }
             if m.code < 300 {
                 // 2xx: the dialog (a retransmission: ACK it again)
-                if !self.call.answered {
-                    self.call.answered = true;
-                    set(&mut self.call.remote, to);
-                    if let Some(c) = m.header(b"contact") {
-                        set(&mut self.call.target, uri_of(c));
+                if !self.calls[c].answered {
+                    self.calls[c].answered = true;
+                    set(&mut self.calls[c].remote, to);
+                    if let Some(ct) = m.header(b"contact") {
+                        set(&mut self.calls[c].target, uri_of(ct));
                     }
                 }
-                let remote = self.call.remote;
-                self.ack(z(&remote), true, out);
-                if self.call.state == C_CANCELLING || self.call.bye_after {
-                    self.call.bye_after = false;
-                    self.bye(out);
+                let remote = self.calls[c].remote;
+                self.ack(c, z(&remote), true, out);
+                if self.calls[c].state == C_CANCELLING || self.calls[c].bye_after {
+                    self.calls[c].bye_after = false;
+                    self.bye(c, out);
                     return;
                 }
-                if matches!(self.call.state, C_CALLING | C_RINGING) {
-                    self.call_tx.on = false;
-                    self.call.state = C_UP;
+                if matches!(self.calls[c].state, C_CALLING | C_RINGING) {
+                    self.txs[c].on = false;
+                    self.calls[c].state = C_UP;
                     match sdp_media(m.body) {
-                        Some(md) => self.ev(Ev::Answered(md)),
+                        Some(md) => self.ev(Ev::Answered(c, md)),
                         None => {
-                            self.ev(Ev::Failed(488));
-                            self.bye(out);
+                            self.ev(Ev::Failed(c, 488));
+                            self.bye(c, out);
                         }
                     }
                 }
                 return;
             }
             // a final refusal: ACKed on the INVITE's transaction
-            self.ack(z(&toh), false, out);
-            if (m.code == 401 || m.code == 407) && self.call.auth_tries < 2 && self.call.state != C_CANCELLING {
-                self.call.auth_tries += 1;
+            self.ack(c, z(&toh), false, out);
+            if (m.code == 401 || m.code == 407) && self.calls[c].auth_tries < 2 && self.calls[c].state != C_CANCELLING {
+                self.calls[c].auth_tries += 1;
                 let h: &[u8] = if m.code == 401 { b"www-authenticate" } else { b"proxy-authenticate" };
                 let mut cb = [0u8; 512];
-                let c = m.header(h).unwrap_or(b"");
-                let k = c.len().min(cb.len());
-                cb[..k].copy_from_slice(&c[..k]);
-                if self.send_invite(Some((&cb[..k], m.code == 407)), out) {
-                    self.call.state = C_CALLING;
+                let ch = m.header(h).unwrap_or(b"");
+                let k = ch.len().min(cb.len());
+                cb[..k].copy_from_slice(&ch[..k]);
+                if self.send_invite(c, Some((&cb[..k], m.code == 407)), out) {
+                    self.calls[c].state = C_CALLING;
                     return;
                 }
             }
-            let was = self.call.state;
-            self.call_tx.on = false;
-            self.call = Call::default();
+            let was = self.calls[c].state;
+            self.txs[c].on = false;
+            self.calls[c] = Call::default();
             if was != C_CANCELLING {
-                self.ev(Ev::Failed(m.code));
+                self.ev(Ev::Failed(c, m.code));
             }
             return;
         }
-        if method == b"BYE" && self.call.state == C_BYE && m.code >= 200 {
-            self.call_tx.on = false;
-            self.call = Call::default();
+        if method == b"BYE" && self.calls[c].state == C_BYE && m.code >= 200 {
+            self.txs[c].on = false;
+            self.calls[c] = Call::default();
         } else if method == b"CANCEL" && m.code >= 200 {
-            self.call_tx.on = false; // the INVITE's 487 ends it
+            self.txs[c].on = false; // the INVITE's 487 ends it
             if m.code >= 300 {
-                self.call.bye_after = true; // too late to cancel: the 200 comes
+                self.calls[c].bye_after = true; // too late to cancel: the 200 comes
             }
         }
     }
@@ -1060,22 +1084,22 @@ impl Ua {
     // ── as the called party ──
 
     /// A response to the INVITE taken (UAS), with our tag on To; body an answer's SDP.
-    fn respond(&mut self, code: u16, reason: &[u8], body: Option<&[u8]>, out: Send) -> W {
-        let inv = self.call.invite;
+    fn respond(&mut self, c: usize, code: u16, reason: &[u8], body: Option<&[u8]>, out: Send) -> W {
+        let inv = self.calls[c].invite;
         let mut w = W::new();
-        let Some(m) = Msg::parse(&inv[..self.call.invite_len]) else { return w };
+        let Some(m) = Msg::parse(&inv[..self.calls[c].invite_len]) else { return w };
         w.s(b"SIP/2.0 ").digits(u32::from(code));
         w.s(b" ").s(reason).s(b"\r\n");
         for v in m.headers(b"via") {
             w.s(b"Via: ").s(v).s(b"\r\n");
         }
-        w.s(b"From: ").s(m.header(b"from").unwrap_or(b"")).s(b"\r\nTo: ").s(z(&self.call.local));
+        w.s(b"From: ").s(m.header(b"from").unwrap_or(b"")).s(b"\r\nTo: ").s(z(&self.calls[c].local));
         w.s(b"\r\nCall-ID: ").s(m.call_id()).s(b"\r\nCSeq: ").s(m.header(b"cseq").unwrap_or(b"")).s(b"\r\n");
         if (180..300).contains(&code) {
             self.contact(&mut w);
         }
         Self::tail(&mut w, body.is_some(), body.unwrap_or(b""));
-        out(self.call.invite_from, w.bytes());
+        out(self.calls[c].invite_from, w.bytes());
         w
     }
 
@@ -1102,73 +1126,72 @@ impl Ua {
     }
 
     fn incoming(&mut self, m: &Msg, d: &[u8], from: Addr, out: Send) {
-        if self.call.state != C_IDLE {
-            if m.call_id() == z(&self.call.call_id) {
-                // a retransmission: the last response again
-                if self.call.state == C_INCOMING {
-                    self.respond(if self.call.answered { 180 } else { 100 }, b"Ringing", None, out);
-                }
-                return;
+        if let Some(c) = self.find(m.call_id()) {
+            // a retransmission: the last response again
+            if self.calls[c].state == C_INCOMING {
+                self.respond(c, if self.calls[c].answered { 180 } else { 100 }, b"Ringing", None, out);
             }
-            return self.reply(m, from, 486, b"Busy Here", out);
+            return;
         }
-        let mut c = Call::default();
+        let Some(k) = self.free_slot() else { return self.reply(m, from, 486, b"Busy Here", out) };
+        let c = k;
+        let mut call = Call::default();
         let n = d.len().min(MSG_MAX);
-        c.invite[..n].copy_from_slice(&d[..n]);
-        c.invite_len = n;
-        c.invite_from = from;
-        set(&mut c.call_id, m.call_id());
+        call.invite[..n].copy_from_slice(&d[..n]);
+        call.invite_len = n;
+        call.invite_from = from;
+        set(&mut call.call_id, m.call_id());
         let mut w = W::new();
         let t = self.new_tag();
         w.s(m.header(b"to").unwrap_or(b"")).s(b";tag=").hex(t);
-        set(&mut c.local, w.bytes());
-        set(&mut c.remote, m.header(b"from").unwrap_or(b""));
-        set(&mut c.target, uri_of(m.header(b"contact").unwrap_or(b"")));
-        c.cseq = 0;
-        c.state = C_INCOMING;
-        self.call = c;
+        set(&mut call.local, w.bytes());
+        set(&mut call.remote, m.header(b"from").unwrap_or(b""));
+        set(&mut call.target, uri_of(m.header(b"contact").unwrap_or(b"")));
+        call.cseq = 0;
+        call.state = C_INCOMING;
+        self.calls[c] = call;
         let Some(md) = sdp_media(m.body) else {
-            self.respond(488, b"Not Acceptable Here", None, out);
-            self.call = Call::default();
+            self.respond(c, 488, b"Not Acceptable Here", None, out);
+            self.calls[c] = Call::default();
             return;
         };
-        self.call.offer = md;
-        self.respond(100, b"Trying", None, out);
+        self.calls[c].offer = md;
+        self.respond(c, 100, b"Trying", None, out);
         let (mut to, mut uri, mut from) = ([0u8; 32], [0u8; 32], [0u8; 32]);
         set(&mut to, user_of(uri_of(m.header(b"to").unwrap_or(b""))));
         set(&mut uri, user_of(m.uri));
         set(&mut from, user_of(uri_of(m.header(b"from").unwrap_or(b""))));
-        self.ev(Ev::Incoming { to, uri, from });
+        self.ev(Ev::Incoming { c, to, uri, from });
     }
 
-    /// The call taken rings (180).
-    pub fn ring(&mut self, out: Send) {
-        if self.call.state == C_INCOMING && !self.call.answered {
-            self.call.answered = true; // 180 sent: its retransmission
-            self.respond(180, b"Ringing", None, out);
+    /// Call c, taken, rings (180).
+    pub fn ring(&mut self, c: usize, out: Send) {
+        if c < CALLS && self.calls[c].state == C_INCOMING && !self.calls[c].answered {
+            self.calls[c].answered = true; // 180 sent: its retransmission
+            self.respond(c, 180, b"Ringing", None, out);
         }
     }
 
-    /// Answers the call taken (200 with our SDP answer): its audio.
-    pub fn answer(&mut self, out: Send) -> Option<Media> {
-        if self.call.state != C_INCOMING {
+    /// Answers call c, taken (200 with our SDP answer): its audio.
+    pub fn answer(&mut self, c: usize, out: Send) -> Option<Media> {
+        if c >= CALLS || self.calls[c].state != C_INCOMING {
             return None;
         }
-        let md = self.call.offer;
+        let md = self.calls[c].offer;
         let mut body = W::new();
         self.session += 1;
-        sdp(&mut body, self.own().ip, self.acct.rtp_port, self.session, md.pt, None, md.dtmf_pt);
-        let w = self.respond(200, b"OK", Some(body.bytes()), out);
-        let (now, to) = (self.now, self.call.invite_from);
-        Self::start_tx(&mut self.call_tx, &w, to, now, false, &mut |_, _| {});
-        self.call.state = C_ANSWERING;
-        self.call.cseq = 0;
+        sdp(&mut body, self.own().ip, self.rtp_port(c), self.session, md.pt, None, md.dtmf_pt);
+        let w = self.respond(c, 200, b"OK", Some(body.bytes()), out);
+        let (now, to) = (self.now, self.calls[c].invite_from);
+        Self::start_tx(&mut self.txs[c], &w, to, now, false, &mut |_, _| {});
+        self.calls[c].state = C_ANSWERING;
+        self.calls[c].cseq = 0;
         Some(md)
     }
 
-    /// Refuses the call taken (486 Busy Here, 480 Temporarily Unavailable, 404, 603 Decline...).
-    pub fn reject(&mut self, code: u16, out: Send) {
-        if self.call.state == C_INCOMING {
+    /// Refuses call c, taken (486 Busy Here, 480 Temporarily Unavailable, 404, 603 Decline...).
+    pub fn reject(&mut self, c: usize, code: u16, out: Send) {
+        if c < CALLS && self.calls[c].state == C_INCOMING {
             let reason: &[u8] = match code {
                 486 => b"Busy Here",
                 404 => b"Not Found",
@@ -1176,33 +1199,35 @@ impl Ua {
                 503 => b"Service Unavailable",
                 _ => b"Temporarily Unavailable",
             };
-            self.respond(code, reason, None, out);
-            self.call = Call::default(); // its ACK is taken and dropped
+            self.respond(c, code, reason, None, out);
+            self.calls[c] = Call::default(); // its ACK is taken and dropped
         }
     }
 
     fn request(&mut self, m: &Msg, d: &[u8], from: Addr, out: Send) {
-        let ours = m.call_id() == z(&self.call.call_id) && self.call.state != C_IDLE;
+        let found = self.find(m.call_id());
+        let ours = found.is_some();
+        let c = found.unwrap_or(0);
         match m.method {
-            b"INVITE" if !ours || self.call.state == C_INCOMING => self.incoming(m, d, from, out),
+            b"INVITE" if !ours || self.calls[c].state == C_INCOMING => self.incoming(m, d, from, out),
             b"INVITE" => self.reply(m, from, 491, b"Request Pending", out), // no re-INVITEs
             b"ACK" => {
-                if ours && self.call.state == C_ANSWERING {
-                    self.call_tx.on = false;
-                    self.call.state = C_UP;
+                if ours && self.calls[c].state == C_ANSWERING {
+                    self.txs[c].on = false;
+                    self.calls[c].state = C_UP;
                 }
             }
             b"BYE" if ours => {
                 self.reply(m, from, 200, b"OK", out);
-                self.call_tx.on = false;
-                self.call = Call::default();
-                self.ev(Ev::Ended);
+                self.txs[c].on = false;
+                self.calls[c] = Call::default();
+                self.ev(Ev::Ended(c));
             }
-            b"CANCEL" if ours && self.call.state == C_INCOMING => {
+            b"CANCEL" if ours && self.calls[c].state == C_INCOMING => {
                 self.reply(m, from, 200, b"OK", out);
-                self.respond(487, b"Request Terminated", None, out);
-                self.call = Call::default();
-                self.ev(Ev::Ended);
+                self.respond(c, 487, b"Request Terminated", None, out);
+                self.calls[c] = Call::default();
+                self.ev(Ev::Ended(c));
             }
             b"OPTIONS" => self.reply(m, from, 200, b"OK", out),
             b"BYE" | b"CANCEL" => self.reply(m, from, 481, b"Call/Transaction Does Not Exist", out),
@@ -1234,13 +1259,15 @@ impl Ua {
             self.reg_tries = 0;
             self.register(None, out);
         }
-        if Self::retx(&mut self.call_tx, now, out) {
-            let s = self.call.state;
-            self.call = Call::default();
-            match s {
-                C_CALLING | C_RINGING => self.ev(Ev::Failed(408)),
-                C_ANSWERING | C_UP => self.ev(Ev::Ended), // no ACK (RFC 3261 13.3.1.4): the dialog ends
-                _ => {}
+        for c in 0..CALLS {
+            if Self::retx(&mut self.txs[c], now, out) {
+                let s = self.calls[c].state;
+                self.calls[c] = Call::default();
+                match s {
+                    C_CALLING | C_RINGING => self.ev(Ev::Failed(c, 408)),
+                    C_ANSWERING | C_UP => self.ev(Ev::Ended(c)), // no ACK (RFC 3261 13.3.1.4): the dialog ends
+                    _ => {}
+                }
             }
         }
     }
@@ -1382,7 +1409,7 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         run(|o| ua.rx(r.as_bytes(), SRV, 1100, o));
         assert_eq!(ua.next_ev(), Some(Ev::Registered(true)));
         assert_eq!(ua.public(), Some(Addr { ip: 0xCB00_7105, port: 1037 }));
-        let out = run(|o| assert!(ua.invite(b"5550123", b"", o)));
+        let out = run(|o| assert_eq!(Some(0), ua.invite(b"5550123", b"", o)));
         let m = Msg::parse(&out[0]).unwrap();
         assert_eq!(m.header(b"contact").unwrap(), b"<sip:site1@203.0.113.5:1037>");
         let body = std::str::from_utf8(m.body).unwrap();
@@ -1444,7 +1471,7 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
     #[test]
     fn a_call_names_its_caller() {
         let mut ua = Ua::new(acct(), 3);
-        let out = run(|o| assert!(ua.invite(b"5550123", b"3100001", o)));
+        let out = run(|o| assert_eq!(Some(0), ua.invite(b"5550123", b"3100001", o)));
         let pai = b"\"3100001\" <sip:3100001@sip.example.com>";
         for inv in [out[0].clone(), {
             let chal = "Proxy-Authenticate: Digest realm=\"sip.example.com\", nonce=\"z\"\r\n";
@@ -1455,7 +1482,7 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
             assert_eq!(m.header(b"p-asserted-identity").unwrap(), &pai[..]);
         }
         let mut ua = Ua::new(acct(), 3);
-        let out = run(|o| assert!(ua.invite(b"5550123", b"", o)));
+        let out = run(|o| assert_eq!(Some(0), ua.invite(b"5550123", b"", o)));
         let m = Msg::parse(&out[0]).unwrap();
         assert!(m.header(b"from").unwrap().starts_with(b"<sip:site1@"));
         assert!(m.header(b"p-asserted-identity").is_none());
@@ -1464,7 +1491,7 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
     #[test]
     fn places_a_call() {
         let mut ua = Ua::new(acct(), 3);
-        let out = run(|o| assert!(ua.invite(b"5550123", b"", o)));
+        let out = run(|o| assert_eq!(Some(0), ua.invite(b"5550123", b"", o)));
         let inv = &out[0];
         let m = Msg::parse(inv).unwrap();
         assert_eq!(m.uri, b"sip:5550123@sip.example.com");
@@ -1483,7 +1510,7 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         assert!(run(|o| ua.tick(3000, o)).iter().all(|d| Msg::parse(d).unwrap().method != b"INVITE"));
         run(|o| ua.rx(&resp(&inv2, "180 Ringing", "", ""), SRV, 20, o));
         run(|o| ua.rx(&resp(&inv2, "180 Ringing", "", ""), SRV, 25, o));
-        assert_eq!(ua.next_ev(), Some(Ev::Ringing));
+        assert_eq!(ua.next_ev(), Some(Ev::Ringing(0)));
         assert_eq!(ua.next_ev(), None);
         let body = "v=0\r\nc=IN IP4 192.0.2.50\r\nm=audio 20000 RTP/AVP 0 101\r\na=rtpmap:101 telephone-event/8000\r\n";
         let ok = resp(&inv2, "200 OK", "Contact: <sip:far@192.0.2.50:5070>\r\nContent-Type: application/sdp\r\n", body);
@@ -1492,7 +1519,7 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         assert_eq!((ack.method, ack.uri), (&b"ACK"[..], &b"sip:far@192.0.2.50:5070"[..]));
         assert_eq!(param(ack.header(b"to").unwrap(), b"tag"), Some(&b"srv1"[..]));
         let md = Media { addr: Addr { ip: 0xC000_0232, port: 20000 }, pt: 0, dtmf_pt: 101 };
-        assert_eq!(ua.next_ev(), Some(Ev::Answered(md)));
+        assert_eq!(ua.next_ev(), Some(Ev::Answered(0, md)));
         // the far end hangs up
         let bye = std::format!(
             "BYE sip:site1@192.0.2.100:5062 SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1;branch=z9hG4bKb\r\nFrom: {}\r\n\
@@ -1503,25 +1530,25 @@ To: {}\r\nCall-ID: {}\r\nCSeq: 1 BYE\r\n\r\n",
         );
         let out = run(|o| ua.rx(bye.as_bytes(), SRV, 40, o));
         assert_eq!(Msg::parse(&out[0]).unwrap().code, 200);
-        assert_eq!(ua.next_ev(), Some(Ev::Ended));
+        assert_eq!(ua.next_ev(), Some(Ev::Ended(0)));
         assert!(ua.idle());
     }
 
     #[test]
     fn busy_and_cancel() {
         let mut ua = Ua::new(acct(), 5);
-        let out = run(|o| assert!(ua.invite(b"5550199", b"", o)));
+        let out = run(|o| assert_eq!(Some(0), ua.invite(b"5550199", b"", o)));
         let inv = out[0].clone();
         let out = run(|o| ua.rx(&resp(&inv, "486 Busy Here", "", ""), SRV, 10, o));
         assert_eq!(Msg::parse(&out[0]).unwrap().method, b"ACK");
-        assert_eq!(ua.next_ev(), Some(Ev::Failed(486)));
+        assert_eq!(ua.next_ev(), Some(Ev::Failed(0, 486)));
         assert!(ua.idle());
         // cancelled while it rings: CANCEL, the 487 ACKed, no event
-        let out = run(|o| assert!(ua.invite(b"5550199", b"", o)));
+        let out = run(|o| assert_eq!(Some(0), ua.invite(b"5550199", b"", o)));
         let inv = out[0].clone();
         run(|o| ua.rx(&resp(&inv, "180 Ringing", "", ""), SRV, 10, o));
-        assert_eq!(ua.next_ev(), Some(Ev::Ringing));
-        let out = run(|o| ua.hangup(o));
+        assert_eq!(ua.next_ev(), Some(Ev::Ringing(0)));
+        let out = run(|o| ua.hangup(0, o));
         let c = Msg::parse(&out[0]).unwrap();
         assert_eq!(c.method, b"CANCEL");
         let im = Msg::parse(&inv).unwrap();
@@ -1555,14 +1582,14 @@ Content-Length: {}\r\n\r\n{body}",
         set(&mut uri, b"site1");
         let mut from = [0u8; 32];
         set(&mut from, b"5550100");
-        assert_eq!(ua.next_ev(), Some(Ev::Incoming { to, uri, from }));
+        assert_eq!(ua.next_ev(), Some(Ev::Incoming { c: 0, to, uri, from }));
         // a second call is busy
         let out = run(|o| ua.rx(invite_in("in2").as_bytes(), SRV, 1, o));
         assert_eq!(Msg::parse(&out[0]).unwrap().code, 486);
-        let out = run(|o| ua.ring(o));
+        let out = run(|o| ua.ring(0, o));
         assert_eq!(Msg::parse(&out[0]).unwrap().code, 180);
         let mut md = None;
-        let out = run(|o| md = ua.answer(o));
+        let out = run(|o| md = ua.answer(0, o));
         assert_eq!(md, Some(Media { addr: Addr { ip: 0xC000_023C, port: 22000 }, pt: 8, dtmf_pt: 101 }));
         let ok = Msg::parse(&out[0]).unwrap();
         assert_eq!(ok.code, 200);
@@ -1578,12 +1605,43 @@ Content-Length: {}\r\n\r\n{body}",
         run(|o| ua.rx(ack.as_bytes(), SRV, 700, o));
         assert!(run(|o| ua.tick(5000, o)).iter().all(|d| Msg::parse(d).unwrap().code != 200));
         // we hang up: BYE to their Contact
-        let out = run(|o| ua.hangup(o));
+        let out = run(|o| ua.hangup(0, o));
         let b = Msg::parse(&out[0]).unwrap();
         assert_eq!((b.method, b.uri), (&b"BYE"[..], &b"sip:5550100@192.0.2.1"[..]));
         assert_eq!(param(b.header(b"to").unwrap(), b"tag"), Some(&b"caller"[..]));
         run(|o| ua.rx(&resp(&out[0], "200 OK", "", ""), SRV, 800, o));
         assert!(ua.idle());
+    }
+
+    /// An account taking two calls: two in, each in its slot with its own RTP port, the third busy; placing one
+    /// with both in hand fails; a BYE ends its own call alone.
+    #[test]
+    fn two_calls_at_once() {
+        let mut ua = Ua::new(Account { calls: 2, ..acct() }, 11);
+        run(|o| ua.rx(invite_in("in1").as_bytes(), SRV, 0, o));
+        run(|o| ua.rx(invite_in("in2").as_bytes(), SRV, 1, o));
+        assert!(matches!(ua.next_ev(), Some(Ev::Incoming { c: 0, .. })));
+        assert!(matches!(ua.next_ev(), Some(Ev::Incoming { c: 1, .. })));
+        let out = run(|o| ua.rx(invite_in("in3").as_bytes(), SRV, 2, o));
+        assert_eq!(Msg::parse(&out[0]).unwrap().code, 486);
+        assert_eq!(run(|o| assert_eq!(None, ua.invite(b"5550123", b"", o))).len(), 0);
+        let mut ports = [0u16; 2];
+        for c in [1, 0] {
+            let out = run(|o| assert!(ua.answer(c, o).is_some()));
+            let ok = Msg::parse(&out[0]).unwrap();
+            assert_eq!(ok.call_id(), if c == 0 { &b"in1"[..] } else { &b"in2"[..] });
+            ports[c] = sdp_media(ok.body).unwrap().addr.port;
+        }
+        assert_eq!(ports, [40000, 40002], "every second port");
+        let bye = "BYE sip:site1@192.0.2.100:5062 SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1;branch=z9hG4bKb\r\n\
+From: <sip:5550100@sip.example.com>;tag=caller\r\nTo: <sip:1001@sip.example.com>\r\nCall-ID: in2\r\n\
+CSeq: 21 BYE\r\n\r\n";
+        let out = run(|o| ua.rx(bye.as_bytes(), SRV, 100, o));
+        assert_eq!(Msg::parse(&out[0]).unwrap().code, 200);
+        assert_eq!(ua.next_ev(), Some(Ev::Ended(1)));
+        assert!(!ua.idle(), "call 0 goes on");
+        // a slot free: a call placed takes it
+        assert_eq!(run(|o| assert_eq!(Some(1), ua.invite(b"5550123", b"", o))).len(), 1);
     }
 
     #[test]
@@ -1597,7 +1655,7 @@ CSeq: 20 CANCEL\r\n\r\n";
         let out = run(|o| ua.rx(cancel.as_bytes(), SRV, 10, o));
         let codes: Vec<u16> = out.iter().map(|d| Msg::parse(d).unwrap().code).collect();
         assert_eq!(codes, [200, 487]);
-        assert_eq!(ua.next_ev(), Some(Ev::Ended));
+        assert_eq!(ua.next_ev(), Some(Ev::Ended(0)));
         assert!(ua.idle());
     }
 }

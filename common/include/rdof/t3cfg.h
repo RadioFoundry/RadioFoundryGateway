@@ -49,10 +49,10 @@ typedef struct {
     bool on;
     uint8_t codec;    /* the RTP payload type offered first: 0 PCMU, 8 PCMA */
     int8_t vox_dbfs;  /* the line's level that keys the channel */
-    uint8_t pad;
+    uint8_t calls;    /* calls at once, 1 to RDOF_T3PHONE_CALLS ("max_calls", 1) */
     uint16_t port;         /* the SIP server's (5060) */
     uint16_t sip_port;     /* ours (5060) */
-    uint16_t rtp_port;     /* ours, even (40000); RTCP the next */
+    uint16_t rtp_port;     /* ours, even (40000): the first call's, RTCP the next; each call after it two more */
     uint16_t vocoder_port; /* the vocoder's (2460) */
     uint32_t register_s;
     uint32_t ms; /* a call from the line naming no MS goes to it; 0: the caller dials one, then # */

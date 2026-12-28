@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 //! A phone call's line (docs/spec/fw/tier3.md 3.23): the SIP user agent, the call's RTP and the network vocoder,
-//! between the controller's phone calls (EV_PHONE, rdof_t3_phone_*) and its payload channel's voice. One call at a
-//! time. A child module of t3unit: its sockets are the application's (rdof_t3unit_io_t udp, rdof_t3unit_phone_rx).
+//! between the controller's phone calls (EV_PHONE, rdof_t3_phone_*) and their payload channels' voice. Up to
+//! `max_calls` calls at once, each in its own slot k: the SIP UA's call k, its RTP port, its vocoder session (a socket
+//! of its own) and its buffers. A child module of t3unit: its sockets are the application's (rdof_t3unit_io_t udp,
+//! rdof_t3unit_phone_rx).
 //!
 //! The two directions run apart, each all the time: the MS's voice (io_uplink) through the vocoder to RTP, and the
 //! line's RTP through the vocoder to the channel's outbound (rdof_t3rf_net). Half duplex comes from the radio layer
@@ -16,11 +18,23 @@ use crate::layer2::rdof_voice_burst;
 use crate::sip::{self, Addr, Ev, Media, Ua, W};
 use crate::vocoder::{Ambe3000, Out as VOut, Vocoder, FRAME_BYTES, SAMPLES};
 
-// the application's sockets (rdof_t3unit_io_t udp, rdof_t3unit_phone_rx)
+// the application's sockets (rdof_t3unit_io_t udp, rdof_t3unit_phone_rx, RDOF_T3PHONE_SOCK_*): SIP, then each
+// call's RTP, RTCP and vocoder
 pub const SOCK_SIP: c_int = 0;
-pub const SOCK_RTP: c_int = 1;
-pub const SOCK_RTCP: c_int = 2;
-pub const SOCK_VOCODER: c_int = 3;
+pub const CALLS: usize = sip::CALLS;
+pub const SOCKS: c_int = 1 + 3 * CALLS as c_int;
+
+const fn sock_rtp(k: usize) -> c_int {
+    1 + 3 * k as c_int
+}
+
+const fn sock_rtcp(k: usize) -> c_int {
+    2 + 3 * k as c_int
+}
+
+const fn sock_voc(k: usize) -> c_int {
+    3 + 3 * k as c_int
+}
 
 /// rdof_t3phone_cfg_t: the line's settings (the tier3 app's "phone", rdof_t3cfg_phone). Text NUL-padded; the
 /// addresses (IPv4, host order) the application's, resolved.
@@ -30,10 +44,10 @@ pub struct PhoneCfg {
     pub on: bool,
     pub codec: u8,    // the RTP payload type offered first: 0 PCMU, 8 PCMA
     pub vox_dbfs: i8, // the line's level that keys the channel
-    pub pad: u8,
+    pub calls: u8,    // calls at once, 1 to CALLS
     pub port: u16,         // the SIP server's
     pub sip_port: u16,     // ours
-    pub rtp_port: u16,     // ours (RTCP the next)
+    pub rtp_port: u16,     // ours: the first call's (RTCP the next), each call after it two more
     pub vocoder_port: u16, // the vocoder's
     pub register_s: u32,
     pub ms: u32, // a call from the line names no MS: this one; 0, the caller dials one (DTMF, then #)
@@ -54,7 +68,7 @@ impl Default for PhoneCfg {
             on: false,
             codec: 0,
             vox_dbfs: -50,
-            pad: 0,
+            calls: 1,
             port: 5060,
             sip_port: 5060,
             rtp_port: 40000,
@@ -165,13 +179,10 @@ struct PerCall {
     rtp_out: u32,    // RTP packets to the far end
 }
 
-pub struct Line {
-    pub on: bool,
-    cfg: PhoneCfg,
-    ua: Ua,
-    voc: Ambe3000,
-    ready: bool,
+/// A call's slot: the SIP UA's call k, with its own RTP, vocoder session and buffers.
+struct Leg {
     call: Call,
+    voc: Ambe3000,
     up: Pcm,
     down: Pcm,
     up_started: bool,
@@ -180,9 +191,7 @@ pub struct Line {
     loud: [bool; LOUD], // each frame sent to be coded: whether the line was talking (in the order asked)
     loud_r: usize,
     loud_n: usize,
-    vox_thr: i64, // the mean square that's talking
-    pc: PerCall,  // this call's audio, for its end's log line
-    public: Addr, // the address the SIP server sees, last logged
+    pc: PerCall, // this call's audio, for its end's log line
     vox_until: i64,
     talk: bool, // a talkspurt on the channel's outbound
     burst_n: c_int,
@@ -192,18 +201,13 @@ pub struct Line {
     rtp_next: i64,
     marker: bool,
     rtcp_next: i64,
-    pub n: LineCounts,
 }
 
-impl Line {
-    pub fn new() -> Self {
-        Line {
-            on: false,
-            cfg: PhoneCfg::default(),
-            ua: Ua::new(sip::Account::default(), 1),
+impl Leg {
+    fn new() -> Self {
+        Leg {
+            call: Call { ch: -1, ..Default::default() },
             voc: Ambe3000::new(),
-            ready: false,
-            call: Call::default(),
             up: Pcm::new(),
             down: Pcm::new(),
             up_started: false,
@@ -212,9 +216,7 @@ impl Line {
             loud: [false; LOUD],
             loud_r: 0,
             loud_n: 0,
-            vox_thr: 0,
             pc: PerCall::default(),
-            public: Addr::default(),
             vox_until: 0,
             talk: false,
             burst_n: 0,
@@ -224,6 +226,31 @@ impl Line {
             rtp_next: 0,
             marker: false,
             rtcp_next: 0,
+        }
+    }
+}
+
+pub struct Line {
+    pub on: bool,
+    cfg: PhoneCfg,
+    ua: Ua,
+    ready: bool,
+    vox_thr: i64, // the mean square that's talking
+    public: Addr, // the address the SIP server sees, last logged
+    legs: [Leg; CALLS],
+    pub n: LineCounts,
+}
+
+impl Line {
+    pub fn new() -> Self {
+        Line {
+            on: false,
+            cfg: PhoneCfg::default(),
+            ua: Ua::new(sip::Account::default(), 1),
+            ready: false,
+            vox_thr: 0,
+            public: Addr::default(),
+            legs: core::array::from_fn(|_| Leg::new()),
             n: LineCounts::default(),
         }
     }
@@ -237,6 +264,15 @@ impl Default for Line {
 
 unsafe fn line(u: *mut Unit) -> *mut Line {
     addr_of_mut!((*u).phone)
+}
+
+unsafe fn leg(u: *mut Unit, k: usize) -> *mut Leg {
+    addr_of_mut!((*u).phone.legs[k])
+}
+
+/// The calls the line takes at once.
+unsafe fn calls(u: *mut Unit) -> usize {
+    usize::from((*line(u)).cfg.calls.clamp(1, CALLS as u8))
 }
 
 unsafe fn udp(u: *mut Unit, sock: c_int, a: Addr, d: &[u8]) {
@@ -331,12 +367,16 @@ pub unsafe fn start(u: *mut Unit, c: &PhoneCfg) -> bool {
     a.user = c.user;
     a.auth_user = c.auth_user;
     a.password = c.password;
+    a.calls = c.calls.clamp(1, CALLS as u8);
     let seed = rnd(u);
     ptr::write(l, Line::new());
     (*l).ua = Ua::new(a, seed);
     (*l).cfg = *c;
+    (*l).cfg.calls = a.calls;
     (*l).vox_thr = vox_threshold(c.vox_dbfs);
-    (*l).ssrc = rnd(u);
+    for k in 0..CALLS {
+        (*leg(u, k)).ssrc = rnd(u);
+    }
     (*l).on = true;
     log(u, |o| {
         say(o, b"line ");
@@ -345,18 +385,24 @@ pub unsafe fn start(u: *mut Unit, c: &PhoneCfg) -> bool {
         o.bytes(sip::z(&domain));
         o.bytes(b", vocoder ");
         o.bytes(sip::z(&c.vocoder));
+        if a.calls > 1 {
+            o.bytes(b", ");
+            o.int(i64::from(a.calls), 0);
+            o.bytes(b" calls at once");
+        }
     });
     true
 }
 
-/// Whether the line can take calls now: registered and the vocoder answering.
+/// Whether the line can take calls now: registered and the vocoder answering (the first call's session: the server
+/// is the same for every call's).
 unsafe fn ready_check(u: *mut Unit) {
     let l = line(u);
-    let r = (*l).ua.registered() && (*l).voc.up();
+    let r = (*l).ua.registered() && (*leg(u, 0)).voc.up();
     if r != (*l).ready {
         (*l).ready = r;
-        t3::rdof_t3_phone_ready((*u).site, r);
-        let (reg, voc) = ((*l).ua.registered(), (*l).voc.up());
+        t3::rdof_t3_phone_ready((*u).site, if r { calls(u) as u8 } else { 0 });
+        let (reg, voc) = ((*l).ua.registered(), (*leg(u, 0)).voc.up());
         if !r {
             // the controller says the line is down; this says why
             log(u, |o| say(o, if !reg { b"not registered" } else if !voc { b"no vocoder" } else { b"" }));
@@ -368,19 +414,21 @@ unsafe fn sip_out(u: *mut Unit) -> impl FnMut(Addr, &[u8]) {
     move |a, d| udp(u, SOCK_SIP, a, d)
 }
 
-unsafe fn voc_out(u: *mut Unit) -> impl FnMut(&[u8]) {
+unsafe fn voc_out(u: *mut Unit, k: usize) -> impl FnMut(&[u8]) {
     let a = voc_addr(u);
-    move |d| udp(u, SOCK_VOCODER, a, d)
+    move |d| udp(u, sock_voc(k), a, d)
 }
 
-/// The call's end here: RTCP BYE, the channel's talkspurt ended, the buffers emptied.
-unsafe fn end_call(u: *mut Unit) {
-    let l = line(u);
+/// Call k's end here: RTCP BYE, the channel's talkspurt ended, the buffers emptied.
+unsafe fn end_call(u: *mut Unit, k: usize) {
+    let l = leg(u, k);
     let c = (*l).call;
     if c.on && c.media.addr.ip != 0 {
         let (p, m) = ((*l).pc, c.media.addr);
         log(u, |o| {
-            say(o, b"call audio: line to MS: ");
+            say(o, b"call audio: line to MS ");
+            o.int(i64::from(c.ms), 0);
+            o.bytes(b": ");
             o.int(i64::from(p.rtp_in), 0);
             o.bytes(b" RTP in from ");
             ip_port(o, p.rtp_from);
@@ -409,7 +457,7 @@ unsafe fn end_call(u: *mut Unit) {
         b[1] = 203; // BYE (RFC 3550 6.6)
         b[2..4].copy_from_slice(&1u16.to_be_bytes());
         b[4..8].copy_from_slice(&(*l).ssrc.to_be_bytes());
-        udp(u, SOCK_RTCP, Addr { ip: c.media.addr.ip, port: c.media.addr.port.wrapping_add(1) }, &b);
+        udp(u, sock_rtcp(k), Addr { ip: c.media.addr.ip, port: c.media.addr.port.wrapping_add(1) }, &b);
     }
     if (*l).talk && c.ch >= 0 {
         rdof_t3rf_net_end(rf(u), c.ch);
@@ -423,6 +471,12 @@ unsafe fn end_call(u: *mut Unit) {
     (*l).loud_n = 0;
 }
 
+/// The call in hand for the controller's ref r.
+unsafe fn leg_of_ref(u: *mut Unit, r: u32) -> Option<usize> {
+    (0..CALLS).find(|&k| (*leg(u, k)).call.on && (*leg(u, k)).call.r == r)
+}
+
+
 fn ip_port(o: &mut Out, a: Addr) {
     for (i, sh) in [24, 16, 8, 0].into_iter().enumerate() {
         if i > 0 {
@@ -434,14 +488,14 @@ fn ip_port(o: &mut Out, a: Addr) {
     o.int(i64::from(a.port), 0);
 }
 
-/// RTP starts (a call answered either way): the vocoder from a clean state.
-unsafe fn media_on(u: *mut Unit, m: Media) {
-    let l = line(u);
+/// Call k's RTP starts (answered either way): its vocoder session from a clean state.
+unsafe fn media_on(u: *mut Unit, k: usize, m: Media) {
+    let l = leg(u, k);
     (*l).call.media = m;
     (*l).rtp_next = (*u).now_ms;
     (*l).rtcp_next = (*u).now_ms + RTCP_EVERY_MS;
     (*l).marker = true;
-    (*l).voc.reset((*u).now_ms, &mut voc_out(u));
+    (*l).voc.reset((*u).now_ms, &mut voc_out(u, k));
     (*l).loud_n = 0;
     (*l).pc = PerCall::default();
 }
@@ -453,44 +507,44 @@ pub unsafe fn event(u: *mut Unit, e: &Event) {
         return;
     }
     let now = (*u).now_ms;
-    let mine = (*l).call.on && (*l).call.r == e.r#ref;
-    match e.op {
-        t3::PH_DIAL => {
-            let digits = cstr(&e.text);
-            let why = if !(*l).ready {
-                Some(t3::WHY_CONGESTION)
-            } else if (*l).call.on || !(*l).ua.idle() {
-                Some(t3::WHY_BUSY) // one call at a time
-            } else {
-                None
-            };
-            if let Some(w) = why {
-                (*l).n.refused += 1;
-                t3::rdof_t3_phone_progress((*u).site, e.r#ref, t3::LINE_REJECTED, w, now);
-                return;
-            }
-            let mut id = W::new();
-            id.digits(e.src);
-            (*l).ua.invite(digits, id.bytes(), &mut sip_out(u));
-            (*l).call = Call { on: true, r: e.r#ref, ms: e.src, ch: -1, outbound: true, ..Default::default() };
-            (*l).n.calls_out += 1;
-            log(u, |o| {
-                say(o, b"INVITE to ");
-                o.bytes(digits);
-            });
+    if e.op == t3::PH_DIAL {
+        let digits = cstr(&e.text);
+        let mut id = W::new();
+        id.digits(e.src);
+        let k = if (*l).ready { (*l).ua.invite(digits, id.bytes(), &mut sip_out(u)) } else { None };
+        let Some(k) = k else {
+            // down, or every call it takes in hand
+            (*l).n.refused += 1;
+            let why = if (*l).ready { t3::WHY_BUSY } else { t3::WHY_CONGESTION };
+            t3::rdof_t3_phone_progress((*u).site, e.r#ref, t3::LINE_REJECTED, why, now);
+            return;
+        };
+        if (*leg(u, k)).call.on {
+            end_call(u, k); // the UA's slot free and ours not: the old call's gone
         }
-        t3::PH_ALERTING if mine => (*l).ua.ring(&mut sip_out(u)),
-        t3::PH_CONNECT if mine => {
-            (*l).call.ch = c_int::from(e.ch);
-            if !(*l).call.answered {
+        (*leg(u, k)).call = Call { on: true, r: e.r#ref, ms: e.src, ch: -1, outbound: true, ..Default::default() };
+        (*l).n.calls_out += 1;
+        log(u, |o| {
+            say(o, b"INVITE to ");
+            o.bytes(digits);
+        });
+        return;
+    }
+    let Some(k) = leg_of_ref(u, e.r#ref) else { return };
+    let g = leg(u, k);
+    match e.op {
+        t3::PH_ALERTING => (*l).ua.ring(k, &mut sip_out(u)),
+        t3::PH_CONNECT => {
+            (*g).call.ch = c_int::from(e.ch);
+            if !(*g).call.answered {
                 // a call from the line: answered now the MS is on its channel
-                match (*l).ua.answer(&mut sip_out(u)) {
+                match (*l).ua.answer(k, &mut sip_out(u)) {
                     Some(m) => {
-                        (*l).call.answered = true;
-                        media_on(u, m);
+                        (*g).call.answered = true;
+                        media_on(u, k, m);
                     }
                     None => {
-                        end_call(u);
+                        end_call(u, k);
                         t3::rdof_t3_phone_end((*u).site, e.r#ref, now);
                         return;
                     }
@@ -505,11 +559,11 @@ pub unsafe fn event(u: *mut Unit, e: &Event) {
                 o.int(i64::from(e.ch), 0);
             });
         }
-        t3::PH_FAILED | t3::PH_CANCEL | t3::PH_END if mine => {
-            if e.op == t3::PH_FAILED && !(*l).call.outbound && !(*l).call.answered {
-                (*l).ua.reject(code_of_why(e.why), &mut sip_out(u));
+        t3::PH_FAILED | t3::PH_CANCEL | t3::PH_END => {
+            if e.op == t3::PH_FAILED && !(*g).call.outbound && !(*g).call.answered {
+                (*l).ua.reject(k, code_of_why(e.why), &mut sip_out(u));
             } else {
-                (*l).ua.hangup(&mut sip_out(u));
+                (*l).ua.hangup(k, &mut sip_out(u));
             }
             log(u, |o| {
                 say(o, if e.op == t3::PH_END { b"call ended" } else { b"call not made (" });
@@ -519,14 +573,14 @@ pub unsafe fn event(u: *mut Unit, e: &Event) {
                     o.bytes(b")");
                 }
             });
-            end_call(u);
+            end_call(u, k);
         }
         _ => {}
     }
 }
 
-/// A call from the line: the MS it's for, or the caller asked for one.
-unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8], from: &[u8]) {
+/// Call k, from the line: the MS it's for, or the caller asked for one.
+unsafe fn incoming(u: *mut Unit, k: usize, to: &[u8], uri: &[u8], from: &[u8]) {
     let l = line(u);
     let now = (*u).now_ms;
     let own = sip::z(&(*l).cfg.user);
@@ -534,20 +588,24 @@ unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8], from: &[u8]) {
     let ms = ms.or(((*l).cfg.ms != 0).then_some((*l).cfg.ms));
     (*l).n.calls_in += 1;
     if !(*l).ready {
-        (*l).ua.reject(503, &mut sip_out(u));
+        (*l).ua.reject(k, 503, &mut sip_out(u));
         return;
     }
-    (*l).call = Call { on: true, ch: -1, ..Default::default() };
+    if (*leg(u, k)).call.on {
+        end_call(u, k); // the UA's slot free and ours not: the old call's gone
+    }
+    let g = leg(u, k);
+    (*g).call = Call { on: true, ch: -1, ..Default::default() };
     let mut cli = [0u8; 32];
     let n = from.len().min(31);
     cli[..n].copy_from_slice(&from[..n]);
-    (*l).call.cli = cli;
+    (*g).call.cli = cli;
     match ms {
         Some(ms) => {
-            (*l).call.ms = ms;
-            cli_to(u, ms);
-            (*l).call.r = t3::rdof_t3_phone_call((*u).site, ms, now);
-            (*l).ua.ring(&mut sip_out(u));
+            (*g).call.ms = ms;
+            cli_to(u, k, ms);
+            (*g).call.r = t3::rdof_t3_phone_call((*u).site, ms, now);
+            (*l).ua.ring(k, &mut sip_out(u));
             log(u, |o| {
                 say(o, b"INVITE from ");
                 o.bytes(sip::z(from));
@@ -557,48 +615,48 @@ unsafe fn incoming(u: *mut Unit, to: &[u8], uri: &[u8], from: &[u8]) {
         }
         None => {
             // no MS named: answered, the caller dials one (RFC 4733 events), then #
-            match (*l).ua.answer(&mut sip_out(u)) {
+            match (*l).ua.answer(k, &mut sip_out(u)) {
                 Some(m) => {
-                    (*l).call.answered = true;
-                    (*l).call.overdial = true;
-                    (*l).call.deadline_ms = now + OVERDIAL_MS;
-                    media_on(u, m);
+                    (*g).call.answered = true;
+                    (*g).call.overdial = true;
+                    (*g).call.deadline_ms = now + OVERDIAL_MS;
+                    media_on(u, k, m);
                     log(u, |o| {
                         say(o, b"INVITE from ");
                         o.bytes(sip::z(from));
                         o.bytes(b": no MS named, waiting for the caller to dial one");
                     });
                 }
-                None => end_call(u),
+                None => end_call(u, k),
             }
         }
     }
 }
 
-/// The caller's number to the MS ahead of the line's call (table 6.33), when it's digits.
-unsafe fn cli_to(u: *mut Unit, ms: u32) {
-    let cli = sip::z(&(*line(u)).call.cli);
+/// Call k's caller's number to the MS ahead of the line's call (table 6.33), when it's digits.
+unsafe fn cli_to(u: *mut Unit, k: usize, ms: u32) {
+    let cli = sip::z(&(*leg(u, k)).call.cli);
     t3::rdof_t3_phone_cli((*u).site, ms, cli.as_ptr(), cli.len(), (*u).now_ms);
 }
 
-/// The caller dialed the MS's number.
-unsafe fn overdialed(u: *mut Unit) {
-    let l = line(u);
-    let c = (*l).call;
-    (*l).call.overdial = false;
+/// Call k's caller dialed the MS's number.
+unsafe fn overdialed(u: *mut Unit, k: usize) {
+    let g = leg(u, k);
+    let c = (*g).call;
+    (*g).call.overdial = false;
     match ms_of(&c.digits[..c.nd]) {
         Some(ms) => {
-            (*l).call.ms = ms;
-            cli_to(u, ms);
-            (*l).call.r = t3::rdof_t3_phone_call((*u).site, ms, (*u).now_ms);
+            (*g).call.ms = ms;
+            cli_to(u, k, ms);
+            (*g).call.r = t3::rdof_t3_phone_call((*u).site, ms, (*u).now_ms);
             log(u, |o| {
                 say(o, b"the caller dialed ");
                 o.int(i64::from(ms), 0);
             });
         }
         None => {
-            (*l).ua.hangup(&mut sip_out(u));
-            end_call(u);
+            (*line(u)).ua.hangup(k, &mut sip_out(u));
+            end_call(u, k);
         }
     }
 }
@@ -609,15 +667,15 @@ unsafe fn sip_events(u: *mut Unit) {
     while let Some(ev) = (*l).ua.next_ev() {
         match ev {
             Ev::Registered(r) => log(u, |o| say(o, if r { b"registered" } else { b"registration lost" })),
-            Ev::Incoming { to, uri, from } => incoming(u, &to, &uri, &from),
-            Ev::Ringing if (*l).call.on => {
-                t3::rdof_t3_phone_progress((*u).site, (*l).call.r, t3::LINE_RINGING, 0, now);
+            Ev::Incoming { c, to, uri, from } => incoming(u, c, &to, &uri, &from),
+            Ev::Ringing(k) if (*leg(u, k)).call.on => {
+                t3::rdof_t3_phone_progress((*u).site, (*leg(u, k)).call.r, t3::LINE_RINGING, 0, now);
             }
-            Ev::Answered(m) if (*l).call.on => {
-                (*l).call.answered = true;
-                media_on(u, m);
+            Ev::Answered(k, m) if (*leg(u, k)).call.on => {
+                (*leg(u, k)).call.answered = true;
+                media_on(u, k, m);
                 log(u, |o| say(o, b"answered"));
-                t3::rdof_t3_phone_progress((*u).site, (*l).call.r, t3::LINE_ANSWERED, 0, now);
+                t3::rdof_t3_phone_progress((*u).site, (*leg(u, k)).call.r, t3::LINE_ANSWERED, 0, now);
             }
             Ev::Refused(code) => log(u, |o| {
                 say(o, b"the server refused the registration: ");
@@ -626,19 +684,19 @@ unsafe fn sip_events(u: *mut Unit) {
                     o.bytes(b" (the password, or the account's allowed addresses)");
                 }
             }),
-            Ev::Failed(code) if (*l).call.on => {
-                let r = (*l).call.r;
+            Ev::Failed(k, code) if (*leg(u, k)).call.on => {
+                let r = (*leg(u, k)).call.r;
                 log(u, |o| {
                     say(o, b"the line refused the call: ");
                     o.int(i64::from(code), 0);
                 });
-                end_call(u);
+                end_call(u, k);
                 t3::rdof_t3_phone_progress((*u).site, r, t3::LINE_REJECTED, why_of_code(code), now);
             }
-            Ev::Ended if (*l).call.on => {
-                let r = (*l).call.r;
+            Ev::Ended(k) if (*leg(u, k)).call.on => {
+                let r = (*leg(u, k)).call.r;
                 log(u, |o| say(o, b"the line hung up"));
-                end_call(u);
+                end_call(u, k);
                 if r != 0 {
                     t3::rdof_t3_phone_end((*u).site, r, now);
                 }
@@ -664,21 +722,24 @@ unsafe fn sip_events(u: *mut Unit) {
 
 // ── audio ──
 
-/// The MS's voice on the call's channel (io_uplink): to the vocoder.
+/// An MS's voice on a call's channel (io_uplink): to that call's vocoder session.
 pub unsafe fn uplink(u: *mut Unit, ch: c_int, f: &RdofFrame) {
-    let l = line(u);
-    let c = (*l).call;
-    if !(*l).on || !c.on || c.ch != ch || !c.answered || (f.dt != RDOF_DT_VOICE_SYNC && f.dt != RDOF_DT_VOICE) {
+    if !(*line(u)).on || (f.dt != RDOF_DT_VOICE_SYNC && f.dt != RDOF_DT_VOICE) {
+        return;
+    }
+    let Some(k) = (0..CALLS).find(|&k| (*leg(u, k)).call.on && (*leg(u, k)).call.ch == ch) else { return };
+    let l = leg(u, k);
+    if !(*l).call.answered {
         return;
     }
     for fr in frames_of(&f.burst) {
-        (*l).voc.decode(&fr, (*u).now_ms, &mut voc_out(u));
+        (*l).voc.decode(&fr, (*u).now_ms, &mut voc_out(u, k));
     }
 }
 
 /// The line's coded frames onto the channel: an LC header first in each talkspurt (from PSTNI to the MS).
-unsafe fn feed(u: *mut Unit) {
-    let l = line(u);
+unsafe fn feed(u: *mut Unit, k: usize) {
+    let l = leg(u, k);
     let c = (*l).call;
     while (*l).nbits >= 3 {
         let f3: [[u8; FRAME_BYTES]; 3] = core::array::from_fn(|i| (*l).bits[i]);
@@ -695,7 +756,7 @@ unsafe fn feed(u: *mut Unit) {
             h.dst = c.ms;
             h.new_stream = true;
             if !rdof_t3rf_net(rf(u), c.ch, &h) {
-                (*l).n.dropped += 3;
+                (*line(u)).n.dropped += 3;
                 (*l).pc.held += 3;
                 continue; // the MS is talking: the line waits its turn
             }
@@ -710,11 +771,11 @@ unsafe fn feed(u: *mut Unit) {
         b.src = crate::t3pdu::PSTNI;
         b.dst = c.ms;
         if rdof_t3rf_net(rf(u), c.ch, &b) {
-            (*l).n.frames_down += 3;
+            (*line(u)).n.frames_down += 3;
             (*l).pc.down += 3;
             (*l).burst_n = ((*l).burst_n + 1) % 6;
         } else {
-            (*l).n.dropped += 3;
+            (*line(u)).n.dropped += 3;
             (*l).pc.held += 3;
             (*l).talk = false; // the MS took the channel: a new talkspurt after it
         }
@@ -722,11 +783,11 @@ unsafe fn feed(u: *mut Unit) {
 }
 
 /// A frame of the line's audio: VOX'd and coded.
-unsafe fn line_frame(u: *mut Unit, pcm: &[i16; SAMPLES]) {
-    let l = line(u);
+unsafe fn line_frame(u: *mut Unit, k: usize, pcm: &[i16; SAMPLES]) {
+    let l = leg(u, k);
     let now = (*u).now_ms;
     let ms: i64 = pcm.iter().map(|&s| i64::from(s) * i64::from(s)).sum::<i64>() / SAMPLES as i64;
-    if ms >= (*l).vox_thr {
+    if ms >= (*line(u)).vox_thr {
         (*l).vox_until = now + VOX_HANG_MS;
     }
     (*l).pc.line_frames += 1;
@@ -739,12 +800,12 @@ unsafe fn line_frame(u: *mut Unit, pcm: &[i16; SAMPLES]) {
     let i = ((*l).loud_r + (*l).loud_n) % LOUD;
     (*l).loud[i] = now < (*l).vox_until;
     (*l).loud_n += 1;
-    (*l).voc.encode(pcm, now, &mut voc_out(u));
+    (*l).voc.encode(pcm, now, &mut voc_out(u, k));
 }
 
 /// A frame coded: onto the channel while the line talks; its talkspurt ended when it stops.
-unsafe fn line_bits(u: *mut Unit, bits: &[u8; FRAME_BYTES]) {
-    let l = line(u);
+unsafe fn line_bits(u: *mut Unit, k: usize, bits: &[u8; FRAME_BYTES]) {
+    let l = leg(u, k);
     if (*l).loud_n == 0 {
         return;
     }
@@ -757,7 +818,7 @@ unsafe fn line_bits(u: *mut Unit, bits: &[u8; FRAME_BYTES]) {
             (*l).bits[(*l).nbits] = *bits;
             (*l).nbits += 1;
         }
-        feed(u);
+        feed(u, k);
     } else if (*l).talk {
         (*l).nbits = 0;
         (*l).talk = false;
@@ -766,8 +827,8 @@ unsafe fn line_bits(u: *mut Unit, bits: &[u8; FRAME_BYTES]) {
 }
 
 /// An RTP packet from the line (RFC 3550 5.1): G.711 to the vocoder, telephone events (RFC 4733) for the overdial.
-unsafe fn rtp_in(u: *mut Unit, from: Addr, d: &[u8]) {
-    let l = line(u);
+unsafe fn rtp_in(u: *mut Unit, k: usize, from: Addr, d: &[u8]) {
+    let l = leg(u, k);
     let c = (*l).call;
     if !c.on || c.media.addr.ip == 0 || d.len() < 12 || d[0] >> 6 != 2 {
         return;
@@ -785,7 +846,7 @@ unsafe fn rtp_in(u: *mut Unit, from: Addr, d: &[u8]) {
     }
     let (pt, p) = (d[1] & 0x7F, &d[off..end]);
     let ts = u32::from_be_bytes([d[4], d[5], d[6], d[7]]);
-    (*l).n.rtp_in += 1;
+    (*line(u)).n.rtp_in += 1;
     if (*l).pc.rtp_in == 0 {
         (*l).pc.rtp_from = from;
     }
@@ -797,7 +858,7 @@ unsafe fn rtp_in(u: *mut Unit, from: Addr, d: &[u8]) {
         (*l).down.push(&s[..n]);
         let mut f = [0i16; SAMPLES];
         while (*l).down.pop(&mut f) {
-            line_frame(u, &f);
+            line_frame(u, k, &f);
         }
     } else if pt == c.media.dtmf_pt && c.media.dtmf_pt != 0 && p.len() >= 4 {
         if c.dtmf_seen && ts == c.dtmf_ts {
@@ -815,15 +876,15 @@ unsafe fn rtp_in(u: *mut Unit, from: Addr, d: &[u8]) {
                 (*l).call.digit_ms = (*u).now_ms;
             }
             10 => (*l).call.nd = 0, // *: start again
-            11 => overdialed(u),    // #
+            11 => overdialed(u, k),    // #
             _ => {}
         }
     }
 }
 
 /// RTP to the line every 20 ms: the MS's voice once a burst of it is in hand, else silence.
-unsafe fn rtp_out(u: *mut Unit) {
-    let l = line(u);
+unsafe fn rtp_out(u: *mut Unit, k: usize) {
+    let l = leg(u, k);
     let c = (*l).call;
     let now = (*u).now_ms;
     if !c.on || c.media.addr.ip == 0 {
@@ -848,11 +909,11 @@ unsafe fn rtp_out(u: *mut Unit) {
         b[4..8].copy_from_slice(&(*l).rtp_ts.to_be_bytes());
         b[8..12].copy_from_slice(&(*l).ssrc.to_be_bytes());
         g711::encode(c.media.pt, &pcm, &mut b[12..]);
-        udp(u, SOCK_RTP, c.media.addr, &b);
+        udp(u, sock_rtp(k), c.media.addr, &b);
         (*l).marker = false;
         (*l).rtp_seq = (*l).rtp_seq.wrapping_add(1);
         (*l).rtp_ts = (*l).rtp_ts.wrapping_add(SAMPLES as u32);
-        (*l).n.rtp_out += 1;
+        (*line(u)).n.rtp_out += 1;
         (*l).pc.rtp_out += 1;
     }
     if now >= (*l).rtcp_next {
@@ -868,43 +929,45 @@ unsafe fn rtp_out(u: *mut Unit) {
         b[8..12].copy_from_slice(&ntp_s.to_be_bytes());
         b[12..16].copy_from_slice(&ntp_f.to_be_bytes());
         b[16..20].copy_from_slice(&(*l).rtp_ts.to_be_bytes());
-        b[20..24].copy_from_slice(&(*l).n.rtp_out.to_be_bytes());
-        b[24..28].copy_from_slice(&((*l).n.rtp_out.wrapping_mul(SAMPLES as u32)).to_be_bytes());
-        udp(u, SOCK_RTCP, Addr { ip: c.media.addr.ip, port: c.media.addr.port.wrapping_add(1) }, &b);
+        b[20..24].copy_from_slice(&(*line(u)).n.rtp_out.to_be_bytes());
+        b[24..28].copy_from_slice(&((*line(u)).n.rtp_out.wrapping_mul(SAMPLES as u32)).to_be_bytes());
+        udp(u, sock_rtcp(k), Addr { ip: c.media.addr.ip, port: c.media.addr.port.wrapping_add(1) }, &b);
     }
 }
 
 /// A datagram on one of the line's sockets.
 pub unsafe fn rx(u: *mut Unit, sock: c_int, from: Addr, d: &[u8]) {
     let l = line(u);
-    if !(*l).on {
+    if !(*l).on || !(0..SOCKS).contains(&sock) {
         return;
     }
     let now = (*u).now_ms;
-    match sock {
-        SOCK_SIP => {
-            (*l).ua.rx(d, from, now, &mut sip_out(u));
-            sip_events(u);
-        }
-        SOCK_RTP => rtp_in(u, from, d),
-        SOCK_VOCODER => {
-            match (*l).voc.rx(d, now, &mut voc_out(u)) {
-                VOut::Pcm(p) => {
-                    (*l).up.push(&p);
-                    (*l).n.frames_up += 1;
-                    (*l).pc.up += 1;
-                }
-                VOut::Bits(b) => line_bits(u, &b),
-                VOut::None => {}
-            }
-            ready_check(u);
-        }
-        _ => {} // RTCP: not read
+    if sock == SOCK_SIP {
+        (*l).ua.rx(d, from, now, &mut sip_out(u));
+        sip_events(u);
+        drain(u);
+        return;
     }
+    let k = (sock as usize - 1) / 3;
+    if sock == sock_rtp(k) {
+        rtp_in(u, k, from, d);
+    } else if sock == sock_voc(k) {
+        let g = leg(u, k);
+        match (*g).voc.rx(d, now, &mut voc_out(u, k)) {
+            VOut::Pcm(p) => {
+                (*g).up.push(&p);
+                (*l).n.frames_up += 1;
+                (*g).pc.up += 1;
+            }
+            VOut::Bits(b) => line_bits(u, k, &b),
+            VOut::None => {}
+        }
+        ready_check(u);
+    } // RTCP: not read
     drain(u);
 }
 
-/// Timers: SIP's, the vocoder's, RTP's pace, the overdial's.
+/// Timers: SIP's, the vocoder sessions', RTP's pace, the overdial's.
 pub unsafe fn tick(u: *mut Unit) {
     let l = line(u);
     if !(*l).on {
@@ -913,20 +976,26 @@ pub unsafe fn tick(u: *mut Unit) {
     let now = (*u).now_ms;
     (*l).ua.tick(now, &mut sip_out(u));
     sip_events(u);
-    let was = (*l).voc.up();
-    (*l).voc.tick(now, &mut voc_out(u));
-    if was && !(*l).voc.up() {
-        log(u, |o| say(o, b"the vocoder stopped answering"));
+    for k in 0..calls(u) {
+        let g = leg(u, k);
+        let was = (*g).voc.up();
+        (*g).voc.tick(now, &mut voc_out(u, k));
+        if k == 0 && was && !(*g).voc.up() {
+            log(u, |o| say(o, b"the vocoder stopped answering"));
+        }
     }
     ready_check(u);
-    let c = (*l).call;
-    if c.on && c.overdial && (now >= c.deadline_ms || (c.nd > 0 && now - c.digit_ms >= DIGIT_GAP_MS)) {
-        overdialed(u);
-    }
-    rtp_out(u);
-    if (*l).talk && now >= (*l).vox_until && (*l).loud_n == 0 && (*l).call.ch >= 0 {
-        (*l).talk = false; // the line went quiet with nothing coming back from the vocoder
-        rdof_t3rf_net_end(rf(u), (*l).call.ch);
+    for k in 0..calls(u) {
+        let g = leg(u, k);
+        let c = (*g).call;
+        if c.on && c.overdial && (now >= c.deadline_ms || (c.nd > 0 && now - c.digit_ms >= DIGIT_GAP_MS)) {
+            overdialed(u, k);
+        }
+        rtp_out(u, k);
+        if (*g).talk && now >= (*g).vox_until && (*g).loud_n == 0 && (*g).call.ch >= 0 {
+            (*g).talk = false; // the line went quiet with nothing coming back from the vocoder
+            rdof_t3rf_net_end(rf(u), (*g).call.ch);
+        }
     }
     drain(u);
 }
