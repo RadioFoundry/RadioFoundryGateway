@@ -1249,6 +1249,7 @@ unsafe fn stream_map(u: *mut Unit, id: u32, ch: c_int) {
     }
     (*s).mapped = true;
     (*s).ch = ch;
+    net_call(u, ch as usize, Some(((*s).src, (*s).dst, (*s).group))); // its talker's row: a new one ends the last
     for h in 0..(*s).nhold {
         if !rdof_t3rf_net(rf(u), ch, addr_of!((*s).hold[h])) {
             (*u).n.net_dropped += 1;
@@ -1262,6 +1263,11 @@ unsafe fn stream_end(u: *mut Unit, i: usize, term: bool) {
     if (*s).mapped && !term {
         rdof_t3rf_net_end(rf(u), (*s).ch);
     }
+    if (*s).mapped && (0..CHANNELS as c_int).contains(&(*s).ch)
+        && (*u).net_talker[(*s).ch as usize] == ((*s).src, (*s).dst, (*s).group)
+    {
+        net_call(u, (*s).ch as usize, None); // its row ends with the stream, not the channel's hang
+    }
     if (*s).group {
         t3::rdof_t3_net_group_end((*u).site, (*s).stream);
     } else {
@@ -1272,8 +1278,8 @@ unsafe fn stream_end(u: *mut Unit, i: usize, term: bool) {
 
 // ── the controller's events ────────────────────────────────────────────────────
 
-/// A network call on channel ch for io.net_call (last heard): a new talker or destination ends the one before; a
-/// grant repeated for the same call (late entry) is the same call. None: the channel's call ended.
+/// A network stream on channel ch for io.net_call (last heard): mapped to it, it starts its talker's row and ends the
+/// one before; it ends with the stream (or the channel). A radio's late entry or its own over isn't a network talker.
 unsafe fn net_call(u: *mut Unit, ch: usize, call: Option<(u32, u32, bool)>) {
     let Some(f) = (*u).io.net_call else { return };
     if ch >= CHANNELS {
@@ -1373,9 +1379,6 @@ unsafe fn drain(u: *mut Unit) {
                 let c = rdof_t3rf_channel(rf(u), c_int::from(e.ch));
                 if e.kind == t3::ACT_GRANT && !c.is_null() && (*c).open {
                     (*c).so = e.svc; // a grant again: an emergency request may have made it an emergency call
-                }
-                if e.kind == t3::ACT_GRANT && e.flags & t3::F_NET != 0 {
-                    net_call(u, usize::from(e.ch), Some((e.src, e.dst, e.flags & t3::F_GROUP != 0)));
                 }
                 activity_out(u, &e)
             }

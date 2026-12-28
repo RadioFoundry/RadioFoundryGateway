@@ -195,7 +195,32 @@ typedef struct {
     rdof_t3ms_t *ms[2];
     uint32_t id[2];
     int logs;
+    struct {
+        bool start;
+        uint32_t src;
+        int64_t k;
+    } lh[64]; /* io.net_call: last heard's network rows */
+    int nlh;
 } site_t;
+
+extern int64_t rdof_test_k;
+
+static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group)
+{
+    (void)ch, (void)dst, (void)group;
+    site_t *s = ctx;
+    if (s->nlh < 64)
+        s->lh[s->nlh].start = start, s->lh[s->nlh].src = src, s->lh[s->nlh++].k = rdof_test_k;
+}
+
+/* Index of the first net_call row from i on: start (or end) for src; -1 none. */
+static int lh_find(const site_t *s, int i, bool start, uint32_t src)
+{
+    for (; i < s->nlh; i++)
+        if (s->lh[i].start == start && s->lh[i].src == src)
+            return i;
+    return -1;
+}
 
 static void io_publish(void *ctx, const char *topic, const void *data, size_t len, int qos, bool retain)
 {
@@ -287,7 +312,7 @@ static void site_open(site_t *s, int client, const char *node, int site_no, uint
     pol.wide_tg.all = 1;
     s->u = calloc(1, rdof_t3unit_size());
     s->mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
-    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log, NULL, io_rand, s, io_data};
+    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log, NULL, io_rand, s, io_data, NULL, io_net_call};
     char err[120];
     CHECK(rdof_t3unit_init(s->u, s->mem, &cfg, &pol, &io, "DMR", node, 0, "test", err, sizeof err), "init: %s",
           err);
@@ -989,6 +1014,8 @@ int main(void)
     run(8000);
     CHECK(ms_status(&A, 0).calls_done == 1, "the call ended");
     CHECK(ms_status(&Bs, 0).state == RDOF_T3MS_IDLE, "B's MS back on the TSCC (%d)", ms_status(&Bs, 0).state);
+    CHECK(lh_find(&Bs, 0, true, 3100001) >= 0 && lh_find(&Bs, 0, false, 3100001) >= 0, "B's last heard: A's call");
+
 
     /* an individual call from A's MS to B's, through the setup */
     const int routed = B.pc_routed;
@@ -1219,6 +1246,26 @@ int main(void)
     broker_publish(2, "DMR/cfg/node/site-a", "", 0, true);
     broker_deliver();
     CHECK(rdof_t3unit_neighbors(A.u) == 1, "the list from info again (%d)", rdof_t3unit_neighbors(A.u));
+
+    /* last heard's network rows follow the network's talkers (tier3.md 5.6): A's two MSs over back to back on one
+       channel at B, then B's own MS keys up in the hang: a row each for A's talkers, each ended with its stream,
+       none for B's MS */
+    Bs.nlh = 0;
+    rdof_t3ms_do(A.ms[0], RDOF_T3MS_DO_GROUP, TG, 1500, 0, T0 + K * 30);
+    run(2400);
+    const int64_t k_first = K;
+    const uint32_t done1 = ms_status(&A, 1).calls_done;
+    rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_GROUP, TG, 1500, 0, T0 + K * 30);
+    for (int i = 0; i < 60 && ms_status(&A, 1).calls_done == done1; i++)
+        run(300);
+    rdof_t3ms_do(Bs.ms[0], RDOF_T3MS_DO_GROUP, TG, 1000, 0, T0 + K * 30); /* in the network call's hang at B */
+    run(10000);
+    const int s1 = lh_find(&Bs, 0, true, 3100001), e1 = lh_find(&Bs, 0, false, 3100001);
+    const int s2 = lh_find(&Bs, 0, true, 3100002), e2 = lh_find(&Bs, 0, false, 3100002);
+    CHECK(s1 >= 0 && e1 > s1 && s2 > e1 && e2 > s2, "B's rows: A's first talker, then its second (%d %d %d %d)", s1,
+          e1, s2, e2);
+    CHECK(e1 >= 0 && Bs.lh[e1].k <= k_first, "the first row ended with its stream, before the next over");
+    CHECK(lh_find(&Bs, 0, true, 3100101) < 0, "no network row for B's own MS");
 
     /* commands: status, and deregister (the record goes) */
     const char *cmd = "{\"id\":\"c-1\",\"cmd\":\"deregister\",\"ms\":3100002}";
