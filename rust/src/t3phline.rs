@@ -10,7 +10,6 @@
 //! a change here.
 
 use super::*;
-use crate::ambe::{codewords_frame, frame_codewords};
 use crate::ffi::{RDOF_DT_VOICE, RDOF_DT_VOICE_LC_HEADER, RDOF_DT_VOICE_SYNC};
 use crate::g711;
 use crate::layer2::rdof_voice_burst;
@@ -576,7 +575,7 @@ pub unsafe fn uplink(u: *mut Unit, ch: c_int, f: &RdofFrame) {
         return;
     }
     for fr in frames_of(&f.burst) {
-        (*l).voc.decode(&frame_codewords(&fr), (*u).now_ms, &mut voc_out(u));
+        (*l).voc.decode(&fr, (*u).now_ms, &mut voc_out(u));
     }
 }
 
@@ -585,7 +584,7 @@ unsafe fn feed(u: *mut Unit) {
     let l = line(u);
     let c = (*l).call;
     while (*l).nbits >= 3 {
-        let f3: [[u8; FRAME_BYTES]; 3] = core::array::from_fn(|i| codewords_frame(&(*l).bits[i]));
+        let f3: [[u8; FRAME_BYTES]; 3] = core::array::from_fn(|i| (*l).bits[i]);
         (*l).bits.copy_within(3.., 0);
         (*l).nbits -= 3;
         if c.ch < 0 {

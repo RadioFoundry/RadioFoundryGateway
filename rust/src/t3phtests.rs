@@ -217,6 +217,22 @@ fn busy_both_ways() {
     air.run(100, &mut log.f());
     let f = log.phone_op(PH_FAILED).unwrap();
     assert_eq!((f.r#ref, f.reason, f.why), (r, R_CALLED_PARTY_BUSY, WHY_BUSY));
+    assert!(air.until(9000, &mut log.f(), |a| a.ms.iter().all(|m| m.state() == t3ms::IDLE)));
+    // the line in use: a second MS's dial refused at once, no digits asked
+    let now = air.now();
+    assert!(air.ms[0].dial(b"5550123", 2000, now));
+    log.0.clear();
+    air.run(4000, &mut log.f());
+    let e = log.phone_op(PH_DIAL).expect("PH_DIAL");
+    air.site.phone_progress(e.r#ref, LINE_ANSWERED, 0);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
+    let now = air.now();
+    assert!(air.ms[1].dial(b"5550124", 2000, now));
+    log.0.clear();
+    air.run(3000, &mut log.f());
+    assert_eq!(air.ms[1].state(), t3ms::IDLE);
+    assert_eq!(air.ms[1].status().last_reason, R_SYSBUSY);
+    assert!(log.phone_op(PH_DIAL).is_none());
 }
 
 /// The line refuses (busy, not found), or doesn't answer in ring_s: C_NACKD with the reason, PH_FAILED for the
