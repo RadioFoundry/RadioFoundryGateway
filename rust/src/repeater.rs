@@ -83,6 +83,7 @@ pub struct RdofVoiceRegen {
     pub cc: c_int,
     pub regen_ambe: bool,
     pub swap: bool,
+    pub own_lc: bool,
     pub lc_raw: [u8; 128],
     pub sending: [u8; 128],
     pub heard: [[u8; 32]; 5],
