@@ -191,7 +191,9 @@ Carrier A TS2 when not a payload channel: idle bursts (4.8: the other slot may b
 - Requests whose REG_ADDR doesn't carry this site's C_SYScode are discarded (6.4.4.1.0).
 - A registration record holds: ID, time, expiry (`reg_hold_s`, default 4 h, refreshed by any PDU from the MS),
   subscribed talkgroup (single), talkgroups learned from its calls (up to 8, most recent first). Records survive a
-  restart (section 6.2).
+  restart (section 6.2). The network carries a record's subscription (and lists) while it lasts, and a talkgroup
+  learned from a call for 15 minutes after the site's last call to it (a master's dynamic timer): a radio that
+  called a talkgroup once doesn't keep it on the network for the 4 hours of its record.
 - De-registration is answered C_ACKD(Reg_Accepted) at once (6.4.6), then the record goes.
 - Implicit registration: a call request from an ID with no record makes one (4.10.2) when the policy allows the ID.
 - With `require_registration` (default true) Reg = 1, and service requests from unregistered IDs get
@@ -1587,7 +1589,8 @@ that, so the login's slots are virtual: a call goes up on whichever slot its tal
 
 **Up.** A call on a payload channel that goes beyond the site (a talkgroup in `wide_tg`, or a private call whose
 other party isn't here; never an all call or packet data) goes up as DMRD on a slot of the login:
-- A talkgroup keeps one slot: the one in `ts1_tg` / `ts2_tg` if it's pinned there, else the one it was last keyed
+- A talkgroup keeps one slot: the one in `ts1_tg` / `ts2_tg` if it's pinned there (a static of the login at the
+  master, which the site never keys: a key-up airs on the network), else the one it was last keyed
   or heard on. The master carries a dynamic talkgroup on the slot it was keyed on, and one keyed on both would come
   down twice. When that slot is busy (a call up or down on it in the last second), the call stays on the site (`no
   slot` in the status, a log line).

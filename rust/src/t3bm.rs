@@ -20,7 +20,8 @@
 //!   key-up) isn't played. When no radio wants a talkgroup any more and
 //!   none called on it for UNLINK_AFTER_MS, the site keys TG 4000 on its slot (it drops every dynamic talkgroup on
 //!   that slot: Homebrew has no way to drop one) and keys the slot's others again. renew_s keys a wanted talkgroup
-//!   again when nothing was keyed on it for that long (the master's dynamic timer).
+//!   again when nothing was keyed on it for that long (the master's dynamic timer). A talkgroup pinned to a slot
+//!   (ts1_tg / ts2_tg) is the login's static there: never keyed.
 
 use super::*;
 use crate::hblink::{rdof_dmrd_packet, rdof_hb_sink_init, rdof_hb_sink_on_frame, rdof_parse_dmrd, RdofHbSink};
@@ -127,7 +128,7 @@ pub struct Bm {
     sink: RdofHbSink,
     ups: [UpSlot; 2],
     downs: [DownSlot; 2],
-    pins: [(u32, u8); BM_PINS], // (talkgroup, slot) from the settings
+    pins: [(u32, u8); BM_PINS], // (talkgroup, slot) from the settings: statics at the master, never keyed
     twins: [u32; 4],            // streams dropped as another network's copy of a call
     heads: [[RdofNetBurst; HEADS]; 2], // per slot: a new stream's headers, held until its voice comes
     nheads: [usize; 2],
@@ -681,6 +682,9 @@ unsafe fn tg_tick(u: *mut Unit) {
     }
     // a wanted talkgroup not on the login (never keyed, or past renew_s with nothing heard)
     for &g in want {
+        if b.pins.iter().any(|p| p.0 == g) {
+            continue; // static on its slot at the master: a key-up would only air on the network
+        }
         let i = tg_find(b, g);
         let t = i.map(|i| b.tgs[i]).unwrap_or_default();
         // the master's timer runs from the last call keyed here, not from what it sends
