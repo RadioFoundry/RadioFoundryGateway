@@ -835,6 +835,42 @@ static void test_net_gaps(void)
     rdof_t3rf_close(&t, ch);
 }
 
+/* A gateway's call (a phone call): the network keeps the outbound through the MS's voice, which only goes up, and a
+   quiet stream goes on as silence for as long as the call lasts. */
+static void test_gw(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 7001;
+    int got[16];
+    memset(&rec, 0, sizeof rec);
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    CHECK(rdof_t3rf_gw(&t, ch, true) && t.ch[ch].gw, "a gateway's call");
+    net_burst(&t, ch, -1);
+    for (int p = 0; p < 3; p++)
+        net_burst(&t, ch, p);
+    net_pull(&t, ch, &k, 3, got);
+    CHECK(got[0] == 9 && got[1] == 0 && got[2] == 1, "the line's voice plays: %d %d %d", got[0], got[1], got[2]);
+    ms_call(&t, 0, k, 3100123, 16776896, 1, true, true);
+    CHECK(rec.ups == 8 && t.ch[ch].rf_regen_on == false && t.ch[ch].net_dropped == 0,
+          "the MS's voice goes up, the line's stream stays: %d up, %u dropped", rec.ups,
+          (unsigned)t.ch[ch].net_dropped);
+    for (int p = 3; p < 6; p++)
+        net_burst(&t, ch, p);
+    net_pull(&t, ch, &k, 3, got);
+    CHECK(got[0] == 2 && got[1] == 3 && got[2] == 4, "the outbound still the line's, nothing repeated: %d %d %d", got[0],
+          got[1], got[2]);
+    net_pull(&t, ch, &k, 2 * RDOF_T3RF_NET_GAP_MAX + 4, got);
+    bool voice = true;
+    for (int i = 0; i < 2 * RDOF_T3RF_NET_GAP_MAX + 4; i++)
+        voice = voice && got[i] >= 0;
+    CHECK(voice, "the line quiet: silence goes on past %d", RDOF_T3RF_NET_GAP_MAX);
+    rdof_t3rf_open(&t, ch, 3100123, 3100124, false, 0);
+    CHECK(!t.ch[ch].gw, "a new call on the channel: not a gateway's");
+    rdof_t3rf_close(&t, ch);
+}
+
 int main(void)
 {
     test_layouts();
@@ -847,6 +883,7 @@ int main(void)
     test_tscc();
     test_rc();
     test_net_gaps();
+    test_gw();
     test_split(true);
     test_split(false);
     printf("%s\n", fails ? "trunkrf: FAILED" : "trunkrf: ok");

@@ -69,6 +69,8 @@ check peer "vocoder: .*bad 0$" "every vocoder packet well formed"
 check log "phone: call audio: .* [1-9][0-9]* decoded, [1-9][0-9]* RTP out" "the MS's call: its audio counted to the line"
 check log "phone: call audio: line to MS [0-9]*: [1-9][0-9]* RTP in from 127.0.0.1:[0-9]* .* [1-9][0-9]* over the VOX, [1-9][0-9]* coded, [1-9][0-9]* sent" \
     "the line's call: its audio counted to the MS, with the far end's address"
+# no VOX (the default): the line keeps the outbound through the MS's voice, none of its audio held back
+grep -q "call audio: .* [1-9][0-9]* held" "$D/log" && { echo "FAIL: the line's audio held back while the MS talked"; fail=1; }
 [ $fail = 0 ] && echo "phone calls: all passed" && exit 0
 cat "$D/peer"
 grep "phone\|air MS\|tier3" "$D/log" | head -60

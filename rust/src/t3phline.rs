@@ -43,7 +43,7 @@ const fn sock_voc(k: usize) -> c_int {
 pub struct PhoneCfg {
     pub on: bool,
     pub codec: u8,    // the RTP payload type offered first: 0 PCMU, 8 PCMA
-    pub vox_dbfs: i8, // the line's level that keys the channel
+    pub vox_dbfs: i8, // with vox: the line's level that keys the channel
     pub calls: u8,    // calls at once, 1 to CALLS
     pub port: u16,         // the SIP server's
     pub sip_port: u16,     // ours
@@ -60,6 +60,7 @@ pub struct PhoneCfg {
     pub auth_user: [u8; 32],
     pub password: [u8; 64],
     pub vocoder: [u8; 64],
+    pub vox: bool, // the line keys the channel only while it talks (vox_dbfs); off: the call's outbound runs throughout
 }
 
 impl Default for PhoneCfg {
@@ -84,6 +85,7 @@ impl Default for PhoneCfg {
             auth_user: [0; 32],
             password: [0; 64],
             vocoder: [0; 64],
+            vox: false,
         }
     }
 }
@@ -235,7 +237,7 @@ pub struct Line {
     cfg: PhoneCfg,
     ua: Ua,
     ready: bool,
-    vox_thr: i64, // the mean square that's talking
+    vox_thr: i64, // the mean square that's talking; 0: no VOX, every frame goes out
     public: Addr, // the address the SIP server sees, last logged
     legs: [Leg; CALLS],
     pub n: LineCounts,
@@ -373,7 +375,7 @@ pub unsafe fn start(u: *mut Unit, c: &PhoneCfg) -> bool {
     (*l).ua = Ua::new(a, seed);
     (*l).cfg = *c;
     (*l).cfg.calls = a.calls;
-    (*l).vox_thr = vox_threshold(c.vox_dbfs);
+    (*l).vox_thr = if c.vox { vox_threshold(c.vox_dbfs) } else { 0 };
     for k in 0..CALLS {
         (*leg(u, k)).ssrc = rnd(u);
     }
@@ -536,6 +538,8 @@ pub unsafe fn event(u: *mut Unit, e: &Event) {
         t3::PH_ALERTING => (*l).ua.ring(k, &mut sip_out(u)),
         t3::PH_CONNECT => {
             (*g).call.ch = c_int::from(e.ch);
+            // the outbound the line's from answer to clear (a quiet line as silence); the MS's voice only goes up
+            rdof_t3rf_gw(rf(u), (*g).call.ch, true);
             if !(*g).call.answered {
                 // a call from the line: answered now the MS is on its channel
                 match (*l).ua.answer(k, &mut sip_out(u)) {
@@ -748,6 +752,7 @@ unsafe fn feed(u: *mut Unit, k: usize) {
         if c.ch < 0 {
             continue;
         }
+        rdof_t3rf_gw(rf(u), c.ch, true); // whichever came first, the channel's open or the call's connect
         if !(*l).talk {
             let mut h: RdofFrame = core::mem::zeroed();
             h.dt = RDOF_DT_VOICE_LC_HEADER;
@@ -992,7 +997,7 @@ pub unsafe fn tick(u: *mut Unit) {
             overdialed(u, k);
         }
         rtp_out(u, k);
-        if (*g).talk && now >= (*g).vox_until && (*g).loud_n == 0 && (*g).call.ch >= 0 {
+        if (*l).vox_thr > 0 && (*g).talk && now >= (*g).vox_until && (*g).loud_n == 0 && (*g).call.ch >= 0 {
             (*g).talk = false; // the line went quiet with nothing coming back from the vocoder
             rdof_t3rf_net_end(rf(u), (*g).call.ch);
         }
