@@ -1136,6 +1136,29 @@ static void test_bm_statics(void)
           3 - s95, n95, dm_keyed(95, NULL));
     CHECK(dm_keyed(96, NULL) >= 2, "BM: 96, a dynamic, renewed (%d)", dm_keyed(96, NULL));
     bm_close(u, mem, ms);
+
+    /* a talkgroup static on both slots: calls down on either aren't a stray dynamic (no TG 4000); clusters, timed
+       subscriptions and autoStatic count as statics too */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 97, 98, true, true);
+    const char *both = "{\"autoStatic\":\"100\",\"clusters\":[{\"clusterName\":\"c\",\"talkgroup\":98,\"slot\":1}],"
+                       "\"staticSubscriptions\":[{\"talkgroup\":97,\"slot\":1},{\"talkgroup\":97,\"slot\":2}],"
+                       "\"timedSubscriptions\":[{\"talkgroup\":\"99\",\"slot\":\"2\",\"start\":\"x\"}]}";
+    CHECK(rdof_t3unit_bm_statics(u, both, strlen(both)) == 6, "BM: 97 on both slots, 98, 99, 100 on both");
+    bm_run(u, &sim, &k, 4000);
+    for (int i = 0; i < 4; i++) {
+        dm_down(u, 0x5170000u + (uint32_t)i, 97, 1 + i % 2);
+        bm_run(u, &sim, &k, 2000);
+    }
+    CHECK(!dm_keyed(4000, NULL) && !dm_keyed(97, NULL) && !dm_keyed(98, NULL),
+          "BM: no TG 4000 for a static on both slots, 97 and 98 never keyed (4000 %d, 97 %d, 98 %d)",
+          dm_keyed(4000, NULL), dm_keyed(97, NULL), dm_keyed(98, NULL));
+    bm_close(u, mem, ms);
+    const char *none = "{\"autoStatic\":null,\"staticSubscriptions\":[],\"clusters\":[]}";
+    u = bm_site(&mem, ms, &sim, 97, 98, true, false);
+    CHECK(rdof_t3unit_bm_statics(u, none, strlen(none)) == 0, "BM: an empty profile");
+    CHECK(rdof_t3unit_bm_statics(u, "{\"clusters\":[]}", 15) == -1, "BM: not a profile");
+    bm_close(u, mem, ms);
 }
 
 int main(void)
