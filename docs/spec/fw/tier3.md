@@ -1623,12 +1623,14 @@ the master's side is OACSU: the called radio isn't asked first.
 **Talkgroups (`activate`, on by default).** The master carries a dynamic talkgroup to a login once a call is keyed
 on it there, for 15 minutes after the last. So:
 - A talkgroup a radio registers to (or in `static_tg`), in `wide_tg`, that the site hasn't keyed: the site keys it,
-  two voice headers and a terminator, no voice, from a radio registered to it (with none, `static_tg` alone, from the
-  login's owner: its ID without a hotspot's two digits; a repeater's login ID isn't a radio's). It
-  keys it again `renew_s` (840) after the last call keyed on it here.
+  two voice headers and a terminator, no voice, from a radio registered to it. It keys it again `renew_s` (840)
+  after the last call keyed on it here.
 - A talkgroup no radio wants any more, with no call on it here for `unlink_s` (120): the site keys TG 4000 on its
-  slot. Homebrew has no way to drop one talkgroup: 4000 drops every dynamic talkgroup on that slot, so the slot's
+  slot, from any radio registered here. Homebrew has no way to drop one talkgroup: 4000 drops every dynamic talkgroup on that slot, so the slot's
   others still wanted are keyed again. (A per-stream "stop sending" exists only on OpenBridge, not Homebrew.)
+- The master ignores a key-up, 4000 included, from a repeater's login ID: it takes a radio's. With no radio
+  registered (`static_tg` alone) the source is the radio of the site's last key-up, else the login's owner (its ID
+  without a hotspot's two digits).
 
 **Radios (`announce`, on by default).** The master routes a private call to the login where the called ID was last
 heard, and a Tier III radio that has only registered was never heard there. So a radio that registers is keyed from
