@@ -46,18 +46,33 @@ impl Site {
     /// The call to clear for an emergency: not an emergency itself, not already going. A call in hang time
     /// first (nobody to de-key), then one whose talker can hear the RC on a payload slot (not the TSCC's), then
     /// the oldest.
-    fn victim(&self) -> Option<usize> {
+    /// skip_tscc: the call on the TSCC's own slot isn't one: what waits may not take that slot (net_channel).
+    fn victim(&self, skip_tscc: bool) -> Option<usize> {
         let tscc = self.tscc_carrier * 2;
         (0..CHANNELS)
             .filter(|&i| {
                 let c = &self.chans[i];
-                Self::live(c) && !c.preempt && c.flags & F_EMERGENCY == 0
+                Self::live(c) && !c.preempt && c.flags & F_EMERGENCY == 0 && !(skip_tscc && i == tscc)
             })
             .min_by_key(|&i| {
                 let c = &self.chans[i];
                 let rf_talker = c.talking && !c.talking_net;
                 (rf_talker, rf_talker && i ^ 1 == tscc, c.since_ms)
             })
+    }
+
+    /// Whether a waiting emergency has no channel it may take: Some(true) when only BrandMeister ones (no TSCC slot
+    /// for them without composite_bm: pre-empting the call there frees nothing they may use), Some(false) when
+    /// another; None when each has one.
+    fn emergency_blocked(&self) -> Option<bool> {
+        let free = self.free_channel().is_none();
+        let open = self.pend.iter().any(|p| p.used && p.state == P_QUEUED && p.svc & SO_EMERGENCY != 0)
+            || self.net.iter().any(|n| n.used && n.emergency && !(n.bm && self.cfg.composite_bm == 0));
+        if open && free {
+            return Some(false);
+        }
+        let bm = self.net.iter().any(|n| n.used && n.emergency && n.bm && self.cfg.composite_bm == 0);
+        (bm && self.net_channel(true).is_none()).then_some(true)
     }
 
     /// Per slot, before the TSCC's block: starts pre-emptions the queued emergencies need and drives those under
@@ -74,8 +89,8 @@ impl Site {
             for c in self.chans.iter_mut().filter(|c| c.preempt && Self::live(c)) {
                 c.preempt = false; // nothing waits any more: the call goes on
             }
-        } else if waiting > going && self.free_channel().is_none() {
-            if let Some(ch) = self.victim() {
+        } else if let Some(skip_tscc) = if waiting > going { self.emergency_blocked() } else { None } {
+            if let Some(ch) = self.victim(skip_tscc) {
                 let now = self.now;
                 let c = &mut self.chans[ch];
                 c.preempt = true;
