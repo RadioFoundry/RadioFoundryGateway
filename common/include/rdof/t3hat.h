@@ -81,6 +81,7 @@ typedef struct {
      * status said they air, and the others' time heard less that, s */
     uint32_t chk_n, chk_off;
     double chk_min, chk_max;
+    double ts_lag[2]; /* no receiver: each timeslot's status lag behind the fetch, as learned, s */
 } rdof_t3hat_stats_t;
 
 size_t rdof_t3hat_size(void);

@@ -2675,13 +2675,17 @@ static void hat_poll(double now)
     rdof_t3hat_stats_t s;
     rdof_t3hat_stats(H.h, &s);
     const rdof_t3hat_stats_t *l = &H.last;
+    char lag_note[64] = "";
+    if (s.alone)
+        snprintf(lag_note, sizeof lag_note, "; its status lags TS1 %.0f ms, TS2 %.0f ms", s.ts_lag[0] * 1e3,
+                 s.ts_lag[1] * 1e3);
     tsay("carrier 1 (modem): %u written, %u on their slot, %u late, %u early, %u lost, %u skipped, %u its own; "
          "%u heard out, %u in; write to air %.1f-%.1f ms; its clock %+.2f ppm; AT busy %u of %u, as the controller's "
-         "%u of %u",
+         "%u of %u%s",
          s.written - l->written, s.on_time - l->on_time, s.late - l->late, s.early - l->early, s.lost - l->lost,
          s.skipped - l->skipped, s.fills - l->fills, H.heard_out, H.heard_in,
          s.on_time > l->on_time ? s.delay_min * 1e3 : 0.0, s.on_time > l->on_time ? s.delay_max * 1e3 : 0.0, s.ppm,
-         H.airs_at[1], H.airs_at[0] + H.airs_at[1], H.at_same, H.at_same + H.at_diff);
+         H.airs_at[1], H.airs_at[0] + H.airs_at[1], H.at_same, H.at_same + H.at_diff, lag_note);
     hat_report_status(&s, l);
     if (H.sw.state != 1) { /* the sweep has its own windows */
         char d[512];

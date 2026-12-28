@@ -131,6 +131,13 @@ receiver's own latency.
   that, 6 of 6 restarts with no pause were silent on two builds, and 5 of 5 with 1 s or more were on the air. With the
   wait in 3.7, 13 of 13 were on the air 0.25 to 0.83 s after the old run's end: each found the modem still keyed, and
   its transmitter was off 116 to 118 ms after it was set idle.
+- **H16, a full-size board's status.** A full-size MMDVM board (STM32, firmware from 2018) running the site with no
+  receiver: its empty queue reads 9 free (not 28), and its status keeps counting a burst after the fetch. A lead sweep
+  (`--hat-sweep 100,250,10,4`, both leads stepped) read TS1 on its slot for leads 150-200 ms and TS2 for 210-250 ms and
+  over, where a hotspot board reads 115-173 ms on both. So the status frees TS1's place about 40 ms and TS2's about
+  100 ms after the fetch. At the usual leads (132 / 161 ms) half of TS1's bursts read a slot pair late and TS2's queue
+  always read too deep: about 100 flushes and 100 slots left unwritten every 10 s, the control channel's answers among
+  them.
 
   The slot clock was the only difference in the reports: 92 to 204 ppm fast in every silent run long enough to
   tell, -5 to 22 on the air. A report reads +0.00 for the first 60 s, as no figure is known yet. No silent run with a
@@ -301,6 +308,13 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
 - **Where each burst went.** The bounds say which slot's fetch took it. One taken a slot pair late flushes its
   timeslot, as in 3.4. A burst taken outside its slot's bounds three times in a row, or an unkeyed status, starts a
   new grid.
+- **A status that lags the fetch** (H16). Each timeslot's lag behind the fetch is learned and taken off the bounds
+  that timeslot's status gives. Bursts written after a flush or skip that still read a slot pair off move it 30 ms a
+  pair (later if late, earlier if early); three flushes for a queue too deep, none on its slot in between, move it
+  30 ms later, and the depth allowed grows with it. A host's own backlog clears with one flush and changes nothing.
+  The difference between the two timeslots' lags is learned; what they share can't be told without a receiver, so the
+  site's view of when each slot airs can be up to 25 ms off on such a board, every burst still on its slot. The report
+  line gives each lag: `its status lags TS1 N ms, TS2 N ms`.
 - **A timeslot airing a pair early** (H13) can't be told from the queues. A fill puts it back, so after every flush,
   the placing's too, the timeslot's next slot is left unwritten for the modem to fill: 2 skipped in the first report of
   each key-up.

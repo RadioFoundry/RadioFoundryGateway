@@ -51,6 +51,13 @@ const WRITE_S: f64 = 0.0032; // a DMR_DATA's time on the serial line at 115200 b
 const MIN_AIR_S: f64 = 0.08;
 const REALIGN_S: f64 = 2.0; // a timeslot airing early: one slot left unwritten at most this often
 const SLCQ: usize = 8; // the short LCs written per cycle, for the cycles heard to be checked against
+// no receiver: a modem's status may free a burst's place in its queue well after the fetch, a different time on each
+// timeslot (tier3-hat.md H16). That lag is learned per timeslot in steps of LEARN_S, from bursts that keep reading a
+// slot pair off, or a queue that keeps reading too deep, and taken off the fetch bounds read from the status
+const LEARN_S: f64 = 0.03;
+const TS_LAG_MIN_S: f64 = -0.06;
+const TS_LAG_MAX_S: f64 = 0.18;
+const DEEP_N: u32 = 3; // flushes for a queue too deep, none on its slot in between, that lengthen the lag
 
 // events (rdof_t3hat_event)
 pub const EV_WRITE: c_int = 1; // k, ts; v: written at, lead, air time
@@ -121,6 +128,7 @@ pub struct Stats {
     pub chk_off: u32,
     pub chk_min: f64,
     pub chk_max: f64,
+    pub ts_lag: [f64; 2], // no receiver: each timeslot's status lag behind the fetch, as learned, s
 }
 
 #[derive(Clone, Copy)]
@@ -225,6 +233,9 @@ pub struct Hat {
     skip_ts: [bool; 2],
     last_reply: f64, // the last status reply
     skip_t: [f64; 2],
+    ts_lag: [f64; 2],    // no receiver: each timeslot's status lag behind the fetch (learned)
+    ts_adj_k: [i64; 2],  // the last slot written before it last ran off its slot or changed: only later ones change it
+    deep_n: [u32; 2],    // its queue too deep for the leads, flushed, with none on its slot since
     abort: [c_int; 2], // a DMR_ABORT due before the timeslot's next write: 0 none, else 1 + why
     // the modem's status
     keyed: i8, // the transmitter, as the last GET_STATUS said: -1 not known
@@ -283,6 +294,9 @@ impl Hat {
             skip_ts: [false; 2],
             last_reply: f64::NEG_INFINITY,
             skip_t: [f64::NEG_INFINITY; 2],
+            ts_lag: [0.0; 2],
+            ts_adj_k: [i64::MAX; 2], // none until a flush or skip: a backlog of the host's own clears with one
+            deep_n: [0; 2],
             abort: [0; 2],
             keyed: -1,
             last_key: f64::NEG_INFINITY,
@@ -704,11 +718,20 @@ impl Hat {
             self.st.delay_sum += delay;
             self.slip[ts] = 0;
             self.slip_n[ts] = 0;
+            self.deep_n[ts] = 0;
         } else {
             if e > 0 {
                 self.st.late += 1;
             } else {
                 self.st.early += 1;
+            }
+            // no receiver: off its slot again after a flush or skip, so its status lags the fetch by more (less)
+            // than taken off; from the next one written on, a step more (less)
+            if alone!(self) && self.catchup && p.k > self.ts_adj_k[ts] {
+                let l = self.ts_lag[ts] + LEARN_S * (e / 2) as f64;
+                self.ts_lag[ts] = l.clamp(TS_LAG_MIN_S, TS_LAG_MAX_S);
+                self.st.ts_lag[ts] = self.ts_lag[ts];
+                self.ts_adj_k[ts] = self.next_k - 1;
             }
             if e == self.slip[ts] {
                 self.slip_n[ts] += 1;
@@ -716,10 +739,14 @@ impl Hat {
                 self.slip[ts] = e;
                 self.slip_n[ts] = 1;
             }
+            if e > 0 && self.slip_n[ts] >= 2 && self.ts_adj_k[ts] == i64::MAX {
+                self.ts_adj_k[ts] = self.next_k - 1;
+            }
             // two in a row a slot behind: the queue holds one too many; DMR_ABORT before the next write flushes it
             if e > 0 && self.slip_n[ts] >= 2 && self.abort[ts] == 0 && self.catchup {
                 self.abort[ts] = 1;
                 self.slip_n[ts] = 0;
+                self.ts_adj_k[ts] = self.next_k - 1;
             }
             // two in a row a slot pair early (the modem takes them a pair sooner, as after some key-ups, tier3-hat.md H13): the
             // timeslot's next slot not written, the modem's one fill there puts it back
@@ -727,6 +754,7 @@ impl Hat {
                 self.skip_ts[ts] = true;
                 self.skip_t[ts] = air;
                 self.slip_n[ts] = 0;
+                self.ts_adj_k[ts] = self.next_k - 1;
             }
         }
         self.event(EV_AIR, ts as c_int + 1, p.k, m, [e as f64, delay, p.lead, f64::from(at)]);
@@ -760,7 +788,9 @@ impl Hat {
         // the older first: the clock goes on in order
         let order = if r[0].hi - r[0].lo > r[1].hi - r[1].lo { [0, 1] } else { [1, 0] };
         for ts in order {
-            let x = r[ts];
+            let mut x = r[ts]; // when the modem fetched them: the status's lag taken off
+            x.lo -= self.ts_lag[ts];
+            x.hi -= self.ts_lag[ts];
             if x.to == x.from {
                 continue;
             }
@@ -904,10 +934,11 @@ impl Hat {
         if flags & 0x0C != 0 {
             self.st.overflows += 1;
         }
-        // the queue holds a burst from its write to its fetch: one at most while every lead is under a slot pair
+        // the queue holds a burst from its write to its fetch (and, with no receiver, its status the lag after): one at
+        // most while every lead is under a slot pair
         let lead = maxf(self.lead[0], self.lead[1]);
-        let allowed = ceil((lead - FETCH_S) / (2.0 * SLOT_S)).max(1);
         for (ts, sp) in space.iter().enumerate() {
+            let allowed = ceil((lead + self.ts_lag[ts] - FETCH_S) / (2.0 * SLOT_S)).max(1);
             // empty reads 28 (its free bytes / 35); with no receiver, the most it has read
             let depth = if alone!(self) { self.f.depth(ts, *sp) } else { (28 - sp).max(0) as u32 };
             if depth > self.st.depth_max[ts] {
@@ -918,6 +949,14 @@ impl Hat {
             self.st.space_max[ts] = self.st.space_max[ts].max(*sp);
             if self.placed && i64::from(depth) > allowed && self.abort[ts] == 0 && self.catchup {
                 self.abort[ts] = 2;
+                // no receiver: too deep again and again, none on its slot in between, so its status still counts
+                // bursts the modem has fetched (H16): a longer lag allows for them. A host's own backlog clears at once
+                self.deep_n[ts] += 1;
+                if alone!(self) && self.deep_n[ts] >= DEEP_N {
+                    self.deep_n[ts] = 0;
+                    self.ts_lag[ts] = (self.ts_lag[ts] + LEARN_S).min(TS_LAG_MAX_S);
+                    self.st.ts_lag[ts] = self.ts_lag[ts];
+                }
             }
         }
         let keyed = flags & 1 != 0;
@@ -1239,6 +1278,8 @@ pub struct Sim {
     pub nulls: u32,       // short LC cycles latched Null (both queues empty) while the host writes
     last_write: [f64; 2], // the host's last two writes
     slip: (i64, f64),     // from this slot of a key-up on, its slots this much later (tier3-hat.md H12)
+    space_lag: [f64; 2],  // each timeslot's status counts a burst queued this long after it's fetched (H16)
+    took_t: [[f64; 8]; 2], // when each timeslot's last bursts were fetched
 }
 
 const ACK: u8 = 0x70;
@@ -1293,6 +1334,8 @@ impl Sim {
             nulls: 0,
             last_write: [f64::NEG_INFINITY; 2],
             slip: (0, 0.0),
+            space_lag: [0.0; 2],
+            took_t: [[f64::NEG_INFINITY; 8]; 2],
         }
     }
 
@@ -1302,6 +1345,12 @@ impl Sim {
     }
 
     /// Its slots move s later at slot m of each key-up, or once from now on (m < 0).
+    /// Each timeslot's status counting a burst as queued this long after its fetch (a modem that frees its queue
+    /// later than it fetches).
+    pub fn set_space_lag(&mut self, lag: [f64; 2]) {
+        self.space_lag = lag;
+    }
+
     pub fn set_slip(&mut self, m: i64, s: f64) {
         if m < 0 {
             self.t0 += s;
@@ -1404,8 +1453,9 @@ impl Sim {
                 self.status_t = t;
                 let flags = u8::from(self.keyed);
                 let space = |n: usize| ((SIM_FIFO_BYTES - n * BURST) / 35) as u8;
-                let s =
-                    [0x02, if self.dmr { 2 } else { 0 }, flags, 0, space(self.qn[0]), space(self.qn[1]), 0, 0, 0, 0];
+                let held = |ts: usize| self.took_t[ts].iter().filter(|&&f| t - f < self.space_lag[ts]).count();
+                let (s1, s2) = (space(self.qn[0] + held(0)), space(self.qn[1] + held(1)));
+                let s = [0x02, if self.dmr { 2 } else { 0 }, flags, 0, s1, s2, 0, 0, 0, 0];
                 self.reply(0x01, &s);
             }
             0x02 => {
@@ -1576,6 +1626,8 @@ impl Sim {
             let n = self.qn[ts];
             self.q[ts].copy_within(1..n, 0);
             self.qn[ts] -= 1;
+            self.took_t[ts].copy_within(1.., 0);
+            self.took_t[ts][7] = t;
         } else {
             a.burst = IDLE_BURST;
             self.abort[ts] = false; // an idle fill clears a DMR_ABORT, nothing flushed
@@ -2596,6 +2648,8 @@ mod tests {
         nulls: u32,      // Null cycles, their last CACH sent once the site had placed its slots
         rx: Vec<(i64, i64)>, // inbound: the slot it was under, the one it was placed under
         heard: Vec<(i64, [u8; BURST])>,
+        tol: f64, // aired this far from where it was thought: off its slot
+        off_e: (f64, f64),
     }
 
     impl Alone {
@@ -2633,6 +2687,8 @@ mod tests {
                 nulls: 0,
                 rx: Vec::new(),
                 heard: Vec::new(),
+                tol: 0.015,
+                off_e: (f64::INFINITY, f64::NEG_INFINITY),
             }
         }
 
@@ -2671,9 +2727,10 @@ mod tests {
                     let i = self.wrote.iter().position(|w| w.2 == a.burst).expect("aired a burst never written");
                     let w = self.wrote[i];
                     let e = a.t - w.1;
-                    if absf(e) > 0.015 {
+                    if absf(e) > self.tol {
                         self.off += 1;
                         self.off_t = a.t;
+                        self.off_e = (minf(self.off_e.0, e), maxf(self.off_e.1, e));
                     } else {
                         self.on += 1;
                         self.err = (minf(self.err.0, e), maxf(self.err.1, e));
@@ -2902,6 +2959,30 @@ mod tests {
                 b.run(6.0, &|_| 0);
                 alone_steady(&mut b, 30.0, &format!("seed {seed}: replies every {tick} s"));
             }
+        }
+    }
+
+    #[test]
+    fn alone_a_status_that_lags_is_learned() {
+        // a full-size board: its status frees TS1's queue 40 ms and TS2's 100 ms after the fetch (H16). Once learned,
+        // nothing flushed or skipped, each burst aired once on its slot: the two lags' difference is learned, what they
+        // share isn't (no receiver), so up to 25 ms from where the site thinks
+        for seed in 0..6 {
+            let mut b = Alone::new(3.6, seed);
+            b.tol = 0.025;
+            b.s.set_space_lag([0.04, 0.10]);
+            b.run(20.0, &|_| 0);
+            let st0 = b.h.stats();
+            let (on, off, n) = (b.on, b.off, b.wrote.last().unwrap().0);
+            b.run(30.0, &|_| 0);
+            let st = b.h.stats();
+            let aired = b.on - on + b.off - off;
+            let wrote = (b.wrote.last().unwrap().0 - n) as u32;
+            let at = format!("seed {seed}: lags {:?}, {aired} aired of {wrote}, {} skipped {} flushed {} grids",
+                             st.ts_lag, st.skipped - st0.skipped, st.aborts - st0.aborts, st.grids - st0.grids);
+            assert!(st.ts_lag[0] > 0.02 && st.ts_lag[1] > st.ts_lag[0] + 0.03, "{at}");
+            assert_eq!((st.skipped - st0.skipped, st.aborts - st0.aborts, st.grids - st0.grids), (0, 0, 0), "{at}");
+            assert!(aired + 4 >= wrote && b.off == off, "{at}, {} off {:?} err {:?}", b.off - off, b.off_e, b.err);
         }
     }
 
