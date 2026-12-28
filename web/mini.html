@@ -3,7 +3,8 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RadioFoundry Gateway</title>
 <style>body{font:15px system-ui,sans-serif;padding:16px;max-width:700px}textarea{width:100%;height:320px;font:12px monospace}
-@media (prefers-color-scheme:dark){body{background:#141416;color:#ececf0}a{color:#6aa9f0}}#h{font:13px monospace;white-space:pre-wrap}</style>
+@media (prefers-color-scheme:dark){body{background:#141416;color:#ececf0}a{color:#6aa9f0}}#h{font:13px monospace;white-space:pre-wrap}
+</style>
 </head>
 <body>
 <h1>RadioFoundry Gateway</h1>
@@ -16,15 +17,22 @@
 <textarea id="c"></textarea><br><button id="s">Save and restart</button>
 <p id="m"></p>
 <script>
-const c = document.getElementById('c');
-fetch('/api/config').then(r => r.text()).then(t => c.value = t);
-document.getElementById('s').onclick = () => fetch('/api/config', {method: 'POST', body: c.value})
-  .then(r => r.text()).then(t => document.getElementById('m').textContent = t);
+const $ = id => document.getElementById(id);
+const c = $('c');
+fetch('/api/config').then(r => r.text()).then(txt => c.value = txt);
+$('s').onclick = () => fetch('/api/config', {method: 'POST', body: c.value})
+  .then(r => r.text()).then(txt => $('m').textContent = txt);
+
+// Translations come from the page's language pack (docs/translating.md): window.rdofT(s) and
+// window.rdofApplyLang() belong to the pack, loaded only when another language is picked.
+const t = s => window.rdofT ? window.rdofT(s) : s;
+
 // the last ten calls: age, RF or NET, from > to, where, length
-const lh = () => document.hidden || fetch('/api/lastheard').then(r => r.json()).then(d => document.getElementById('h').textContent =
-  d.calls.slice(0, 10).map(x => (x.active ? 'live' : Math.round(x.age_s) + ' s ago').padEnd(10) + x.dir.toUpperCase().padEnd(4) +
+const lh = () => document.hidden || fetch('/api/lastheard').then(r => r.json()).then(d => $('h').textContent =
+  d.calls.slice(0, 10).map(x => (x.active ? t('live') : Math.round(x.age_s) + t(' s ago')).padEnd(10) + x.dir.toUpperCase().padEnd(4) +
     x.src + ' > ' + (x.group ? 'TG ' : '') + x.dst + '  ' + x.radio + (x.channel ? '/' + x.channel : '') +
-    (x.duration != null ? '  ' + x.duration.toFixed(1) + ' s' : '')).join('\n') || 'No calls yet.').catch(() => {});
+    (x.duration != null ? '  ' + x.duration.toFixed(1) + ' s' : '')).join('\n') || t('No calls yet.')).catch(() => {});
+document.addEventListener('rdof-langchange', lh);
 lh(); setInterval(lh, 3000);
 </script>
 <script src="/wifilist.js" defer></script>
