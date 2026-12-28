@@ -2204,6 +2204,29 @@ static void t_tracker_edges(void)
                   trk.frames[0].group == cs[i].group && trk.frames[0].new_stream,
               "CSBK %02x/%02x addressing", cs[i].op, cs[i].fid);
     }
+    /* on a Tier III carrier (a C_ALOHA heard) the opcodes are Tier III's: a random access request, not a call alert */
+    static const struct {
+        uint8_t op;
+        const char *desc;
+    } t3[] = {{0x1F, "Random Access Request"}, {0x20, "Acknowledgment"}, {0x24, NULL}, {0x04, NULL}};
+    for (size_t i = 0; i < sizeof t3 / sizeof t3[0]; i++) {
+        trk_on(0, 0);
+        trk_csbk(0x19, 0, 0, 0, 0, 0, b);
+        trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 100.0);
+        trk_csbk(t3[i].op, 0, 0, 0, 100, 200, b);
+        trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 101.0);
+        char want[96];
+        snprintf(want, sizeof want, "\"csbk_desc\":\"%s\"", t3[i].desc ? t3[i].desc : "");
+        CHECK(t3[i].desc ? trk_said(want) : !trk_said("csbk_desc"), "Tier III CSBK %02x: %s", t3[i].op, trk.log);
+        CHECK(!trk_said("Call Alert") && !trk_said("Radio Check"), "Tier III CSBK %02x: %s", t3[i].op, trk.log);
+    }
+    /* ... and conventional again once the control channel has been gone a while */
+    trk_on(0, 0);
+    trk_csbk(0x19, 0, 0, 0, 0, 0, b);
+    trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 100.0);
+    trk_csbk(0x1F, 0, 0, 0, 100, 200, b);
+    trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 111.0);
+    CHECK(trk_said("\"csbk_desc\":\"Call Alert\""), "conventional after the TSCC: %s", trk.log);
     trk_on(0, 0);
     trk_csbk(0x38, 0, 0, 0, 100, 200, b);
     trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 100.0);

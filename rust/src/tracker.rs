@@ -39,6 +39,11 @@ const RDOF_FLCO_PRIVATE: c_int = 0x03;
 const RDOF_SO_EMERGENCY: c_int = 0x80;
 const RDOF_DPF_PROPRIETARY: c_int = 15;
 const CSBK_BSDWNACT: c_int = 0x38;
+/// Outbound CSBKs only a Tier III control channel sends (TS 102 361-4 Annex B.1): their carrier is trunked.
+const T3_C_ALOHA: c_int = 0x19;
+const T3_C_BCAST: c_int = 0x28;
+/// A carrier stays trunked this long after its last Aloha or broadcast (a control channel sends them every few slots).
+const TRUNKED_SECONDS: f64 = 10.0;
 
 const CALL_VOICE: c_int = 0;
 const CALL_DATA: c_int = 1;
@@ -151,6 +156,7 @@ pub struct RdofTracker {
     pub slots: [RdofSlotState; 2],
     pub mode: c_int,
     pub last_activity: f64,
+    pub trunked_at: f64,
 }
 
 // ── time ──
@@ -652,6 +658,10 @@ impl RdofTracker {
         if !c.crc_ok || (c.fid == 0 && c.opcode == CSBK_BSDWNACT) {
             return;
         }
+        if c.fid == 0 && (c.opcode == T3_C_ALOHA || c.opcode == T3_C_BCAST) {
+            self.trunked_at = t;
+        }
+        let trunked = self.trunked_at != 0.0 && t - self.trunked_at < TRUNKED_SECONDS;
         let d = &c.raw;
         let (a, z) = unsafe { (rdof_be24(d[4..].as_ptr()), rdof_be24(d[7..].as_ptr())) };
         let (src, dst, group) = if c.opcode == 0x3D {
@@ -668,8 +678,14 @@ impl RdofTracker {
         f.errors = b.sync_errors;
         f.rssi = self.burst_rssi(b);
         self.emit_frame(&f);
-        let mut desc = if c.fid == 0x00 || c.fid == 0x10 { csbk_desc(c.opcode) } else { None };
-        if c.opcode == 0x24 && desc.is_some() {
+        let mut desc = if trunked {
+            if c.fid == 0x00 { t3_csbk_desc(c.opcode) } else { None }
+        } else if c.fid == 0x00 || c.fid == 0x10 {
+            csbk_desc(c.opcode)
+        } else {
+            None
+        };
+        if c.opcode == 0x24 && desc.is_some() && !trunked {
             // a request, or the radio's answer
             desc = Some(if d[3] == 0x80 { b"Radio Check" } else { b"Radio Check Ack" });
         }
@@ -804,6 +820,16 @@ fn csbk_desc(opcode: c_int) -> Option<&'static [u8]> {
     })
 }
 
+/// The same opcodes on a Tier III carrier (TS 102 361-4 Annex B.1), where several mean something else: 0x1F is a
+/// radio's random access request (C_RAND), 0x20 the site's acknowledgment (C_ACKD). The rest stay quiet there.
+fn t3_csbk_desc(opcode: c_int) -> Option<&'static [u8]> {
+    Some(match opcode {
+        0x1F => b"Random Access Request",
+        0x20 => b"Acknowledgment",
+        _ => return None,
+    })
+}
+
 fn make_frame(slot: c_int, dt: c_int, n: c_int, burst: &Burst, call: Option<&RdofCall>) -> RdofFrame {
     RdofFrame {
         slot,
@@ -854,6 +880,9 @@ pub extern "C" fn rdof_tracker_blind(tr: &mut RdofTracker, dt: f64) {
         }
     }
     tr.last_activity += dt;
+    if tr.trunked_at != 0.0 {
+        tr.trunked_at += dt;
+    }
 }
 
 #[no_mangle]
