@@ -3214,6 +3214,11 @@ impl Site {
         self.reg_index(ms).map(|i| self.regs[i].rec)
     }
 
+    /// Registration slot i's record; None when the slot is free.
+    pub fn record_at(&self, i: usize) -> Option<Record> {
+        self.regs.get(i).filter(|r| r.used).map(|r| r.rec)
+    }
+
     /// When registration slot i's MS was last heard; None when the slot is free.
     pub fn reg_heard(&self, i: usize) -> Option<i64> {
         self.regs.get(i).filter(|r| r.used).map(|r| r.rec.at_ms)

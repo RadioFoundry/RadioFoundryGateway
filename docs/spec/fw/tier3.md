@@ -1295,6 +1295,10 @@ records and `cmd/res`) and nothing under another node.
 - Written on every change, and at most once a minute for a refresh; deleted (empty retained) on de-registration,
   expiry, Reg_Denied after a policy change, or when `where/{id}` names another node with a newer time.
 - On a restart the site reads its own records back (the broker keeps them) and serves those MSs at once.
+- With `--state-dir DIR`, rdofradio also keeps them in `DIR/records.json`: the same JSON, one record a line, rewritten
+  (a temporary file, then renamed) a second after a record changes and when the site stops. At start the site reads
+  them back, leaving out the expired ones, before the broker's. So a site with no network keeps its registrations
+  through a restart; a directory on a RAM file system (`/tmp`) keeps them until the host reboots.
 
 The router treats a record as a sighting with `source: "reg"`, at the record's time, that doesn't expire before
 `exp`. A newer sighting anywhere (registration or heard traffic) wins; ties go to the registration.
@@ -1657,12 +1661,12 @@ there: a private call routed by the TG 9 announcement.
 | Backbone link down (site broker up, or none) | keep working from the cache | stop; Active_Connection = 0; other sites see the node's will (`online` 0), stop routing to it, and drop its records from their routing | on reconnect: `info`, `status`, every registration record again |
 | Manager down | keep working on the cached `cfg` | keep working | on return it republishes; nodes compare `rev` |
 | Router down | keep working | group calls keep working (broker fan-out); private calls across sites fail with `no_answer` | a second router (`$share`) takes over (mqtt-net.md 9.1) |
-| Site controller (rdofradio) restarts | the TSCC stops for the restart (a few seconds; MSs hunt and come back) | | reads its records back (6.2) |
+| Site controller (rdofradio) restarts | the TSCC stops for the restart (a few seconds; MSs hunt and come back) | | reads its records back (5.3; with no network, from `--state-dir`) |
 | Split radio (carrier B) lost | the site runs on carrier A's payload slot; B's slots are marked out of service | | when the radio returns |
 
 ### 6.2 State and the standby controller
 
-- All state worth keeping is in the retained registration records (one per MS) and the `cfg` cache. Calls in progress
+- All state worth keeping is in the retained registration records (one per MS; also in `--state-dir`, 5.3) and the `cfg` cache. Calls in progress
   are not kept: a restart ends them (the MSs return to the TSCC on TV_Inactive).
 - A standby controller is a second host with the same settings and `"standby": true` in the tier3 app (or
   `{"takeover_s": 13, "fence_s": 9}`, the defaults; `fence_s` 9-60, `takeover_s` at least `fence_s` + 3). Both run
@@ -1933,7 +1937,8 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
 - CPU on the host (an Apple M-series, `test_two_carriers`, 4096-sample pulls): at 192 kS/s about 0.5 ms a pull for
   carrier A's modem and 0.6 ms for carrier B's with the sum, 2.4 and 2.9% of real time; at 384 kS/s 0.46 and 0.57 ms,
   4.3 and 5.4%. A Zynq-7010's A9 at 667 MHz is several times slower; not yet measured there.
-- `--state-dir DIR`: the `cfg` cache (`cfg-cache.json`, one document a line, rewritten on each change).
+- `--state-dir DIR` (made if missing, mode 0700): the `cfg` cache (`cfg-cache.json`, one document a line, rewritten on each
+  change) and the registration records (`records.json`, 5.3).
 - `--sim-air N`: no SDR, no split radio: the Tier III unit runs against the MS simulator (`rdof/t3sim.h`, in Rust
   `rust/src/t3sim.rs`: N radios, `--sim-id`, `--sim-tg`, `--sim-talk S`, timed actions from `--sim-script FILE`),
   through the full burst path (the simulator's PDUs are built into bursts and parsed back), with real mqtt-net, slot

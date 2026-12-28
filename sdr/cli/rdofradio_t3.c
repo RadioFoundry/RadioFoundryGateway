@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -84,6 +85,9 @@ static struct {
     /* the site's own BrandMeister (or Homebrew) login (tier3.md 5.11) */
     bool bm_on, bm_up;
     rdofnet_peer_t bm;
+    /* the records file in --state-dir (tier3.md 6.2): the change it holds, and when the next is written */
+    uint32_t rec_gen;
+    int64_t rec_due;
 } T = {.mu = PTHREAD_MUTEX_INITIALIZER};
 
 /* messages from libmosquitto's thread, taken by the loop */
@@ -206,6 +210,63 @@ static void io_cache(void *ctx)
     rdof_mn_cfg_cache(rdof_t3unit_mc(T.u), cache_line, f);
     if (fclose(f) || rename(tmp, path))
         tsay("%s: %s", path, strerror(errno));
+}
+
+static void records_path(char *out, size_t cap) { snprintf(out, cap, "%s/records.json", T.o.state_dir); }
+
+/* the registrations rewritten (a temporary file, then renamed), so a restarted site with no network still has them */
+static void records_save(void)
+{
+    char path[512], tmp[520];
+    records_path(path, sizeof path);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        tsay("%s: %s", tmp, strerror(errno));
+        return;
+    }
+    T.rec_gen = rdof_t3unit_records_gen(T.u);
+    rdof_t3unit_records(T.u, cache_line, f);
+    if (fclose(f) || rename(tmp, path))
+        tsay("%s: %s", path, strerror(errno));
+}
+
+/* the main loop's, T.mu held: a second after a record changes, or at once (stopping) */
+static void records_tick(int64_t now_ms, bool now)
+{
+    if (!T.o.state_dir || rdof_t3unit_records_gen(T.u) == T.rec_gen)
+        return;
+    if (!T.rec_due)
+        T.rec_due = now_ms + 1000;
+    if (now || now_ms >= T.rec_due) {
+        T.rec_due = 0;
+        records_save();
+    }
+}
+
+static void records_load(void)
+{
+    if (!T.o.state_dir)
+        return;
+    if (mkdir(T.o.state_dir, 0700) && errno != EEXIST)
+        tsay("--state-dir %s: %s", T.o.state_dir, strerror(errno));
+    char path[512];
+    records_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    static char line[1024];
+    int n = 0;
+    while (fgets(line, sizeof line, f)) {
+        size_t len = strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = 0;
+        if (len && rdof_t3unit_record_line(T.u, line, len))
+            n++;
+    }
+    fclose(f);
+    T.rec_gen = rdof_t3unit_records_gen(T.u);
+    tsay("%d registration%s from %s", n, n == 1 ? "" : "s", path);
 }
 
 static void cache_load(void)
@@ -390,6 +451,7 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
              t->bm_activate ? ", talkgroups keyed as radios register" : "");
     }
     rdof_t3unit_set_now(T.u, wall_ms());
+    records_load();
     cache_load();
     if (c->has_ipgw && c->ipgw.on && !rdofgw_on() && !rdofgw_start(&c->ipgw, t3_gw_send, NULL))
         tsay("ip gateway: no memory: packet data to the site goes unanswered");
@@ -640,11 +702,17 @@ static void poll_locked(int64_t now_ms)
     }
     standby_tick();
     rdof_t3unit_tick(T.u, now_ms);
+    records_tick(now_ms, false);
     gw_drain();
 }
 
 static void stop_common(void)
 {
+    if (T.u) {
+        pthread_mutex_lock(&T.mu);
+        records_tick(wall_ms(), true);
+        pthread_mutex_unlock(&T.mu);
+    }
     if (T.bm_on) {
         rdofnet_peer_close(&T.bm); /* RPTCL */
         T.bm_on = false;

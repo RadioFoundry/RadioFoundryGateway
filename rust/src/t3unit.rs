@@ -665,6 +665,7 @@ pub struct Unit {
     deny: [[Deny; 2]; 2],
     // the web page's view of registrations and recent activity (t3watch.rs)
     watch: t3watch::Watch,
+    records_gen: u32, // moves on each record change: the records file is written again (rdof_t3unit_records_gen)
 }
 
 pub const NET_MQTT: usize = 0;
@@ -957,6 +958,14 @@ unsafe fn record_out(u: *mut Unit, id: u32, del: bool) {
         (*u).n.records_out += 1;
         return;
     }
+    if record_json(&r, &mut j) != 0 {
+        publish_str(u, cp(&t), cp(&j), 1, true);
+        (*u).n.records_out += 1;
+    }
+}
+
+/// A record as the network's JSON (mqtt-net.md), NUL terminated: its length, 0 when it doesn't fit.
+unsafe fn record_json(r: &Record, j: &mut [u8]) -> usize {
     let ntg = usize::from(r.ntg).min(MN_REC_TG);
     let mut m = MnRecord {
         id: r.id,
@@ -971,10 +980,7 @@ unsafe fn record_out(u: *mut Unit, id: u32, del: bool) {
         ps_off: c_int::from(r.ps_off),
     };
     m.tg[..ntg].copy_from_slice(&r.tg[..ntg]);
-    if rdof_mn_record_json(&m, cpm(&mut j), j.len()) != 0 {
-        publish_str(u, cp(&t), cp(&j), 1, true);
-        (*u).n.records_out += 1;
-    }
+    rdof_mn_record_json(&m, cpm(j), j.len())
 }
 
 /// The called party's side answers (mqtt-net.md 9.4): its messages come from the called radio to the caller. The
@@ -1326,6 +1332,7 @@ unsafe fn drain(u: *mut Unit) {
             }
             t3::EV_NET_SUBS => subs = true,
             t3::EV_RECORD => {
+                (*u).records_gen = (*u).records_gen.wrapping_add(1);
                 record_out(u, e.src, e.why == 1);
                 t3bm::bm_record(u, e.src, e.why == 1);
             }
@@ -2701,11 +2708,23 @@ unsafe fn node_message(u: *mut Unit, who: &[u8], info: bool, text: *const c_char
 
 /// {root}/node/{node}/ms/{id}: a registration record of ours, read back (after a restart).
 unsafe fn record_in(u: *mut Unit, leaf: &[u8], text: *const c_char, len: usize) {
+    if record_load(u, leaf, text, len) {
+        (*u).n.records_in += 1;
+    }
+    drain(u);
+    subscribe(u, false);
+}
+
+/// A record's JSON into the site, unless the site's own is as new. False: not loaded (bad ones logged, with what).
+unsafe fn record_load(u: *mut Unit, what: &[u8], text: *const c_char, len: usize) -> bool {
     let mut m: MnRecord = core::mem::zeroed();
     let mut err = [0u8; 96];
     if !rdof_mn_record_parse(text, len, &mut m, cpm(&mut err), err.len()) {
-        log(u, |o| (o.bytes(b"tier3: "), o.bytes(leaf), o.bytes(b": "), o.bytes(cstr(&err))).3);
-        return;
+        log(u, |o| (o.bytes(b"tier3: "), o.bytes(what), o.bytes(b": "), o.bytes(cstr(&err))).3);
+        return false;
+    }
+    if m.exp_ms <= (*u).now_ms {
+        return false; // expired (the site's own clock isn't set yet when a file is read at the start)
     }
     let ntg = (m.ntg.max(0) as usize).min(t3::REG_TGS);
     let mut r = Record {
@@ -2723,13 +2742,42 @@ unsafe fn record_in(u: *mut Unit, leaf: &[u8], text: *const c_char, len: usize) 
     r.tg[..ntg].copy_from_slice(&m.tg[..ntg]);
     let mut have = Record::default();
     if t3::rdof_t3_record((*u).site, m.id, &mut have) && have.at_ms >= m.at_ms {
-        return; // ours is as new: this is the one we published
+        return false; // ours is as new: this is the one we published
     }
-    if t3::rdof_t3_load_record((*u).site, &r) {
-        (*u).n.records_in += 1;
+    t3::rdof_t3_load_record((*u).site, &r)
+}
+
+/// Moves each time a record changes: the records file is due to be written again.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_records_gen(u: *const Unit) -> u32 {
+    (*u).records_gen
+}
+
+/// Each record of the site, a line of the network's JSON (without the newline), to line. The records written.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_records(
+    u: *const Unit,
+    line: unsafe extern "C" fn(ctx: *mut c_void, text: *const c_char, len: usize),
+    ctx: *mut c_void,
+) -> c_int {
+    let mut j = [0u8; 512];
+    let mut n = 0;
+    for i in 0..t3::REGS {
+        if let Some(r) = (*(*u).site).record_at(i) {
+            let len = record_json(&r, &mut j);
+            if len != 0 {
+                line(ctx, cp(&j), len);
+                n += 1;
+            }
+        }
     }
-    drain(u);
-    subscribe(u, false);
+    n
+}
+
+/// A line of the records file into the site (an expired record is left out). Then rdof_t3unit_tick.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_record_line(u: *mut Unit, text: *const c_char, len: usize) -> bool {
+    record_load(u, b"records file", text, len)
 }
 
 #[no_mangle]

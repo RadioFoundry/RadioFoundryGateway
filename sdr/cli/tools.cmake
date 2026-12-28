@@ -292,6 +292,12 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
             set_tests_properties(rdofradio_e2e_t3_hat_bm PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
         endif()
     endif()
+    if(RDOF_TIER3)
+        # no RF: a site with --state-dir keeps its registrations through a restart
+        add_test(NAME rdofradio_e2e_t3_records COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_records.sh
+                 $<TARGET_FILE_DIR:rdofradio>)
+        set_tests_properties(rdofradio_e2e_t3_records PROPERTIES TIMEOUT 60)
+    endif()
     if(RDOF_TIER3 AND RDOF_SIM AND RDOF_T3_ALONE AND MOSQUITTO_INCLUDE_DIR AND MOSQUITTO_LIBRARY)
         # no RF: a site whose broker's name takes 5 s to look up is on the air before that
         add_test(NAME rdofradio_e2e_t3_lookup COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_lookup.sh
