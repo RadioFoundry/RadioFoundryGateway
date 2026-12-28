@@ -1263,7 +1263,10 @@ A minimal SIP user agent (RFC 3261, UDP only):
 
 - REGISTER to `sip.server` asking for `register_s`, renewed at half the time the server grants (its Expires);
   digest authentication (RFC 2617, RFC 3261 22: MD5, qop `auth` or none) on 401 and 407, twice at most. A
-  refused registration is tried again a minute later.
+  refused registration (a 403, say: the password, or the account's allowed addresses) is logged with its code and
+  tried again a minute later, the wait doubling with each refusal in a row to 32 minutes, so a wrong password doesn't
+  get the site's address banned by a PBX that bans repeated failures. Test: `refused_registration_backs_off` (rust
+  sip).
 - INVITE, ACK, CANCEL and BYE both ways; OPTIONS answered 200. A second INVITE during a call gets 486, a
   re-INVITE 491. Requests are retransmitted from 500 ms, doubling (non-INVITE to 4 s), and given up after 32 s.
 - Every request goes to `sip.server`: no DNS SRV, no Route sets, no TLS. NAT: `rport` in the Via; the SDP and

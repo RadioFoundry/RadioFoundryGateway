@@ -542,6 +542,13 @@ unsafe fn sip_events(u: *mut Unit) {
                 log(u, |o| say(o, b"answered"));
                 t3::rdof_t3_phone_progress((*u).site, (*l).call.r, t3::LINE_ANSWERED, 0, now);
             }
+            Ev::Refused(code) => log(u, |o| {
+                say(o, b"the server refused the registration: ");
+                o.int(i64::from(code), 0);
+                if code == 403 {
+                    o.bytes(b" (the password, or the account's allowed addresses)");
+                }
+            }),
             Ev::Failed(code) if (*l).call.on => {
                 let r = (*l).call.r;
                 log(u, |o| {
