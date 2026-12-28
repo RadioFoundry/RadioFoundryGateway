@@ -16,7 +16,7 @@
 //!   network; with one, after SETUP_WAIT_MS unless a site there answered first (its not-found doesn't count).
 //! - Talkgroups (activate): the master carries a talkgroup to a login dynamically, once it is keyed there. So when a
 //!   radio registers to a talkgroup in wide_tg that isn't on the login yet, the site keys it: voice headers and a
-//!   terminator from the login's owner, no voice. A stream down with no voice before its end (another site's
+//!   terminator from a radio registered to it (else the login's owner), no voice. A stream down with no voice before its end (another site's
 //!   key-up) isn't played. When no radio wants a talkgroup any more and
 //!   none called on it for UNLINK_AFTER_MS, the site keys TG 4000 on its slot (it drops every dynamic talkgroup on
 //!   that slot: Homebrew has no way to drop one) and keys the slot's others again. renew_s keys a wanted talkgroup
@@ -707,9 +707,22 @@ unsafe fn tg_tick(u: *mut Unit) {
             b.tgs[i].call_ms = now; // the unlink's hold counts from here
         }
         b.n.activations += 1;
-        key_up(u, (*bm(u)).owner, g, s);
+        let src = match wanter(u, g) {
+            0 => (*bm(u)).owner,
+            id => id,
+        };
+        key_up(u, src, g, s);
         return;
     }
+}
+
+/// A radio registered here to tg: a talkgroup's key-up comes from it, as a radio's call (a repeater's login ID isn't
+/// a radio's). 0: none (static_tg alone).
+unsafe fn wanter(u: *mut Unit, tg: u32) -> u32 {
+    (0..t3::REGS)
+        .filter_map(|i| (*(*u).site).record_at(i))
+        .find(|r| r.tg[..usize::from(r.ntg).min(r.tg.len())].contains(&tg))
+        .map_or(0, |r| r.id)
 }
 
 /// A radio's registration record was written (del: it left). Its first, and one each renew_s, is announced to the
