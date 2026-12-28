@@ -1638,8 +1638,9 @@ on it there, for 15 minutes after the last. So:
 - The master answers TG 4000 with a spoken "unlinked", a private call from 4000 to the key-up's source. The site
   doesn't play the answer to its own 4000 (one from 4000 to that radio within 15 s); a radio's own 4000 still gets it.
 - The master ignores a key-up, 4000 included, from a repeater's login ID: it takes a radio's. With no radio
-  registered (`static_tg` alone) the source is the radio of the site's last key-up, else the login's owner (its ID
-  without a hotspot's two digits).
+  registered (`static_tg` alone) the source is the radio of the site's last key-up while it's still registered here,
+  else the login's owner (its ID without a hotspot's two digits). A key-up from a radio gone elsewhere would bring its
+  private calls back to this login. Test: `e2e_t3_bm_left.sh`.
 
 **Radios (`announce`, on by default).** The master routes a private call to the login where the called ID was last
 heard, and a Tier III radio that has only registered was never heard there. So a radio that registers is keyed from

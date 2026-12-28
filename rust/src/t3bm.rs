@@ -738,20 +738,22 @@ unsafe fn unlink(u: *mut Unit, s: u8) {
 }
 
 /// A key-up's source: the master takes a radio's call, not one from a repeater's login ID. A radio registered here to
-/// tg (0: any radio registered here), else the radio of the last key-up, else the login's owner.
+/// tg (0: any radio registered here), else the radio of the last key-up while it's still registered here (a key-up
+/// from a radio gone elsewhere would route its private calls back here), else the login's owner.
 unsafe fn radio_src(u: *mut Unit, tg: u32) -> u32 {
+    let here = |id: u32| (0..t3::REGS).filter_map(|i| (*(*u).site).record_at(i)).any(|r| r.id == id);
     let id = (0..t3::REGS)
         .filter_map(|i| (*(*u).site).record_at(i))
         .find(|r| tg == 0 || r.tg[..usize::from(r.ntg).min(r.tg.len())].contains(&tg))
         .map_or(0, |r| r.id);
-    let b = &mut *bm(u);
     if id != 0 {
-        b.last_src = id;
+        (*bm(u)).last_src = id;
     }
-    match b.last_src {
-        0 => b.owner,
-        id => id,
+    let last = (*bm(u)).last_src;
+    if last != 0 && here(last) {
+        return last;
     }
+    (*bm(u)).owner
 }
 
 /// A radio's registration record was written (del: it left). Its first, and one each renew_s, is announced to the
@@ -763,6 +765,9 @@ pub unsafe fn bm_record(u: *mut Unit, id: u32, del: bool) {
     }
     let now = (*u).now_ms;
     let i = b.announced.iter().position(|a| a.0 == id);
+    if del && b.last_src == id {
+        b.last_src = 0; // gone: no key-up from it any more
+    }
     if del {
         if let Some(i) = i {
             b.announced[i] = (0, 0);
