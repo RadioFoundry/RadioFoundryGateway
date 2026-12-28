@@ -57,7 +57,8 @@ const SLCQ: usize = 8; // the short LCs written per cycle, for the cycles heard 
 const LEARN_S: f64 = 0.03;
 const TS_LAG_MIN_S: f64 = -0.06;
 const TS_LAG_MAX_S: f64 = 0.18;
-const DEEP_N: u32 = 3; // flushes for a queue too deep, none on its slot in between, that lengthen the lag
+const DEEP_N: u32 = 3; // flushes for a queue too deep within DEEP_S that lengthen the lag
+const DEEP_S: f64 = 3.0;
 
 // events (rdof_t3hat_event)
 pub const EV_WRITE: c_int = 1; // k, ts; v: written at, lead, air time
@@ -235,7 +236,8 @@ pub struct Hat {
     skip_t: [f64; 2],
     ts_lag: [f64; 2],    // no receiver: each timeslot's status lag behind the fetch (learned)
     ts_adj_k: [i64; 2],  // the last slot written before it last ran off its slot or changed: only later ones change it
-    deep_n: [u32; 2],    // its queue too deep for the leads, flushed, with none on its slot since
+    deep_n: [u32; 2],    // its queue too deep for the leads, flushed, since deep_t
+    deep_t: [f64; 2],
     abort: [c_int; 2], // a DMR_ABORT due before the timeslot's next write: 0 none, else 1 + why
     // the modem's status
     keyed: i8, // the transmitter, as the last GET_STATUS said: -1 not known
@@ -297,6 +299,7 @@ impl Hat {
             ts_lag: [0.0; 2],
             ts_adj_k: [i64::MAX; 2], // none until a flush or skip: a backlog of the host's own clears with one
             deep_n: [0; 2],
+            deep_t: [0.0; 2],
             abort: [0; 2],
             keyed: -1,
             last_key: f64::NEG_INFINITY,
@@ -718,7 +721,6 @@ impl Hat {
             self.st.delay_sum += delay;
             self.slip[ts] = 0;
             self.slip_n[ts] = 0;
-            self.deep_n[ts] = 0;
         } else {
             if e > 0 {
                 self.st.late += 1;
@@ -925,6 +927,26 @@ impl Hat {
     /// transmitter on, 2 and 3 an overflow), each timeslot's free space (bursts). A queue deeper than the leads
     /// allow is a backlog: flushed before its next write. The transmitter off while placed is a re-key: placed
     /// again on the grid its next key-up starts.
+    /// A timeslot's queue read too deep, flushed. No receiver: too deep again and again, so its status still counts
+    /// bursts the modem has fetched (H16), and a longer lag allows for them. Bursts on their slot in between don't
+    /// clear the count: on a board whose status lags, the flushes alternate with them. A host's own backlog clears at
+    /// once.
+    fn too_deep(&mut self, ts: usize, now: f64) {
+        if !alone!(self) {
+            return;
+        }
+        if self.deep_n[ts] == 0 || now - self.deep_t[ts] > DEEP_S {
+            self.deep_n[ts] = 0;
+            self.deep_t[ts] = now;
+        }
+        self.deep_n[ts] += 1;
+        if self.deep_n[ts] >= DEEP_N {
+            self.deep_n[ts] = 0;
+            self.ts_lag[ts] = (self.ts_lag[ts] + LEARN_S).min(TS_LAG_MAX_S);
+            self.st.ts_lag[ts] = self.ts_lag[ts];
+        }
+    }
+
     pub fn status(&mut self, now: f64, state: c_int, flags: c_int, space: [c_int; 2]) {
         self.st.polls += 1;
         self.last_reply = now;
@@ -949,14 +971,7 @@ impl Hat {
             self.st.space_max[ts] = self.st.space_max[ts].max(*sp);
             if self.placed && i64::from(depth) > allowed && self.abort[ts] == 0 && self.catchup {
                 self.abort[ts] = 2;
-                // no receiver: too deep again and again, none on its slot in between, so its status still counts
-                // bursts the modem has fetched (H16): a longer lag allows for them. A host's own backlog clears at once
-                self.deep_n[ts] += 1;
-                if alone!(self) && self.deep_n[ts] >= DEEP_N {
-                    self.deep_n[ts] = 0;
-                    self.ts_lag[ts] = (self.ts_lag[ts] + LEARN_S).min(TS_LAG_MAX_S);
-                    self.st.ts_lag[ts] = self.ts_lag[ts];
-                }
+                self.too_deep(ts, now);
             }
         }
         let keyed = flags & 1 != 0;
@@ -2984,6 +2999,35 @@ mod tests {
             assert_eq!((st.skipped - st0.skipped, st.aborts - st0.aborts, st.grids - st0.grids), (0, 0, 0), "{at}");
             assert!(aired + 4 >= wrote && b.off == off, "{at}, {} off {:?} err {:?}", b.off - off, b.off_e, b.err);
         }
+    }
+
+    #[test]
+    fn alone_flushes_for_depth_lengthen_the_lag() {
+        // a full-size board's startup: depth flushes alternate with bursts on their slot (a pair late, flushed, two on
+        // their slot, a pair late again), so the lag is learned from flushes close together, whatever airs between
+        let mut h = Hat::new(0.132, 0.161);
+        h.set_alone();
+        let mut t = 100.0;
+        let mut k = 1000;
+        for _ in 0..3 {
+            for _ in 0..DEEP_N {
+                h.too_deep(0, t);
+                for _ in 0..2 {
+                    let p = Pending { k, t: t - 0.132, lead: 0.132, ..NO_PENDING };
+                    h.aired_on(0, &p, k - h.d, t, 0); // on its slot
+                    k += 2;
+                }
+                t += 0.24;
+            }
+        }
+        assert!((h.ts_lag[0] - 3.0 * LEARN_S).abs() < 1e-9 && h.ts_lag[1] == 0.0, "{:?}", h.ts_lag);
+        // flushes further apart than DEEP_S (a host's stalls) never add up
+        let mut h = Hat::new(0.132, 0.161);
+        h.set_alone();
+        for i in 0..10 {
+            h.too_deep(1, 100.0 + f64::from(i) * (DEEP_S / 2.0 + 0.1));
+        }
+        assert_eq!(h.ts_lag, [0.0, 0.0]);
     }
 
     #[test]
