@@ -1224,7 +1224,9 @@ C_ACKD(MS_Alerting)). An MS already on the call's channel gets its grant again.
    and isn't the account's own user; else `phone.ms`; else none.
 2. An MS named: the site runs the availability check from PSTNI (C_AHOY, OACSU or FOACSU as `foacsu` says) and
    answers 180 to the line. The MS accepts: a PV_GRANT, target the MS, source PSTNI, and 200 to the line. An MS
-   not registered, busy or refusing: the INVITE refused (480, 486 or 603); no free channel: 503.
+   not registered, busy or refusing: the INVITE refused (480, 486 or 603); no free channel: 503. Busy is an MS in an
+   individual call, or the caller of any call still live (talking or in its hang): it's on that payload channel and
+   wouldn't hear the C_AHOY (on air, a radio in its group call's hang missed the checks and the call failed MSaway).
 3. No MS named: the line answers at once (200) and the caller dials the MS's ID with RFC 4733 events (in-band
    tones aren't decoded), then `#`, or stops for 4 s. The call then goes as in 2. No ID within 20 s, or not an
    MS ID: BYE.

@@ -226,7 +226,9 @@ impl Site {
             Some((R_NOT_SUPPORTED, WHY_NOT_SUPPORTED))
         } else if self.reg_index(ms).is_none() || self.stunned(ms) {
             Some((R_NOREG_MSAWAY, WHY_NOT_FOUND))
-        } else if self.ms_busy(ms) {
+        } else if self.ms_busy(ms) || self.chans.iter().any(|c| Self::live(c) && c.src == ms) {
+            // talking in a call, or in its hang (a group call's caller included): on its payload channel, not
+            // hearing the TSCC's C_AHOY
             Some((R_CALLED_PARTY_BUSY, WHY_BUSY))
         } else {
             None
