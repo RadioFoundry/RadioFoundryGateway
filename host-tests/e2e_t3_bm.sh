@@ -81,6 +81,8 @@ check a "air MS 1000002: idle, registered on ch 0; calls 1 done" "A's private ca
 none a "brandmeister: keying TG 92" "A never keys TG 92, its static on the pinned slot"
 none fakebm "dynamic: TG 92 on peer 999012101" "the master gets no key-up for TG 92 from A"
 check a "brandmeister: TG 4000 on slot 1" "A unlinks slot 1 once no MS wants TG 91"
+check fakebm "DMRD peer 999012101 100000[12] -> 4000 TG s1" "A's TG 4000 comes from its radio"
+none fakebm "DMRD peer 999012[12]01 99901[0-9]* -> 4000" "no TG 4000 from a login's ID"
 check fakebm "unlink: peer 999012101 s1: 1 dynamic TGs dropped" "the master drops TG 91 from A"
 check a "brandmeister: TG 92 is pinned to slot 2: dropping the dynamic on slot 1" "A sees TG 92 down on slot 1 too"
 [ "$(grep -c "brandmeister: TG 4000 on slot 1" "$D/a")" -ge 2 ] || { echo "FAIL: A drops slot 1 for TG 92"; fail=1; }
