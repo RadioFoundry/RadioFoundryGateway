@@ -408,7 +408,7 @@ for SFR. The keys:
 | Type | Takes | Offers | Keys |
 |---|---|---|---|
 | `repeater` | `in` and `out` frequencies | paths `<name>/1`, `<name>/2` | §6.2 |
-| `parrot` | | answers the IDs in its `tg` or `pc` | `name`, `type`, and `tg` or `pc` (ID sets) |
+| `parrot` | | answers the IDs in its `tg` or `pc` | `name`, `type`, and `tg` or `pc` (ID sets); beside a `tier3` site, the site answers it ([tier3.md](tier3.md) 3.24) |
 | `ipgw` | | answers its ID | §6.3 |
 | `tier3` | 1-4 carriers, each an `out` and an `in` frequency | one path `<name>` (`trunk: true` in `info`) | §6.4 |
 

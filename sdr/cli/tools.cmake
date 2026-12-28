@@ -311,6 +311,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_bm_data COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm_data.sh
                  $<TARGET_FILE_DIR:rdofradio> 47021)
         set_tests_properties(rdofradio_e2e_t3_bm_data PROPERTIES TIMEOUT 60)
+        # no RF: the site's own parrot (a parrot app beside it), never the master's
+        add_test(NAME rdofradio_e2e_t3_parrot COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_parrot.sh
+                 $<TARGET_FILE_DIR:rdofradio> 47023)
+        set_tests_properties(rdofradio_e2e_t3_parrot PROPERTIES TIMEOUT 60)
         if(RDOF_SIM AND RDOF_T3_ALONE)
             # no RF: config/examples' Tier III duplex hotspot on BrandMeister, the hat simulated, against fakebm (alone,
             # as e2e_t3_hat)

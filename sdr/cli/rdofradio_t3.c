@@ -851,6 +851,7 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
     if (!rdof_t3unit_init(T.u, T.site_mem, &t->cfg, &t->pol, &io, T.net ? (mq ? t->root : "DMR") : NULL,
                              T.net ? T.node : NULL, t->path, "rdofradio " RDOF_VERSION, err, cap))
         return false;
+    rdof_t3unit_parrot(T.u, t->parrot);
     for (int x = 0; x < 2; x++)
         for (int kind = 0; kind < 2; kind++) {
             rdof_idrange_t r[RDOF_IDSET_MAX];
