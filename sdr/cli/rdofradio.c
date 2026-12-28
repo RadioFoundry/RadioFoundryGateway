@@ -6328,6 +6328,22 @@ static void web_app_extra(void *ctx, int a, rdof_json_t *j)
     rdof_json_raw(j, "heard", heard);
 }
 
+#ifdef RDOF_TIER3
+/* A trunked site's registrations and activity for the page (GET /api/trunk): once a second while it's asked for,
+   else every 10 s, so a page's first ask isn't answered with the start's */
+static void web_trunk(void)
+{
+    static double last = -1e9;
+    static char j[RDOF_HOSTWEB_TRUNK_MAX];
+    const double now = now_s();
+    if (!rdofradio_t3_on() || now - last < (rdof_hostweb_trunk_wanted() ? 1.0 : 10.0))
+        return;
+    last = now;
+    if (rdofradio_t3_web_json(j, sizeof j))
+        rdof_hostweb_trunk(j);
+}
+#endif
+
 static void web_publish(double rx, double tx, int cc)
 {
     static const char *pstate[] = {"idle", "recording", "waiting", "replaying"};
@@ -6430,6 +6446,9 @@ static void web_publish(double rx, double tx, int cc)
     if (R.mmdvm)
         web_mmdvm(&w.modems[w.nmodem++]);
     rdof_hostweb_status(&w);
+#ifdef RDOF_TIER3
+    web_trunk();
+#endif
 }
 
 /* The page's Settings tab: the --config file (editable), or the flags as a document (read only). A save checks

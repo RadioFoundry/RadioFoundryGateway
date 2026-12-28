@@ -157,6 +157,9 @@ bool rdofradio_t3_mix(int64_t pos, rdof_cf_t *iq, int n);
 /* Carriers 2 to 4 for the status page: what sends them and their frequencies into out (empty: one carrier), their
  * bursts sent (traffic and control, not idle) and heard. */
 void rdofradio_t3_carrier2(char *out, size_t cap, uint32_t *sent, uint32_t *heard);
+/* The web page's view of the site (rdof_t3unit_web_json: registrations and recent activity); 0 when none runs or it
+ * doesn't fit. */
+size_t rdofradio_t3_web_json(char *out, size_t cap);
 /* The bench's site op (bench-api.md 14.13): a line for the air MSs (--air-ms), as a script line without its time or
  * as one on ROOT/node/NODE/air-ms; false with err the reason (no site, a bad line, an ID not among them). */
 bool rdofradio_t3_air_line(const char *line, char *err, size_t cap);

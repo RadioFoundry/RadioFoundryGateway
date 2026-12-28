@@ -3332,6 +3332,16 @@ void rdofradio_t3_carrier2(char *out, size_t cap, uint32_t *sent, uint32_t *hear
         *sent += CX[j].m.src_bursts, *heard += CX[j].heard;
 }
 
+size_t rdofradio_t3_web_json(char *out, size_t cap)
+{
+    if (!T.on || !T.u)
+        return 0;
+    pthread_mutex_lock(&T.mu);
+    const size_t n = rdof_t3unit_web_json(T.u, out, cap);
+    pthread_mutex_unlock(&T.mu);
+    return n;
+}
+
 void rdofradio_t3_stop(void)
 {
     if (!T.on)
