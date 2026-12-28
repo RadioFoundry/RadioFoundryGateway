@@ -16,9 +16,9 @@
 //!   network; with one, after SETUP_WAIT_MS unless a site there answered first (its not-found doesn't count).
 //! - Talkgroups (activate): the master carries a talkgroup to a login dynamically, once it is keyed there. So when a
 //!   radio registers to a talkgroup in wide_tg that isn't on the login yet, the site keys it: voice headers and a
-//!   terminator from a radio registered to it (else the login's owner), no voice. A stream down with no voice before its end (another site's
-//!   key-up) isn't played. When no radio wants a talkgroup any more and
-//!   none called on it for UNLINK_AFTER_MS, the site keys TG 4000 on its slot (it drops every dynamic talkgroup on
+//!   terminator, no voice, from a radio registered to it (radio_src: the master takes a radio's call, not the
+//!   login's). A stream down with no voice before its end (another site's key-up) isn't played. When no radio wants a
+//!   talkgroup any more and none called on it for UNLINK_AFTER_MS, the site keys TG 4000 on its slot (it drops every dynamic talkgroup on
 //!   that slot: Homebrew has no way to drop one) and keys the slot's others again. renew_s keys a wanted talkgroup
 //!   again when nothing was keyed on it for that long (the master's dynamic timer). A talkgroup pinned to a slot
 //!   (ts1_tg / ts2_tg) is the login's static there: never keyed.
@@ -124,7 +124,8 @@ pub struct Bm {
     nq: usize,
     pub unlink_ms: i64, // a talkgroup no radio wants any more is dropped this long after the last call on it here
     pub peer_id: u32,
-    pub owner: u32, // the key-ups' source: the login's owner (a hotspot's ID without its two digits)
+    pub owner: u32, // the login's owner (a hotspot's ID without its two digits): a key-up's source with no radio
+    last_src: u32,  // the radio the last key-up came from (radio_src)
     sink: RdofHbSink,
     ups: [UpSlot; 2],
     downs: [DownSlot; 2],
@@ -653,7 +654,7 @@ unsafe fn tg_tick(u: *mut Unit) {
             }
         }
         b.n.unlinks += 1;
-        key_up(u, b.owner, UNLINK_TG, s);
+        key_up(u, radio_src(u, 0), UNLINK_TG, s);
         return;
     }
     // a talkgroup the site keyed that no radio wants: drop its slot's, unless it was called on lately
@@ -677,7 +678,7 @@ unsafe fn tg_tick(u: *mut Unit) {
         }
         b.tgs[i] = BmTg::default();
         b.n.unlinks += 1;
-        key_up(u, b.owner, UNLINK_TG, s);
+        key_up(u, radio_src(u, 0), UNLINK_TG, s);
         return;
     }
     // a wanted talkgroup not on the login (never keyed, or past renew_s with nothing heard)
@@ -707,22 +708,26 @@ unsafe fn tg_tick(u: *mut Unit) {
             b.tgs[i].call_ms = now; // the unlink's hold counts from here
         }
         b.n.activations += 1;
-        let src = match wanter(u, g) {
-            0 => (*bm(u)).owner,
-            id => id,
-        };
-        key_up(u, src, g, s);
+        key_up(u, radio_src(u, g), g, s);
         return;
     }
 }
 
-/// A radio registered here to tg: a talkgroup's key-up comes from it, as a radio's call (a repeater's login ID isn't
-/// a radio's). 0: none (static_tg alone).
-unsafe fn wanter(u: *mut Unit, tg: u32) -> u32 {
-    (0..t3::REGS)
+/// A key-up's source: the master takes a radio's call, not one from a repeater's login ID. A radio registered here to
+/// tg (0: any radio registered here), else the radio of the last key-up, else the login's owner.
+unsafe fn radio_src(u: *mut Unit, tg: u32) -> u32 {
+    let id = (0..t3::REGS)
         .filter_map(|i| (*(*u).site).record_at(i))
-        .find(|r| r.tg[..usize::from(r.ntg).min(r.tg.len())].contains(&tg))
-        .map_or(0, |r| r.id)
+        .find(|r| tg == 0 || r.tg[..usize::from(r.ntg).min(r.tg.len())].contains(&tg))
+        .map_or(0, |r| r.id);
+    let b = &mut *bm(u);
+    if id != 0 {
+        b.last_src = id;
+    }
+    match b.last_src {
+        0 => b.owner,
+        id => id,
+    }
 }
 
 /// A radio's registration record was written (del: it left). Its first, and one each renew_s, is announced to the
