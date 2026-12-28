@@ -156,6 +156,9 @@ void rdof_t3unit_bm(rdof_t3unit_t *u, uint32_t peer_id, bool mqtt, bool activate
 bool rdof_t3unit_deny(rdof_t3unit_t *u, int net, int kind, const rdof_idrange_t *r, size_t n);
 /* Talkgroup tg always goes up on slot (1, 2) of the login; 0 unpins it. False: no room (16). After rdof_t3unit_bm. */
 bool rdof_t3unit_bm_pin(rdof_t3unit_t *u, uint32_t tg, int slot);
+/* The login's statics from the master's API: a device profile's JSON (its staticSubscriptions), replacing the last
+   ones; never keyed, as pinned ones aren't. The number taken; -1: not a profile, the last ones kept. */
+int rdof_t3unit_bm_statics(rdof_t3unit_t *u, const char *text, size_t len);
 /* The login came up (logged in) or went down. Call rdof_t3unit_link too with whether any network is up. */
 void rdof_t3unit_bm_link(rdof_t3unit_t *u, bool up);
 /* A DMRD packet from the master (HBlink's form). */

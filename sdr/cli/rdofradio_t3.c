@@ -85,6 +85,7 @@ static struct {
     /* the site's own BrandMeister (or Homebrew) login (tier3.md 5.11) */
     bool bm_on, bm_up;
     rdofnet_peer_t bm;
+    int64_t bm_statics_next; /* the next read of the master's API for the login's statics; 0: at login */
     /* the records file in --state-dir (tier3.md 6.2): the change it holds, and when the next is written */
     uint32_t rec_gen;
     int64_t rec_due;
@@ -186,6 +187,73 @@ static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t ds
     /* a site of several carriers: a row per carrier and slot (last heard keys a NET row by radio and slot) */
     const int carrier = rdof_t3unit_cfg(T.u)->ncarriers > 1 ? ch / 2 + 1 : 0;
     rdofradio_net_heard(start ? "start" : "end", &c, start ? 0 : now - began[ch], carrier);
+}
+
+/* The login's statics from BrandMeister's API (tier3.md 5.11), read by curl on its own thread so the loop never
+   waits: the device profile, every statics_h hours and at each login. RDOF_BM_API sets the API's base (a test's
+   file:// directory). */
+static struct {
+    pthread_mutex_t mu;
+    bool busy, done;
+    int len; /* -1: curl failed */
+    char text[16384];
+} BS = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static void *bm_statics_get(void *arg)
+{
+    char cmd[256];
+    const char *base = getenv("RDOF_BM_API");
+    snprintf(cmd, sizeof cmd, "curl -s -f --max-time 20 '%s/device/%u/profile'",
+             base && base[0] && !strchr(base, '\'') ? base : "https://api.brandmeister.network/v2",
+             (unsigned)(uintptr_t)arg);
+    static char buf[sizeof BS.text];
+    int n = -1;
+    FILE *f = popen(cmd, "r");
+    if (f) {
+        n = (int)fread(buf, 1, sizeof buf - 1, f);
+        if (pclose(f) != 0)
+            n = -1;
+    }
+    pthread_mutex_lock(&BS.mu);
+    if (n > 0)
+        memcpy(BS.text, buf, (size_t)n);
+    BS.len = n > 0 ? n : -1;
+    BS.done = true;
+    BS.busy = false;
+    pthread_mutex_unlock(&BS.mu);
+    return NULL;
+}
+
+/* the loop's, T.mu held: a read due starts; one done goes to the unit */
+static void bm_statics_tick(int64_t now_ms)
+{
+    const double every_h = T.c ? T.c->t.bm_statics_h : 0;
+    if (!T.bm_on || every_h <= 0)
+        return;
+    pthread_mutex_lock(&BS.mu);
+    if (BS.done) {
+        BS.done = false;
+        const int n = BS.len > 0 ? rdof_t3unit_bm_statics(T.u, BS.text, (size_t)BS.len) : -1;
+        if (n < 0) {
+            tsay("brandmeister: its API didn't give the login's statics; asking again in 10 min");
+            T.bm_statics_next = now_ms + 600000;
+        }
+    }
+    const bool start = !BS.busy && T.bm_up && T.bm_statics_next >= 0 && now_ms >= T.bm_statics_next;
+    if (start)
+        BS.busy = true;
+    pthread_mutex_unlock(&BS.mu);
+    if (!start)
+        return;
+    T.bm_statics_next = now_ms + (int64_t)(every_h * 3600000.0);
+    pthread_t th;
+    if (pthread_create(&th, NULL, bm_statics_get, (void *)(uintptr_t)T.c->t.bm_peer) == 0)
+        pthread_detach(th);
+    else {
+        pthread_mutex_lock(&BS.mu);
+        BS.busy = false;
+        pthread_mutex_unlock(&BS.mu);
+    }
 }
 
 static void bm_packet(void *ctx, const uint8_t *d, size_t n)
@@ -750,11 +818,14 @@ static void poll_locked(int64_t now_ms)
         const bool up = T.bm.sock >= 0 && rdof_hb_peer_may_send(&T.bm.peer);
         if (up != T.bm_up) {
             T.bm_up = up;
+            if (up)
+                T.bm_statics_next = 0; /* each login: the statics read again */
             rdof_t3unit_bm_link(T.u, up);
             if (up != T.up)
                 rdof_t3unit_link(T.u, up); /* the network is up while either is */
         }
     }
+    bm_statics_tick(now_ms);
     standby_tick();
     rdof_t3unit_tick(T.u, now_ms);
     records_tick(now_ms, false);

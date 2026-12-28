@@ -80,6 +80,7 @@ typedef struct {
     double bm_renew_s;      /* key them again after this long with none keyed here (0: never; default 840) */
     bool bm_announce;       /* key a radio that registers on TG 9 from its ID (default true) */
     double bm_unlink_s;     /* TG 4000 this long after the last call on a talkgroup no radio wants (default 120) */
+    double bm_statics_h;    /* BrandMeister: its API's statics of the login read this often (0: never; default 4) */
     uint32_t bm_pin_tg[32]; /* ts1_tg, ts2_tg: talkgroups that always go on that slot of the login */
     uint8_t bm_pin_slot[32];
     int bm_npin;

@@ -628,6 +628,7 @@ A trunked site (a `tier3` app named in `peer_ids`) logs in as one repeater, the 
 | `renew_s` | number, 0..3600 | 840 | key a wanted talkgroup again this long after the last call keyed on it here (0: never) |
 | `unlink_s` | number, 0..3600 | 120 | TG 4000 this long after the last call on a talkgroup no radio wants |
 | `announce` | bool | true | key a radio that registers from its ID on TG 9, so the master routes its private calls here |
+| `statics_h` | number, 0..168 | 4 | read the login's statics from BrandMeister's API (its device profile) this often and at each login, and treat them as `ts1_tg` / `ts2_tg` (0: never; `brandmeister` only) |
 | `ts1_tg`, `ts2_tg` | [int], ≤ 16 | | the login's static talkgroups at the master, on that slot: they always go on it, and a Tier III site never keys them (the rest: the slot they were keyed or heard on, else the less used one) |
 
 A device that transmits on a frequency of the network transmits on that one only (no roaming transceiver). `GET /api/config` shows the password, as it does MQTT's.
