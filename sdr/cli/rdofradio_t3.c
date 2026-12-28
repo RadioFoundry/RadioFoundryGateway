@@ -340,9 +340,9 @@ static void records_tick(int64_t now_ms, bool now)
     }
 }
 
-/* --state-dir made, or one already there taken only when it's ours alone: a directory, not a link, owned by this
-   user, writable by no one else (else another user of the host could plant a link to a file of ours, or the
-   records the site reads back); otherwise none is kept */
+/* --state-dir made, or one already there taken only when it's a directory (not a link) owned by this user, made
+   writable by no one else (0700) if it was (else another user of the host could plant a link to a file of ours, or
+   the records the site reads back); otherwise none is kept */
 static void state_dir_check(void)
 {
     struct stat st;
@@ -351,10 +351,14 @@ static void state_dir_check(void)
     if (lstat(T.o.state_dir, &st)) {
         tsay("--state-dir %s: %s; nothing kept", T.o.state_dir, strerror(errno));
         T.o.state_dir = NULL;
-    } else if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 022)) {
-        tsay("--state-dir %s: not a directory of this user's alone (0700); nothing kept", T.o.state_dir);
+    } else if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid()) {
+        tsay("--state-dir %s: not a directory of this user's; nothing kept", T.o.state_dir);
         T.o.state_dir = NULL;
-    }
+    } else if ((st.st_mode & 022) && chmod(T.o.state_dir, 0700)) {
+        tsay("--state-dir %s: others can write in it (%s); nothing kept", T.o.state_dir, strerror(errno));
+        T.o.state_dir = NULL;
+    } else if (st.st_mode & 022)
+        tsay("--state-dir %s: others could write in it: now 0700", T.o.state_dir);
 }
 
 static void records_load(void)
