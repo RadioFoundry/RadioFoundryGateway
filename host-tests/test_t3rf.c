@@ -634,6 +634,42 @@ static void test_lc_options(void)
           "network voice joined late: Broadcast kept (options %02x)", lc9[2]);
 }
 
+/* Network voice reframed for the air carries no embedded fragment of its own: every superframe out still carries the
+ * call's LC, never one decoded from the empty fields (an LC to 0, a late entry to TG 0 on the radios). */
+static void test_net_embedded_lc(void)
+{
+    static rdof_t3rf_t t;
+    memset(&rec, 0, sizeof rec);
+    rdof_t3rf_init(&t, &IO, 2, CC, true);
+    const int ch = 2;
+    rdof_t3rf_open(&t, ch, 2348969, 91, true, 0);
+    rdof_frame_t f;
+    memset(&f, 0, sizeof f);
+    f.has_addr = true, f.src = 2348969, f.dst = 91, f.group = true;
+    int64_t k = 1000;
+    int sfs = 0, good = 0;
+    for (int i = 0; i < 36; i++) {
+        f.dt = i % 6 ? RDOF_DT_VOICE : RDOF_DT_VOICE_SYNC, f.n = i % 6;
+        rdof_silence_burst(i % 6, 7, true, NULL, f.burst);
+        rdof_t3rf_net(&t, ch, &f);
+    }
+    uint8_t raw[128], out[33], control, lc9[9];
+    int got = 0;
+    for (int i = 0; i < 120; i++) {
+        if (rdof_t3rf_ch_next(&t, ch, k + 2 * i, &control, out) != RDOF_T3RF_TRAFFIC)
+            continue;
+        if (control >= 1 && control <= 4 && control == got + 1)
+            rdof_embedded_signalling(out, raw + 32 * got++);
+        if (got == 4) {
+            sfs++;
+            good += rdof_embedded_lc_decode(raw, lc9) && lc9[0] == 0 && lc9[5] == 91 &&
+                    ((uint32_t)lc9[6] << 16 | lc9[7] << 8 | lc9[8]) == 2348969;
+            got = 0;
+        }
+    }
+    CHECK(sfs >= 4 && good == sfs, "every superframe of network voice carries the call's LC: %d of %d", good, sfs);
+}
+
 /* 361-1 5.2.1.4: in the call hang time the BS keeps the channel busy "by transmitting Terminator with LC (hang time)
  * messages on the outbound channel (with the source and destination IDs set to reflect the voice call in progress)";
  * 361-2 5.1.1.3 the same. Until the next talker's voice or the controller's P_CLEAR (361-4 6.6.2.2.7). */
@@ -806,6 +842,7 @@ int main(void)
     test_cach();
     test_payload();
     test_lc_options();
+    test_net_embedded_lc();
     test_hang();
     test_tscc();
     test_rc();
