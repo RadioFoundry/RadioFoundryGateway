@@ -1689,7 +1689,7 @@ impl Ms {
                     (h, Blocks::of(&d, 1).unwrap_or_default())
                 }
                 _ if a.source == PSTNI => {
-                    // table 6.35: to PSTNI, UDT_Format BCD, Supplementary_Flag 1; the digits in the dialed order (B.3.3)
+                    // table 6.35: to PSTNI, UDT_Format BCD, Supplementary_Flag 1; the digits as dialed (B.3.3)
                     let h = UdtHead {
                         op: OP_UDTHU,
                         format: FMT_BCD,
