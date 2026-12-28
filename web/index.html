@@ -590,9 +590,9 @@ function sMeter(dbm) {
     [4, 6, 8, 10, 12].map((h, i) => '<i style="height:' + h + 'px"' + (i < n ? ' class="on"' : '') + '></i>').join('') + '</span>';
 }
 // a Tier III gateway or service address (361-4 annex A.4) by name, else the ID
-const T3_GW = {0xFFFEC0: 'Phone', 0xFFFEC1: 'PABX', 0xFFFEC2: 'Line gateway', 0xFFFEC3: 'IP gateway', 0xFFFEC6: 'Registration',
+const T3_GW = {0xFFFEC0: 'Phone', 0xFFFEC1: 'PABX', 0xFFFEC2: 'Line gateway', 0xFFFEC3: 'IP gateway', 0xFFFEC6: 'Site (registration)',
   0xFFFECA: 'Site', 0xFFFECB: 'Dispatcher', 0xFFFED0: 'Phone', 0xFFFED1: 'PABX', 0xFFFED2: 'Line gateway', 0xFFFED3: 'Dispatcher',
-  0xFFFED4: 'All radios', 0xFFFED5: 'IP gateway', 0xFFFED7: 'Talkgroups', 0xFFFFFD: 'All call (site)', 0xFFFFFE: 'All call (area)',
+  0xFFFED4: 'All radios', 0xFFFED5: 'IP gateway', 0xFFFED7: 'Site (talkgroup list)', 0xFFFFFD: 'All call (site)', 0xFFFFFE: 'All call (area)',
   0xFFFFFF: 'All call'};
 const callee = c => T3_GW[c.dst] ? '<span title="' + c.dst + '">' + esc(L(T3_GW[c.dst])) + '</span>' : (c.group ? 'TG ' : '') + c.dst;
 const caller = c => T3_GW[c.src] ? '<span title="' + c.src + '">' + esc(L(T3_GW[c.src])) + '</span>' : c.src;

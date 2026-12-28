@@ -705,5 +705,7 @@
  "All radios": "Todas las radios",
  "All call (site)": "Llamada general (sitio)",
  "All call (area)": "Llamada general (zona)",
- "All call": "Llamada general"
+ "All call": "Llamada general",
+ "Site (registration)": "Sitio (registro)",
+ "Site (talkgroup list)": "Sitio (lista de grupos)"
 }
