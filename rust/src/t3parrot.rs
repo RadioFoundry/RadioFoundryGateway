@@ -35,17 +35,17 @@ unsafe extern "C" fn send(ctx: *mut c_void, b: *const RdofNetBurst) {
     net_burst_in(u, &*b, 0, false);
 }
 
-/// A setup the controller sent (EV_NET_SETUP): true when it's the parrot's, kept off the networks. A voice call is
-/// accepted at the next tick; packet data and ambient listening are refused.
+/// A setup the controller sent (EV_NET_SETUP): true when it's the parrot's, kept off the networks: a voice call to
+/// its ID, accepted at the next tick. Packet data and ambient listening to it go where they would without it (radios
+/// send IP data to 9999999, the IP gateway's any-gateway ID, ipgw.md).
 pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
     let s = &mut (*u).parrot;
-    if s.id == 0 || e.dst != s.id {
+    if s.id == 0 || e.dst != s.id || e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 {
         return false;
     }
     if e.op == t3::SETUP_REQUEST {
-        let op = if e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 { t3::SETUP_REJECT } else { t3::SETUP_ACCEPT };
         let i = s.asks.iter().position(|a| a.1 == 0).unwrap_or(0);
-        s.asks[i] = (e.src, e.stream, e.svc, u32::from(op));
+        s.asks[i] = (e.src, e.stream, e.svc, u32::from(t3::SETUP_ACCEPT));
     }
     true
 }
@@ -90,7 +90,7 @@ pub unsafe fn tick(u: *mut Unit) {
         (*u).parrot.asks[i].1 = 0;
         let m = Setup {
             op: op as u8,
-            reason: if op == u32::from(t3::SETUP_ACCEPT) { t3::WHY_OK } else { t3::WHY_NOT_SUPPORTED },
+            reason: t3::WHY_OK,
             flags: 0,
             svc,
             src,

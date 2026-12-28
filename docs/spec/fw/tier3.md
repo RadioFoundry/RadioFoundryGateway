@@ -1481,7 +1481,8 @@ the call, and the parrot needs none.
 - The MS's transmission on the payload channel is kept, not sent up (`rust/src/t3parrot.rs`, through parrot.rs,
   which regenerates its voice), then played back 2.5 s after it ends: a private call from the parrot's ID to the MS,
   through the network call path (the MS's check, then its grant), as a call from the network comes.
-- Packet data and ambient listening to its ID get Not_Supported.
+- Only voice calls are the parrot's: packet data and ambient listening to its ID go where they would without it
+  (radios send IP data to 9999999, the IP gateway's any-gateway ID: ipgw.md).
 - Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master).
 
 ## 4. Settings (config-v3 `tier3` app)

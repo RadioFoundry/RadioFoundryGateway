@@ -17,11 +17,11 @@ cat > "$D/site.json" <<J
  "apps": [{"name": "SITE", "type": "tier3", "system": {"model": "small", "net": 5, "site": 1, "par": "ab"},
            "carriers": [{"out": "OUT", "in": "IN", "chan": 1, "tscc": true}],
            "registration": "open", "wide_tg": "1-99999", "timers": {"hang_s": 2}},
-          {"type": "parrot", "pc": "9999999"}],
+          {"type": "parrot", "pc": "9990999"}],
  "networks": [{"type": "brandmeister", "host": "127.0.0.1", "port": $PORT, "password": "passw0rd",
                "peer_ids": {"SITE": 999014101}, "statics_h": 0}]}
 J
-printf '6 1000001 private 9999999 1500\n' > "$D/script"
+printf '6 1000001 private 9990999 1500\n' > "$D/script"
 "$BIN/fakebm" --port $PORT --password passw0rd > "$D/fakebm" 2>&1 &
 FB=$!
 sleep 0.3
@@ -36,11 +36,11 @@ check() { # file, pattern, what
 none() {
     ! grep -q "$2" "$D/$1" || { echo "FAIL: $3"; fail=1; }
 }
-check site "parrot: private calls to 9999999 come back" "the site has the parrot"
-check site "network call start: .* 9999999 -> 1000001" "the call comes back from the parrot's ID"
-check site "heard 9999999 -> 1000001" "the MS hears it"
-none fakebm "9999999" "nothing of it goes to the master"
-none site "1000001 -> 9999999: not at a site here" "the master isn't asked"
+check site "parrot: private calls to 9990999 come back" "the site has the parrot"
+check site "network call start: .* 9990999 -> 1000001" "the call comes back from the parrot's ID"
+check site "heard 9990999 -> 1000001" "the MS hears it"
+none fakebm "9990999" "nothing of it goes to the master"
+none site "1000001 -> 9990999: not at a site here" "the master isn't asked"
 [ $fail = 0 ] && echo "the site's parrot: all passed" && exit 0
 grep -v "carrier 1 (modem)" "$D/site" | head -60
 cat "$D/fakebm" | head -20
