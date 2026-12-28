@@ -150,6 +150,14 @@ impl Site {
             self.refuse(R_CALLED_PARTY_BUSY, ms, PSTNI);
             return;
         }
+        let line_busy = self.pend.iter().any(|p| p.used && p.phone != 0);
+        if line_busy || self.chans.iter().any(|c| Self::live(c) && c.phone != 0) {
+            // the line carries one call: refused before the digits are uploaded
+            self.log(format_args!("phone: {ms} dialed: the line is in use"));
+            self.phone.refused += 1;
+            self.refuse(R_SYSBUSY, ms, PSTNI);
+            return;
+        }
         let Some(i) = self.free_pend() else {
             self.refuse(R_SYSBUSY, ms, PSTNI);
             return;

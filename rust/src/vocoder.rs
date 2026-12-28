@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
-//! The network vocoder's client (docs/spec/fw/tier3.md 3.23.4): phone calls' AMBE+2 frames to and from PCM by a
+//! The network vocoder's client (docs/spec/fw/tier3.md 3.23.7): phone calls' AMBE+2 frames to and from PCM by a
 //! vocoder elsewhere, never here. Vocoder is the interface (frames in, PCM out and back); Ambe3000 is its one
 //! transport: a network vocoder server that speaks DVSI's AMBE-3000 packet protocol over UDP, one packet a datagram,
 //! as the AMBE-3000R manual has the packets (start byte 0x61, length, type, fields, the parity field).
 //!
-//! Channel frames are DMR's: rate index 33 (3600 bps: 2450 voice, 1150 FEC), 72 bits a 20 ms frame, the four
-//! codewords C0 (24 bits), C1 (23), C2 (11), C3 (14) in that order, each its first bit first, as they go on air
-//! before the burst's interleave (C1 still scrambled). Speech is 160 samples a frame, 8000 a second, signed 16-bit.
+//! Channel frames are DMR's: rate index 33 (3600 bps: 2450 voice, 1150 FEC), the 72-bit air frame of a 20 ms frame
+//! as the voice burst carries it (FEC, interleave and scrambling in place), passed straight through. Speech is 160
+//! samples a frame, 8000 a second, signed 16-bit big-endian.
 
 pub const PORT: u16 = 2460;
 /// DVSI's rate index for DMR's AMBE+2 with its FEC.
