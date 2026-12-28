@@ -1471,6 +1471,19 @@ slot"; 6.6.1.6.1; 6.6.2.1 c: "the corresponding full duplex gateways"). What it 
   (challenged, ringing, answered, voice both ways, BYE), the line calls MS 1000002 by number, then the site's own
   number and dials 1000001 by RFC 4733 events.
 
+### 3.24 The site's parrot
+
+A `parrot` app beside the site (config-v3.md 6, one ID in `pc`) is answered by the site itself: no network carries
+the call, and the parrot needs none.
+
+- A private voice call to its ID: the setup request (`EV_NET_SETUP`) isn't sent to the MQTT network or the master;
+  the unit accepts it at its next tick, and the controller grants the call as one to the network.
+- The MS's transmission on the payload channel is kept, not sent up (`rust/src/t3parrot.rs`, through parrot.rs,
+  which regenerates its voice), then played back 2.5 s after it ends: a private call from the parrot's ID to the MS,
+  through the network call path (the MS's check, then its grant), as a call from the network comes.
+- Packet data and ambient listening to its ID get Not_Supported.
+- Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master).
+
 ## 4. Settings (config-v3 `tier3` app)
 
 The app takes the place reserved for it in config-v3.md section 6 ("a control frequency and a pool; it assigns its own

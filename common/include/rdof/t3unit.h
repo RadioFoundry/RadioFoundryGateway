@@ -183,6 +183,9 @@ int rdof_t3unit_bm_statics(rdof_t3unit_t *u, const char *text, size_t len);
 /* A read of the statics starts at a login: no talkgroup is keyed until rdof_t3unit_bm_statics answers (25 s at most),
    so a static isn't keyed before the site knows it. */
 void rdof_t3unit_bm_statics_wait(rdof_t3unit_t *u);
+/* The site's parrot (a parrot app beside it, tier3.md 3.24): private calls to id come back; 0 none. After
+   rdof_t3unit_init. */
+void rdof_t3unit_parrot(rdof_t3unit_t *u, uint32_t id);
 /* Phone calls' line (tier3.md 3.23) from c, its addresses resolved: false when it's off or they aren't. After
    rdof_t3unit_init; io's udp sends its datagrams. */
 bool rdof_t3unit_phone(rdof_t3unit_t *u, const rdof_t3phone_cfg_t *c);

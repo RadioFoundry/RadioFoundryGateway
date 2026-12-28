@@ -42,6 +42,8 @@ pub mod t3phline;
 pub use t3phline::{LineCounts, PhoneCfg};
 #[path = "t3watch.rs"]
 mod t3watch;
+#[path = "t3parrot.rs"]
+pub mod t3parrot;
 
 const CARRIERS: usize = t3::CARRIERS;
 const CHANNELS: usize = t3::CHANNELS;
@@ -671,6 +673,8 @@ pub struct Unit {
     pd_from: [(u32, [u8; NODE_MAX + 1]); HELD],
     // the site's own BrandMeister login (t3bm.rs)
     bm: t3bm::Bm,
+    // the site's own parrot (t3parrot.rs)
+    parrot: t3parrot::SiteParrot,
     // what the site's rules keep off each network (config-v3.md 8.1): [NET_MQTT, NET_BM][DENY_TG, DENY_PC]
     deny: [[Deny; 2]; 2],
     // the web page's view of registrations and recent activity (t3watch.rs)
@@ -1352,6 +1356,7 @@ unsafe fn drain(u: *mut Unit) {
                 if usize::from(e.ch) < CHANNELS {
                     (*u).ch_flags[usize::from(e.ch)] = 0;
                     t3bm::bm_ch_closed(u, usize::from(e.ch));
+                    t3parrot::closed(u, c_int::from(e.ch));
                 }
                 for i in 0..STREAMS {
                     let s = addr_of_mut!((*u).st[i]);
@@ -1363,8 +1368,10 @@ unsafe fn drain(u: *mut Unit) {
             }
             t3::EV_CH_STREAM => stream_map(u, e.stream, c_int::from(e.ch)),
             t3::EV_NET_SETUP => {
-                setup_out(u, &e);
-                t3bm::bm_setup_out(u, &e);
+                if !t3parrot::setup(u, &e) {
+                    setup_out(u, &e);
+                    t3bm::bm_setup_out(u, &e);
+                }
             }
             t3::EV_NET_SD => sdata_out(u, &e),
             t3::EV_SD => sdata_here(u, &e),
@@ -1503,6 +1510,9 @@ unsafe extern "C" fn io_uplink(ctx: *mut c_void, ch: c_int, f: *const RdofFrame)
             d((*u).io.ctx, ch, (*f).dt, (*f).burst.as_ptr(), r.src, r.dst);
         }
         return;
+    }
+    if t3parrot::uplink(u, ch, &*f) {
+        return; // the site's parrot's: not to a network
     }
     let c = ch / 2;
     if (*u).net && (*u).bm.mqtt_up() && (0..CARRIERS as c_int).contains(&c) {
@@ -2992,6 +3002,7 @@ pub unsafe extern "C" fn rdof_t3unit_tick(u: *mut Unit, now_ms: i64) {
     }
     drain(u);
     t3bm::bm_tick(u);
+    t3parrot::tick(u);
     t3phline::tick(u);
     if (*u).connected && now_ms - (*u).status_ms >= STATUS_S * 1000 {
         publish_status(u);
