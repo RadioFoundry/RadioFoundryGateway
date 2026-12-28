@@ -180,6 +180,12 @@ void rdof_t3unit_slc_late(rdof_t3unit_t *u, int slots);
 const rdof_t3_cfg_t *rdof_t3unit_cfg(const rdof_t3unit_t *u);
 /* Provisioning as received: for rdof_mn_cfg_cache and rdof_mn_cfg_cache_line (rdof_t3unit_apply after loading). */
 rdof_mn_cfg_t *rdof_t3unit_mc(rdof_t3unit_t *u);
+/* The records file (registrations kept through a restart with no network): rdof_t3unit_records_gen moves at each
+   record change; rdof_t3unit_records gives each record as a line of the network's record JSON (no newline) and
+   returns how many; rdof_t3unit_record_line loads one back (false: bad, expired or older than the site's own). */
+uint32_t rdof_t3unit_records_gen(const rdof_t3unit_t *u);
+int rdof_t3unit_records(const rdof_t3unit_t *u, void (*line)(void *ctx, const char *text, size_t len), void *ctx);
+bool rdof_t3unit_record_line(rdof_t3unit_t *u, const char *text, size_t len);
 const rdof_t3rf_t *rdof_t3unit_rf(const rdof_t3unit_t *u);
 const rdof_t3unit_counts_t *rdof_t3unit_counts(const rdof_t3unit_t *u);
 /* The other nodes seen in info and online (*n of them). */
