@@ -53,6 +53,8 @@ pub struct BmTg {
     keyed_ms: i64, // the last stream up on it (a key-up or a call); 0 never
     call_ms: i64,  // the last call up on it from a radio here
     heard_ms: i64, // the last stream down for it
+    keyed_slot: u8, // the slot the site keyed it on (the master's dynamic there); 0 none
+    fixed: u8,      // a slot the master carries it on that the site never keyed (a static there); 0 none
 }
 
 #[derive(Clone, Copy, Default)]
@@ -265,6 +267,7 @@ pub unsafe fn bm_frame(u: *mut Unit, ch: usize, f: &RdofFrame) {
             b.tgs[i].slot = s;
             b.tgs[i].keyed_ms = now;
             b.tgs[i].call_ms = now;
+            b.tgs[i].keyed_slot = s;
         }
     }
     let k = usize::from(s - 1);
@@ -336,10 +339,30 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
     b.downs[k] = DownSlot { stream: if x.terminator { 0 } else { id }, last_ms: now };
     if x.group {
         let i = tg_entry(b, x.dst);
+        let t = &mut b.tgs[i];
+        let s = x.slot as u8;
+        if t.keyed_slot != 0 && t.keyed_slot != s && t.keyed_ms != 0 && now - t.keyed_ms < DYNAMIC_MS && t.fixed != s {
+            // down on a slot the site didn't key: a static there, so the site's dynamic on the other comes down
+            // twice; calls go up on the static's slot, and tg_tick drops the dynamic
+            t.fixed = s;
+            log(u, |o| {
+                o.bytes(b"tier3: brandmeister: TG ");
+                o.int(i64::from(x.dst), 0);
+                o.bytes(b" is static on slot ");
+                o.int(i64::from(s), 0);
+                o.bytes(b" at the master: dropping the site's dynamic on slot ");
+                o.int(i64::from(3 - s), 0);
+            });
+        }
+        let b = &mut *bm(u);
+        let t = &mut b.tgs[i];
         // heard on the other slot just now: the master has it on both, and that slot stays the one it's keyed on
-        if b.tgs[i].slot == x.slot as u8 || now - b.tgs[i].heard_ms >= SLOT_QUIET_MS {
-            b.tgs[i].slot = x.slot as u8;
-            b.tgs[i].heard_ms = now;
+        if t.fixed != 0 {
+            t.slot = t.fixed;
+            t.heard_ms = now;
+        } else if t.slot == s || now - t.heard_ms >= SLOT_QUIET_MS {
+            t.slot = s;
+            t.heard_ms = now;
         }
         if !bm_wants(u, x.dst) {
             if new {
@@ -585,6 +608,30 @@ unsafe fn tg_tick(u: *mut Unit) {
     let nw = wanted(u, &mut want);
     let want = &want[..nw];
     let b = &mut *bm(u);
+    // a dynamic the site keyed on one slot for a talkgroup static on the other: drop that slot's dynamics
+    for i in 0..BM_TGS {
+        let t = b.tgs[i];
+        if t.tg == 0 || t.fixed == 0 || t.keyed_slot == 0 || t.keyed_slot == t.fixed {
+            continue;
+        }
+        let s = t.keyed_slot;
+        if busy(b, usize::from(s - 1), now) {
+            continue;
+        }
+        for x in b.tgs.iter_mut() {
+            if x.keyed_slot == s {
+                x.keyed_ms = 0;
+                x.keyed_slot = 0;
+            }
+            if x.slot == s && x.fixed == 0 {
+                x.heard_ms = 0;
+                x.slot = 0;
+            }
+        }
+        b.n.unlinks += 1;
+        key_up(u, b.owner, UNLINK_TG, s);
+        return;
+    }
     // a talkgroup the site keyed that no radio wants: drop its slot's, unless it was called on lately
     for i in 0..BM_TGS {
         let t = b.tgs[i];
@@ -601,6 +648,7 @@ unsafe fn tg_tick(u: *mut Unit) {
                 x.keyed_ms = 0;
                 x.heard_ms = 0;
                 x.slot = 0;
+                x.keyed_slot = 0;
             }
         }
         b.tgs[i] = BmTg::default();
@@ -614,7 +662,9 @@ unsafe fn tg_tick(u: *mut Unit) {
         let t = i.map(|i| b.tgs[i]).unwrap_or_default();
         // the master's timer runs from the last call keyed here, not from what it sends
         let live = t.keyed_ms != 0 && (b.renew_ms == 0 || now - t.keyed_ms < b.renew_ms.min(DYNAMIC_MS));
-        if live {
+        // static at the master: nothing to key while it's heard
+        let fixed = t.fixed != 0 && now - t.heard_ms < DYNAMIC_MS;
+        if live || fixed {
             continue;
         }
         let s = slot_for(b, Some(g), now);
@@ -624,6 +674,8 @@ unsafe fn tg_tick(u: *mut Unit) {
         let i = tg_entry(b, g);
         b.tgs[i].slot = s;
         b.tgs[i].keyed_ms = now;
+        b.tgs[i].keyed_slot = s;
+        b.tgs[i].fixed = 0;
         if b.tgs[i].call_ms == 0 {
             b.tgs[i].call_ms = now; // the unlink's hold counts from here
         }
