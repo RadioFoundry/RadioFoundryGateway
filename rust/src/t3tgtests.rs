@@ -110,6 +110,8 @@ fn registration_with_a_talkgroup_list() {
     assert_eq!((ack.source, ack.target, ack.response_info), (TATTSI, 1001, 0b110_1000));
     assert_eq!(air.site.tg_lists(1001).0, [TG, 10, 0, 11, 0, 0, 0]);
     assert_eq!(subs(air.site), [TG, 10, 11]);
+    // the radio for a key-up of a listed talkgroup: this one, though its record holds only TG
+    assert_eq!((air.site.radio_for(11), air.site.radio_for(500), air.site.radio_for(0)), (Some(1001), None, Some(1001)));
 }
 
 /// 6.4.4.1.13.2: some talkgroups refused, an ADRNULL among those sent: its bit 0, and 0 for the positions a

@@ -652,7 +652,8 @@ unsafe fn key_up(u: *mut Unit, src: u32, tg: u32, slot: u8) {
             o.int(i64::from(tg), 0);
             o.bytes(b" on slot ");
             o.int(i64::from(slot), 0);
-            o.bytes(b" for the radios registered to it");
+            o.bytes(b" for the radios registered to it, from ");
+            o.int(i64::from(src), 0);
         }
     });
 }
@@ -832,10 +833,7 @@ unsafe fn radio_src(u: *mut Unit, tg: u32) -> u32 {
         return (*bm(u)).owner;
     }
     let here = |id: u32| (0..t3::REGS).filter_map(|i| (*(*u).site).record_at(i)).any(|r| r.id == id);
-    let id = (0..t3::REGS)
-        .filter_map(|i| (*(*u).site).record_at(i))
-        .find(|r| tg == 0 || r.tg[..usize::from(r.ntg).min(r.tg.len())].contains(&tg))
-        .map_or(0, |r| r.id);
+    let id = (*(*u).site).radio_for(tg).unwrap_or(0);
     if id != 0 {
         (*bm(u)).last_src = id;
     }
