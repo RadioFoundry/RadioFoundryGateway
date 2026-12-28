@@ -2064,7 +2064,7 @@ unsafe extern "C" fn up_wall(ctx: *mut c_void) -> f64 {
 // ── the downlink ───────────────────────────────────────────────────────────────
 
 /// A new network stream's slot: the controller told of it. None: not carried.
-unsafe fn stream_new(u: *mut Unit, b: &RdofNetBurst, id: u32, flags: u8) -> Option<usize> {
+unsafe fn stream_new(u: *mut Unit, b: &RdofNetBurst, id: u32, flags: u8, bm: bool) -> Option<usize> {
     if b.terminator {
         return None; // the end of a stream not carried
     }
@@ -2090,7 +2090,7 @@ unsafe fn stream_new(u: *mut Unit, b: &RdofNetBurst, id: u32, flags: u8) -> Opti
     (*s).dst = b.dst;
     (*s).last_ms = (*u).now_ms;
     if b.group {
-        let fl = if flags & MN_F_EMERGENCY != 0 { t3::F_EMERGENCY } else { 0 };
+        let fl = if flags & MN_F_EMERGENCY != 0 { t3::F_EMERGENCY } else { 0 } | if bm { t3::F_FROM_BM } else { 0 };
         t3::rdof_t3_net_group((*u).site, id, b.src, b.dst, fl, (*u).now_ms);
     } else {
         t3::rdof_t3_net_private((*u).site, id, b.src, b.dst, (*u).now_ms);
@@ -2135,7 +2135,7 @@ unsafe fn net_burst_in(u: *mut Unit, b: &RdofNetBurst, flags: u8, bm: bool) {
         }
         None if !bm && denied(u, NET_MQTT, b.group, if b.group { b.dst } else { b.src }) => return,
         None => {
-            let Some(i) = stream_new(u, b, id, flags) else { return };
+            let Some(i) = stream_new(u, b, id, flags, bm) else { return };
             (*u).st[i].bm = bm;
             i
         }

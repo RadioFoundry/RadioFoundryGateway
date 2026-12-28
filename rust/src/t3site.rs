@@ -183,7 +183,7 @@ pub struct Cfg {
     pub composite_le: u8, // 1: Late_Entry grants on a lent composite TSCC slot in hang time (6.6.2.5.2)
     pub ps_hold_ms: u32, // a group call waits up to this long for its sleeping members' wake frame (6.4.7.1); 0 never
     pub payload_le: u8,  // 1: Late_Entry grants on a payload slot itself in its call's gaps (t3park.rs)
-    pub pad1: u8,
+    pub composite_bm: u8, // 1: BrandMeister talkgroup calls may take the composite TSCC's slot too (3.19)
     pub clear_chan: u16, // P_CLEAR's channel (0: none named, the TSCC); t3park.rs
     pub park_ms: u32,    // P_PROTECT(ILLEGALLY_PARKED) this long while a new call waits for voice; 0 off (t3park.rs)
     pub ack_first: u8,   // 1: a group call from RF: C_ACKD(Message_Accepted) on the TSCC before its grant (t3park.rs)
@@ -460,6 +460,8 @@ pub const F_ALLCALL: u8 = 0x10;
 pub const F_LATE: u8 = 0x20;
 pub const F_PRIVATE_NET: u8 = 0x40;
 pub const F_DATA: u8 = 0x80; // a packet data call (tier3.md 3.16)
+/// net_group's flags only: the call comes from the BrandMeister login, not the MQTT network
+pub const F_FROM_BM: u8 = 0x80;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -690,6 +692,7 @@ struct Pend {
 struct NetWait {
     used: bool,
     emergency: bool,
+    bm: bool, // from BrandMeister: the TSCC's slot only with composite_bm
     stream: u32,
     src: u32,
     tg: u32,
@@ -1013,6 +1016,9 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
     }
     if c.intr > 1 {
         no!("transmit_interrupt: true or false");
+    }
+    if c.composite_bm > 1 {
+        no!("composite_brandmeister: true or false");
     }
     if c.composite_le > 1 {
         no!("composite_late_entry: true or false");
@@ -1517,18 +1523,27 @@ impl Site {
 
     // ── payload channels ──
 
-    /// A free payload channel: an idle one, preferring a carrier already keyed (its other slot in use).
+    /// A free payload channel: an idle one, preferring a carrier already keyed (its other slot in use); else the
+    /// TSCC's own slot (composite_channel).
     fn free_channel(&self) -> Option<usize> {
+        self.idle_channel().or_else(|| {
+            // a payload channel sending its P_CLEAR is free in a few slots (clear_repeats): the call waits in the
+            // queue for it rather than taking the TSCC away for a whole call (seen on air, 2026-11-14)
+            let clearing = (0..CHANNELS).any(|i| self.chans[i].r#use == USE_CLEAR && i != self.tscc_carrier * 2);
+            if clearing { None } else { self.composite_channel() }
+        })
+    }
+
+    /// A network group call's channel. One from BrandMeister takes the TSCC's own slot only with composite_bm: a busy
+    /// talkgroup's overs back to back could hold it for minutes, with no Aloha, access or registration meanwhile.
+    fn net_channel(&self, bm: bool) -> Option<usize> {
+        if bm && self.cfg.composite_bm == 0 { self.idle_channel() } else { self.free_channel() }
+    }
+
+    /// An idle payload channel, never the TSCC's own slot.
+    fn idle_channel(&self) -> Option<usize> {
         let keyed = |i: usize| matches!(self.chans[i ^ 1].r#use, USE_CALL | USE_HANG | USE_CLEAR | USE_TSCC);
-        (0..CHANNELS)
-            .filter(|&i| self.chans[i].r#use == USE_IDLE)
-            .min_by_key(|&i| (!keyed(i), i))
-            .or_else(|| {
-                // a payload channel sending its P_CLEAR is free in a few slots (clear_repeats): the call waits in
-                // the queue for it rather than taking the TSCC away for a whole call (seen on air, 2026-11-14)
-                let clearing = (0..CHANNELS).any(|i| self.chans[i].r#use == USE_CLEAR && i != self.tscc_carrier * 2);
-                if clearing { None } else { self.composite_channel() }
-            })
+        (0..CHANNELS).filter(|&i| self.chans[i].r#use == USE_IDLE).min_by_key(|&i| (!keyed(i), i))
     }
 
     /// Opens a call on channel ch and queues its grant twice.
@@ -1716,9 +1731,10 @@ impl Site {
                     best = Some((key, false, i));
                 }
             }
+            let lent = self.chans[ch].r#use == USE_TSCC;
             for (i, n) in self.net.iter().enumerate() {
                 let key = (n.emergency, 0, n.since_ms);
-                if n.used && better(&key, &best) {
+                if n.used && !(lent && n.bm && self.cfg.composite_bm == 0) && better(&key, &best) {
                     best = Some((key, true, i));
                 }
             }
@@ -1727,7 +1743,7 @@ impl Site {
                 let n = self.net[i];
                 self.net[i].used = false;
                 self.queue_act(QUEUE_OUT, n.src, n.tg, true, 0);
-                self.net_group_go(n.stream, n.src, n.tg, n.emergency, Some(ch));
+                self.net_group_go(n.stream, n.src, n.tg, n.emergency, n.bm, Some(ch));
             } else {
                 let p = self.pend[i];
                 self.pend[i].used = false;
@@ -2625,13 +2641,14 @@ impl Site {
             || self.tgl_wants(tg)
     }
 
-    fn net_group_go(&mut self, stream: u32, src: u32, tg: u32, emergency: bool, ch: Option<usize>) {
-        let Some(ch) = ch.or_else(|| self.free_channel()) else {
+    fn net_group_go(&mut self, stream: u32, src: u32, tg: u32, emergency: bool, bm: bool, ch: Option<usize>) {
+        let Some(ch) = ch.or_else(|| self.net_channel(bm)) else {
             match self.net.iter().position(|n| !n.used) {
                 Some(i) if self.cfg.net_queue_ms > 0 && self.queue_len() < self.cfg.queue_max as usize => {
                     self.net[i] = NetWait {
                         used: true,
                         emergency,
+                        bm,
                         stream,
                         src,
                         tg,
@@ -2713,7 +2730,7 @@ impl Site {
                 self.attach(ch, stream, src);
             }
         } else if self.wants_tg(tg) {
-            self.net_group_go(stream, src, tg, flags & F_EMERGENCY != 0, None);
+            self.net_group_go(stream, src, tg, flags & F_EMERGENCY != 0, flags & F_FROM_BM != 0, None);
         } else {
             self.drop_stream(stream, WHY_NOT_FOUND);
         }
