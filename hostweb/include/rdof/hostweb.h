@@ -261,6 +261,12 @@ void rdof_hostweb_spectrum_row_sdr(int sdr, const uint8_t *row, int bins, double
 #define RDOF_HOSTWEB_SPECTRUM_MAX 1024
 void rdof_hostweb_spectrum_pieces(int sdr, const uint8_t *row, const double *f0, const int *n, int npiece, double bin_hz,
                                   double pass_hz, double center_hz, double rate, int row_ms);
+/* A trunked site's registrations and recent activity (GET /api/trunk; rdof_t3unit_web_json's document, at most
+ * RDOF_HOSTWEB_TRUNK_MAX bytes with its NUL): copied in under a short lock. The status's caps have "trunk" once one is
+ * published. Publish while rdof_hostweb_trunk_wanted: the page asked in the last 10 s, or none is published yet. */
+#define RDOF_HOSTWEB_TRUNK_MAX 65536
+bool rdof_hostweb_trunk_wanted(void);
+void rdof_hostweb_trunk(const char *json);
 /* A call going out ("start" or "end"; the on_tx hook's arguments), for the last heard list. */
 void rdof_hostweb_net_call(const char *role, const char *radio, const char *action, const rdof_tx_call_info_t *call,
                            double duration);

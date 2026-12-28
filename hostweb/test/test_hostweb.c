@@ -178,6 +178,47 @@ static bool ota_check(void *ctx, const uint8_t *img, size_t len, char *err, size
 }
 static void ota_finish(void *ctx) { ota_done++; }
 
+/* A trunked site's view as rdof_t3unit_web_json makes it (interfaces-http.md, GET /api/trunk): three radios, one
+   talking on carrier 1 slot 2 and one following, and their activity; t moves the clock and the call. */
+static void fake_trunk(char *out, size_t cap, int t)
+{
+    const long long now = 1793912651000LL + t * 1000LL, reg = now - 600000;
+    const bool call = t % 20 >= 10;
+    int n = snprintf(out, cap,
+                     "{\"now\":%lld,\"regs\":3,\"rand\":%d,\"collisions\":1,\"grants\":%d,\"refused\":1,\"queue\":0,"
+                     "\"carriers\":[{\"chan\":1,\"out\":438750000,\"in\":438250000,\"tscc\":true,\"enabled\":true}],"
+                     "\"radios\":[",
+                     now, 12 + t / 10, 2 + t / 20);
+    n += snprintf(out + n, cap - (size_t)n,
+                  "{\"id\":1234567,\"tgs\":[91,9],\"sub\":91,\"how\":\"register\",\"registered\":%lld,\"heard\":%lld,"
+                  "\"expires\":%lld,\"state\":\"%s\"%s},",
+                  reg, now - (call ? 0 : 4000), reg + 14400000, call ? "talking" : "idle",
+                  call ? ",\"carrier\":1,\"slot\":2,\"peer\":91,\"group\":true" : "");
+    n += snprintf(out + n, cap - (size_t)n,
+                  "{\"id\":1234568,\"tgs\":[91],\"sub\":91,\"how\":\"register\",\"registered\":%lld,\"heard\":%lld,"
+                  "\"expires\":%lld,\"state\":\"%s\"%s},",
+                  reg + 5000, now - 30000, reg + 14405000, call ? "group" : "idle",
+                  call ? ",\"carrier\":1,\"slot\":2,\"peer\":91,\"group\":true" : "");
+    n += snprintf(out + n, cap - (size_t)n,
+                  "{\"id\":1234569,\"tgs\":[],\"how\":\"call\",\"registered\":%lld,\"heard\":%lld,\"expires\":%lld,"
+                  "\"state\":\"idle\"}],\"radios_left_out\":0,",
+                  now - 90000, now - 90000, now + 14310000);
+    n += snprintf(out + n, cap - (size_t)n,
+                  "\"seq\":%d,\"activity\":["
+                  "{\"seq\":6,\"t\":%lld,\"what\":\"grant\",\"id\":1234567,\"to\":91,\"group\":true,\"carrier\":1,"
+                  "\"slot\":2},"
+                  "{\"seq\":5,\"t\":%lld,\"what\":\"heard\",\"id\":1234567,\"service\":\"group_voice\",\"to\":91,"
+                  "\"answer\":\"sent\"},"
+                  "{\"seq\":4,\"t\":%lld,\"what\":\"answer\",\"id\":7654321,\"pdu\":\"C_NACKD\",\"reason\":43,"
+                  "\"after_ms\":90},"
+                  "{\"seq\":3,\"t\":%lld,\"what\":\"deny\",\"id\":7654321,\"reason\":43},"
+                  "{\"seq\":2,\"t\":%lld,\"what\":\"heard\",\"id\":7654321,\"service\":\"registration\",\"to\":91,"
+                  "\"answer\":\"sent\"},"
+                  "{\"seq\":1,\"t\":%lld,\"what\":\"register\",\"id\":1234567,\"tg\":91,\"reason\":98}]}",
+                  6, now - 4000, now - 4100, now - 20000, now - 20090, now - 20100, reg);
+    (void)n;
+}
+
 /* a POST with a body */
 static size_t post(int port, const char *path, const char *body, char *out, size_t cap)
 {
@@ -221,6 +262,9 @@ int main(int argc, char **argv)
             fake_devices(&s, t);
             s.spectrum = true;
             rdof_hostweb_status(&s);
+            char tj[4096];
+            fake_trunk(tj, sizeof tj, t);
+            rdof_hostweb_trunk(tj);
             for (int r = 0; r < 5; r++) { /* a noise floor and a tone that walks across the span */
                 uint8_t row[RDOF_HOSTWEB_SPECTRUM_BINS];
                 for (int i = 0; i < RDOF_HOSTWEB_SPECTRUM_BINS; i++)
@@ -254,7 +298,7 @@ int main(int argc, char **argv)
     CHECK(strstr(b, "\"clock\":\"os\"") && strstr(b, "\"clock_os\":{\"source\":") && strstr(b, "\"known\":"));
     CHECK(strstr(b, "\"caps\":{\"ota\":false,\"restart\":false,\"wifi\":false,\"tasks\":false,\"coredump\":false,"
                     "\"board_mem\":false,\"sys_mem\":true,\"netclock\":false,\"os_clock\":true,\"links\":false,"
-                    "\"settings\":false,\"settings_edit\":false,\"spectrum\":false,\"crash\":false}}"));
+                    "\"settings\":false,\"settings_edit\":false,\"spectrum\":false,\"crash\":false,\"trunk\":false}}"));
     CHECK(!strstr(b, "settings_source") && strstr(b, "\"reset\":\"start\""));
 
     CHECK(http(port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", b, sizeof b) > 40000);
@@ -526,6 +570,29 @@ int main(int argc, char **argv)
         rdof_hostweb_spectrum_row_sdr(1, row, 256, 438.525e6, 2400000, 100); /* back to a whole row: no pieces */
         http(port, "GET /api/spectrum?sdr=1&since=0 HTTP/1.1\r\n\r\n", b, sizeof b);
         CHECK(strstr(b, "\"seq\":1,\"bins\":256,") && !strstr(b, "\"pieces\""));
+    }
+
+    /* a trunked site's view: wanted until one is published, then while the page asks; served as published, with
+       the cap; one too long is dropped */
+    CHECK(rdof_hostweb_trunk_wanted());
+    char tj[4096];
+    fake_trunk(tj, sizeof tj, 0);
+    rdof_hostweb_trunk(tj);
+    CHECK(!rdof_hostweb_trunk_wanted());
+    http(port, "GET /api/trunk HTTP/1.1\r\n\r\n", b, sizeof b);
+    const char *body = strstr(b, "\r\n\r\n");
+    CHECK(strstr(b, "200 OK") && strstr(b, "application/json") && strstr(b, "no-store"));
+    CHECK(body && !strcmp(body + 4, tj));
+    CHECK(rdof_hostweb_trunk_wanted());
+    http(port, "GET /api/status HTTP/1.1\r\n\r\n", b, sizeof b);
+    CHECK(strstr(b, "\"crash\":false,\"trunk\":true}}"));
+    {
+        static char big[RDOF_HOSTWEB_TRUNK_MAX + 8];
+        memset(big, 'x', sizeof big - 1);
+        rdof_hostweb_trunk(big);
+        http(port, "GET /api/trunk HTTP/1.1\r\n\r\n", b, sizeof b);
+        body = strstr(b, "\r\n\r\n");
+        CHECK(body && !strcmp(body + 4, tj));
     }
 
     /* the last exit, as a supervisor recorded it: the status, the record, erasing it */
