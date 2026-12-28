@@ -34,6 +34,7 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}
 th{color:var(--mute);font-weight:500;font-size:13px}
 tr.live td{background:var(--hi)}td.n,th.n{text-align:right}
+.bars{display:inline-flex;align-items:flex-end;gap:1px;height:12px;vertical-align:-1px;margin-right:4px}.bars i{width:3px;background:var(--line);border-radius:1px}.bars i.on{background:var(--ok)}
 .wrap{overflow-x:auto}
 ul.prob{margin:0 0 8px;padding-left:18px}
 textarea{width:100%;height:380px;font:12px/1.35 ui-monospace,monospace;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
@@ -581,24 +582,38 @@ function render() {
 }
 
 // ── last heard ────────────────────────────────────────────────────────────
+// a received level as an S-meter (S9 is -93 dBm, an S unit 6 dB, as above 30 MHz) and five bars: S9+20, S9, S7, S5, less
+function sMeter(dbm) {
+  const s = Math.max(0, Math.min(9, Math.round((dbm + 147) / 6))), over = Math.round(dbm + 93);
+  const n = dbm >= -73 ? 5 : dbm >= -93 ? 4 : dbm >= -105 ? 3 : dbm >= -117 ? 2 : 1;
+  return '<span class="bars" title="' + (over > 0 ? 'S9+' + over : 'S' + s) + ', ' + dbm + ' dBm">' +
+    [4, 6, 8, 10, 12].map((h, i) => '<i style="height:' + h + 'px"' + (i < n ? ' class="on"' : '') + '></i>').join('') + '</span>';
+}
+// a Tier III gateway or service address (361-4 annex A.4) by name, else the ID
+const T3_GW = {0xFFFEC0: 'Phone', 0xFFFEC1: 'PABX', 0xFFFEC2: 'Line gateway', 0xFFFEC3: 'IP gateway', 0xFFFEC6: 'Registration',
+  0xFFFECA: 'Site', 0xFFFECB: 'Dispatcher', 0xFFFED0: 'Phone', 0xFFFED1: 'PABX', 0xFFFED2: 'Line gateway', 0xFFFED3: 'Dispatcher',
+  0xFFFED4: 'All radios', 0xFFFED5: 'IP gateway', 0xFFFED7: 'Talkgroups', 0xFFFFFD: 'All call (site)', 0xFFFFFE: 'All call (area)',
+  0xFFFFFF: 'All call'};
+const callee = c => T3_GW[c.dst] ? '<span title="' + c.dst + '">' + esc(L(T3_GW[c.dst])) + '</span>' : (c.group ? 'TG ' : '') + c.dst;
 function callRow(c, now, brief) {
   const a = (now - c.t0) / 1000, d = c.active ? a : c.duration;
-  const sig = [c.rssi != null && c.rssi + ' dBm', c.ber != null && c.ber.toFixed(1) + '% BER'].filter(Boolean).join(' · ');
+  const sig = [c.rssi != null && sMeter(c.rssi) + c.rssi + ' dBm', c.ber != null && c.ber.toFixed(1) + '% BER'].filter(Boolean).join(' · ');
   const info = [c.kind == 'data' && 'data' + (c.frames != null ? ', ' + c.frames + ' blocks' : ''), c.kind == 'csbk' && esc(c.desc || 'CSBK'),
     c.late && 'late entry', c.emergency && sp('bad', 'emergency'), c.encrypted && sp('warn', 'encrypted'),
     c.end == 'lost' && sp('warn', 'lost')].filter(Boolean).join(', ');
   const tt = c.start_ms ? new Date(c.start_ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '';
   return '<tr' + (c.active ? ' class="live"' : '') + '><td title="' + tt + '">' + (c.active ? sp('ok', '&#9679; live') : ago(a)) + '</td><td>' +
-    pill(c.dir, c.dir.toUpperCase()) + '</td><td class="n">' + c.src + '</td><td>' + (c.group ? 'TG ' : '') + c.dst + '</td>' +
+    pill(c.dir, c.dir.toUpperCase()) + '</td><td class="n">' + c.src + '</td><td>' + callee(c) + '</td>' +
     (brief ? '' : '<td class="n">' + c.slot + '</td>') + '<td>' + esc(c.radio) + (c.channel ? ' / ' + esc(c.channel) : '') +
     (brief ? ' <span class="mute">TS' + c.slot + (c.freq ? ' ' + (c.freq / 1e6).toFixed(4) : '') + '</span>' : '') + '</td>' +
     (brief ? '' : '<td class="w">' + (c.freq ? (c.freq / 1e6).toFixed(5) : '') + (c.cc != null ? ' CC' + c.cc : '') + '</td>') +
-    '<td class="n">' + (c.kind == 'csbk' ? '' : dur(d)) + '</td>' + (brief ? '' : '<td class="w">' + sig + '</td><td>' + info + '</td>') + '</tr>';
+    '<td class="n">' + (c.kind == 'csbk' ? '' : dur(d)) + '</td>' + (brief ? '<td>' + (c.rssi != null ? sMeter(c.rssi) : '') + '</td>' :
+    '<td class="w">' + sig + '</td><td>' + info + '</td>') + '</tr>';
 }
 function renderHeard() {
   const now = Date.now(), all = [...S.calls.values()].sort((a, b) => b.id - a.id);
   const head = brief => '<table><tr><th>When</th><th></th><th class="n">From</th><th>To</th>' + (brief ? '' : '<th class="n">Slot</th>') +
-    '<th>Radio</th>' + (brief ? '' : '<th class="w">MHz</th>') + '<th class="n">Length</th>' + (brief ? '' : '<th class="w">Signal</th><th></th>') + '</tr>';
+    '<th>Radio</th>' + (brief ? '' : '<th class="w">MHz</th>') + '<th class="n">Length</th>' + (brief ? '<th></th>' : '<th class="w">Signal</th><th></th>') + '</tr>';
   const none = '<p class="mute">No calls yet.</p>';
   if (S.tab == 'overview') {
     const act = all.filter(c => c.active), rest = all.filter(c => !c.active).slice(0, Math.max(0, 6 - act.length));

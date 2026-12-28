@@ -42,6 +42,9 @@ const CSBK_BSDWNACT: c_int = 0x38;
 /// Outbound CSBKs only a Tier III control channel sends (TS 102 361-4 Annex B.1): their carrier is trunked.
 const T3_C_ALOHA: c_int = 0x19;
 const T3_C_BCAST: c_int = 0x28;
+/// A radio's random access request (C_RAND, 361-4 7.1.1.2.1) and the registration service's address (annex A.4).
+const T3_C_RAND: c_int = 0x1F;
+const T3_REGI: u32 = 0xFFFEC6;
 /// A carrier stays trunked this long after its last Aloha or broadcast (a control channel sends them every few slots).
 const TRUNKED_SECONDS: f64 = 10.0;
 
@@ -664,13 +667,22 @@ impl RdofTracker {
         let trunked = self.trunked_at != 0.0 && t - self.trunked_at < TRUNKED_SECONDS;
         let d = &c.raw;
         let (a, z) = unsafe { (rdof_be24(d[4..].as_ptr()), rdof_be24(d[7..].as_ptr())) };
-        let (src, dst, group) = if c.opcode == 0x3D {
+        let (src, mut dst, mut group) = if c.opcode == 0x3D {
             (z, a, d[2] & 0x40 != 0)
         } else if c.opcode == 0x26 || (c.opcode == 0x24 && d[3] != 0x80) {
             (a, z, false)
         } else {
             (z, a, c.opcode == 0x27)
         };
+        let mut rand_desc = None;
+        if trunked && c.fid == 0 && c.opcode == T3_C_RAND {
+            let r = t3_rand(d[2], d[3]);
+            rand_desc = Some(r.0);
+            group = r.1;
+            if r.2 {
+                dst = T3_REGI;
+            }
+        }
         self.emit_raw(b, t, None);
         let addr = RdofCall { src, dst, group, ..CALL_NONE };
         let mut f = make_frame(b.slot, b.dt, 0, &b.burst, Some(&addr));
@@ -678,7 +690,9 @@ impl RdofTracker {
         f.errors = b.sync_errors;
         f.rssi = self.burst_rssi(b);
         self.emit_frame(&f);
-        let mut desc = if trunked {
+        let mut desc = if rand_desc.is_some() {
+            rand_desc
+        } else if trunked {
             if c.fid == 0x00 { t3_csbk_desc(c.opcode) } else { None }
         } else if c.fid == 0x00 || c.fid == 0x10 {
             csbk_desc(c.opcode)
@@ -828,6 +842,32 @@ fn t3_csbk_desc(opcode: c_int) -> Option<&'static [u8]> {
         0x20 => b"Acknowledgment",
         _ => return None,
     })
+}
+
+/// A C_RAND by its Service_Kind (361-4 table 7.26), from octets 2 (Service_Options, Proxy Flag) and 3 (the service's
+/// 4 bits, Service_Kind): its name (at most 23 characters: last heard's), whether its target is a talkgroup, and whether that target is no address (a
+/// registration with no talkgroup names the system's code; one with a list has it in UDT blocks), shown as REGI.
+fn t3_rand(o2: u8, o3: u8) -> (&'static [u8], bool, bool) {
+    let (sk, dep) = (o3 & 0x0F, o3 >> 4);
+    match sk {
+        0 => (b"Private Call Request", false, false),
+        1 => (b"Group Call Request", true, false),
+        2 => (b"Data Call Request", false, false),
+        3 => (b"Group Data Request", true, false),
+        4 => (b"Short Data", false, false),
+        5 => (b"Group Short Data", true, false),
+        6 => (b"Short Data Poll", false, false),
+        7 => (b"Status Message", false, false),
+        8 => (b"Call Diversion Request", false, false),
+        9 => (b"Call Answer", false, false),
+        10 => (b"Duplex Call Request", false, false),
+        13 => (b"Supplementary Request", false, false),
+        14 if o2 & 0x02 == 0 => (b"Deregistration Request", false, true),
+        // TRGT_ADR_CNTS (7.2.33): 1, the target is the talkgroup it subscribes to
+        14 => (b"Registration Request", dep >> 2 == 1, dep >> 2 != 1),
+        15 => (b"Cancel Request", false, false),
+        _ => (b"Random Access Request", false, false),
+    }
 }
 
 fn make_frame(slot: c_int, dt: c_int, n: c_int, burst: &Burst, call: Option<&RdofCall>) -> RdofFrame {
