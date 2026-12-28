@@ -1603,6 +1603,9 @@ records and `cmd/res`) and nothing under another node.
   anyone can write in or with the sticky bit (`/tmp` itself), which is left as it is; one of the service user's only
   its group can write in is made 0700. The files in it are opened without following links. A record keeps when its
   MS registered (`reg`); one without it shows its last heard time instead.
+- The file also keeps each registered MS's talkgroup lists (3.17), after the records: `{"list": MS, "sub": [...],
+  "dgna": [...]}`, a line each. They come back after their MS's record, less what the policy no longer allows; a
+  list with no record is left out. The broker's records don't carry them.
 
 The router treats a record as a sighting with `source: "reg"`, at the record's time, that doesn't expire before
 `exp`. A newer sighting anywhere (registration or heard traffic) wins; ties go to the registration.

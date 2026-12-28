@@ -678,17 +678,20 @@ static void records_load(void)
         return;
     }
     static char line[1024];
-    int n = 0;
+    int n = 0, lists = 0;
     while (fgets(line, sizeof line, f)) {
         size_t len = strlen(line);
         while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = 0;
         if (len && rdof_t3unit_record_line(T.u, line, len))
-            n++;
+            *(strncmp(line, "{\"list\":", 8) ? &n : &lists) += 1;
     }
     fclose(f);
     T.rec_gen = rdof_t3unit_records_gen(T.u);
-    tsay("%d registration%s from %s", n, n == 1 ? "" : "s", path);
+    if (lists)
+        tsay("%d registration%s (%d with a talkgroup list) from %s", n, n == 1 ? "" : "s", lists, path);
+    else
+        tsay("%d registration%s from %s", n, n == 1 ? "" : "s", path);
 }
 
 static void cache_load(void)

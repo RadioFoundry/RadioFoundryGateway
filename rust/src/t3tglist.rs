@@ -185,6 +185,31 @@ impl Site {
         self.tgl.l.iter().filter(move |e| e.ms == ms && ms != 0).flat_map(|e| e.tgs())
     }
 
+    /// List entry i as the records file keeps it across a restart: (its MS, subscription list, dynamic talkgroups);
+    /// None for a free entry, or one whose MS isn't registered here.
+    pub fn tgl_saved(&self, i: usize) -> Option<(u32, [u32; LIST_TGS], [u32; DGNA_TGS])> {
+        let e = self.tgl.l.get(i)?;
+        (e.ms != 0 && self.reg_index(e.ms).is_some() && e.tgs().next().is_some()).then_some((e.ms, e.sub, e.dgna))
+    }
+
+    /// ms's lists back from the records file (its record first): what the site's policy still allows.
+    pub fn tgl_restore(&mut self, ms: u32, sub: &[u32], dgna: &[u32]) -> bool {
+        if ms == 0 || self.reg_index(ms).is_none() {
+            return false;
+        }
+        let Some(i) = self.tgl_entry(ms) else { return false };
+        let mut e = TgList { ms, ..Default::default() };
+        for (j, &tg) in sub.iter().take(LIST_TGS).enumerate() {
+            e.sub[j] = if self.tgl_allowed(tg) { tg } else { 0 };
+        }
+        for (j, &tg) in dgna.iter().take(DGNA_TGS).enumerate() {
+            e.dgna[j] = if self.tgl_allowed(tg) { tg } else { 0 };
+        }
+        self.tgl.l[i] = e;
+        self.subs_dirty = true;
+        true
+    }
+
     /// The talkgroups ms holds in its lists, for tests and the API: (subscription list, dynamic talkgroups).
     pub fn tg_lists(&self, ms: u32) -> ([u32; LIST_TGS], [u32; DGNA_TGS]) {
         match self.tgl_index(ms) {
