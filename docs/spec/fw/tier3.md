@@ -1223,7 +1223,7 @@ C_ACKD(MS_Alerting)). An MS already on the call's channel gets its grant again.
 1. The MS it's for: the To header's user part, then the request-URI's, the first that is an MS ID (1-16776415)
    and isn't the account's own user; else `phone.ms`; else none.
 2. An MS named: the site runs the availability check from PSTNI (C_AHOY, OACSU or FOACSU as `foacsu` says) and
-   answers 180 to the line. The MS accepts: 200 to the line, then a PV_GRANT, target the MS, source PSTNI. An MS
+   answers 180 to the line. The MS accepts: a PV_GRANT, target the MS, source PSTNI, and 200 to the line. An MS
    not registered, busy or refusing: the INVITE refused (480, 486 or 603); no free channel: 503.
 3. No MS named: the line answers at once (200) and the caller dials the MS's ID with RFC 4733 events (in-band
    tones aren't decoded), then `#`, or stops for 4 s. The call then goes as in 2. No ID within 20 s, or not an
@@ -1254,8 +1254,8 @@ The call is an individual voice call on one payload channel, in aligned timing:
 - The line ends it (BYE): P_CLEAR.
 - The line's vocoder stops answering, or its registration is lost: the line is down for new calls (2 in 3.23.1);
   a call on the air goes on until either end clears it.
-- `activity` and the web page show each step (`phone` entries: dial, alerting, connect, failed, end, cancel). In
-  last heard, PSTNI shows as "Phone".
+- The web page's activity shows each step (`phone` entries in `/api/trunk`: dial, alerting, connect, failed, end,
+  cancel). In last heard, PSTNI shows as "Phone".
 
 #### 3.23.5 The line: SIP and RTP
 
