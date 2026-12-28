@@ -46,8 +46,9 @@ check log "air MS 1000002: payload, registered on ch 1; .* heard 1000001 -> 91$"
 check fakebm "parrot: back to peer 980010501: 9990 -> 1000002 PC" "the parrot plays the private call back"
 check log "$heard" "1000002 hears it on air"
 line=$(grep "carrier 1 (modem): [0-9]* written, .* grids" "$D/log" | sed 's/.*(modem): //')
-echo "$line" | awk '{ w = $1; ok = $3; late = $7; early = $9; lost = $11 }
-END { if (w < 500 || ok + 6 < w || late + early + lost > 0) { print "FAIL: slots: " $0; exit 1 } }' || fail=1
+# the slots left unwritten for an idle AT (tier3-hat.md 3.7) count as skipped
+echo "$line" | awk '{ w = $1; ok = $3; late = $7; early = $9; lost = $11; skip = $13 }
+END { if (w + skip < 500 || ok + 6 < w || late + early + lost > 0) { print "FAIL: slots: " $0; exit 1 } }' || fail=1
 [ $fail = 0 ] && echo "tier3 hotspot on brandmeister: all passed" || {
     for f in fakebm log; do echo "== $f"; grep -v "samples lost\| voice sid" "$D/$f" | head -60; done
     exit 1

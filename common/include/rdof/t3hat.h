@@ -82,6 +82,7 @@ typedef struct {
     uint32_t chk_n, chk_off;
     double chk_min, chk_max;
     double ts_lag[2]; /* no receiver: each timeslot's status lag behind the fetch, as learned, s */
+    uint32_t gaps;    /* no receiver: TS1 slots left to the modem's own idle for an idle inbound AT */
 } rdof_t3hat_stats_t;
 
 size_t rdof_t3hat_size(void);
@@ -141,6 +142,10 @@ bool rdof_t3hat_next(rdof_t3hat_t *h, double now, int64_t k_min, int64_t *k, dou
 /* Whether the CACH before trunk slot k starts the modem's short LC cycle: DMR_SHORTLC goes before slot k's write.
  * Alone that isn't known: true every 4th slot, and after one not written on the next (until rdof_t3hat_slc_wrote). */
 bool rdof_t3hat_lc_start(const rdof_t3hat_t *h, int64_t k);
+/* No receiver: whether slot k goes unwritten, so the modem airs its own idle and the inbound AT in the CACH reads idle
+ * (tier3-hat.md 3.7): a TS1 slot the controller wants the AT idle for (at 0), whose burst is an Aloha or idle
+ * (filler), not aborting, every second TS1 slot. */
+bool rdof_t3hat_gap(rdof_t3hat_t *h, int64_t k, int at, bool aborting, bool filler);
 /* Whether DMR_ABORT for slot k's timeslot goes just before its write (that timeslot ran behind); true once. */
 bool rdof_t3hat_abort(rdof_t3hat_t *h, int64_t k);
 /* Slot k's burst written at now, lead before its air time. */

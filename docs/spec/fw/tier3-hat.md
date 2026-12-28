@@ -145,6 +145,14 @@ receiver's own latency.
 
   A bench job that took the modem 0.3 to 0.6 s after a repeater got it back failed the same way, every time; the job
   now sets it idle and waits for its transmitter to go off first, as a start does.
+- **H17, a full-size board's AT.** The modem builds each CACH itself, and its AT reads busy while the other timeslot's
+  queue holds a burst (E4). A full-size board needs its bursts queued 210-260 ms ahead to air on their slot, so TS1's
+  queue never empties, and the inbound AT reads busy in nearly every frame of the control channel, whatever the site
+  wants: 97 of 99 CACH busy on air at the usual leads, and busy at every lead from 110 to 280 ms. A radio that waits
+  for an idle inbound before it sends a request (as 361-4 has it) then never sends one. A TS1 slot left unwritten
+  empties that queue, so the modem's own idle burst goes out there and the CACH before the next TS2 reads idle: with
+  every second TS1 Aloha left unwritten, 164 of 164 such CACH read idle on air, and a radio that waits for an idle
+  inbound registered and called at once.
 
 ### 2.2 Expected
 
@@ -310,8 +318,8 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
   new grid.
 - **A status that lags the fetch** (H16). Each timeslot's lag behind the fetch is learned and taken off the bounds
   that timeslot's status gives. Bursts written after a flush or skip that still read a slot pair off move it 30 ms a
-  pair (later if late, earlier if early); three flushes for a queue too deep, none on its slot in between, move it
-  30 ms later, and the depth allowed grows with it. A host's own backlog clears with one flush and changes nothing.
+  pair (later if late, earlier if early); three flushes for a queue too deep within 3 s move it 30 ms later
+  (bursts on their slot between them don't count: such a board alternates the two), and the depth allowed grows with it. A host's own backlog clears with one flush and changes nothing.
   The difference between the two timeslots' lags is learned; what they share can't be told without a receiver, so the
   site's view of when each slot airs can be up to 25 ms off on such a board, every burst still on its slot. The report
   line gives each lag: `its status lags TS1 N ms, TS2 N ms`.
@@ -348,7 +356,13 @@ receiver did. The writes (3.3), the leads and the flushes (3.4) are the same.
 - **A modem that fails.** No status for 1.5 s counts as unkeyed. Not keyed for 4 s (it started over, or its
   settings are gone), the site sets it up again and places its slots anew, and a call going on then ends. A modem whose
   port goes away ends `rdofradio` with an error; its service starts it again.
-- **The AT** in the report is worked out from what was queued, not heard.
+- **The inbound AT** (H17). The modem sets the AT in its own CACH, busy while TS1's queue holds a burst. So every
+  second TS1 slot that would carry only an Aloha or idle, when the controller wants the inbound AT idle, is left
+  unwritten (`rdof_t3hat_gap`): the modem's own idle goes out there, its TS1 queue is empty when it builds the next
+  CACH, and that CACH's AT reads idle. Never a slot whose CACH starts a short LC cycle, or a timeslot's write after a
+  flush. A radio then hears an idle inbound at least every 120 ms; the control channel airs half as many Alohas, every
+  answer and grant still sent. The report line counts them: `N left for the AT`. The AT in the report is worked out
+  from what was queued, not heard.
 
 With a receiver open all the same (a bench) but no `sdr` in the site's settings, the site still runs on the modem
 alone, and what the receiver hears of the carrier only checks it: `a receiver heard N of ours: N off the slot the

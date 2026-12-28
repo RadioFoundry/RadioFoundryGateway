@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "rdof/duplex.h"
+#include "rdof/fec.h"
 #include "rdof/hblink.h"
 #include "rdof/hbpeer.h"
 #include "rdof/mmdvm.h"
@@ -2223,8 +2224,18 @@ static void hat_report_content(void)
     memset(&H.rf, 0, sizeof H.rf);
 }
 
-/* trunk slot k to the modem, lead s before its air time; T.mu held */
-static void hat_write(int64_t k, double now, double lead)
+/* An Aloha or idle burst: what a TS1 slot left to the modem's own idle (rdof_t3hat_gap) would carry. */
+static bool hat_filler(uint8_t control, const uint8_t burst[RDOF_BURST_BYTES])
+{
+    uint8_t b[12];
+    if ((control & 0x0F) == RDOF_DT_IDLE)
+        return true;
+    return (control & 0x0F) == RDOF_DT_CSBK && rdof_bptc196_decode(burst, b) && (b[0] & 0x3F) == 25; /* C_ALOHA */
+}
+
+/* trunk slot k to the modem, lead s before its air time; at_want the controller's AT for the CACH it sets; T.mu
+ * held */
+static void hat_write(int64_t k, double now, double lead, int at_want)
 {
     uint8_t burst[RDOF_BURST_BYTES], control = 0;
     int at = -1;
@@ -2237,6 +2248,9 @@ static void hat_write(int64_t k, double now, double lead)
         rdof_duplex_idle(H.cc, burst);
         control = RDOF_SYNC_DATA | 9;
     }
+    const bool aborting = rdof_t3hat_abort(H.h, k);
+    if (HAT_ALONE && rdof_t3hat_gap(H.h, k, at_want, aborting, hat_filler(control, burst)))
+        return; /* the modem's own idle there: its TS1 queue empty, the inbound AT idle */
     hat_tally(&H.sent[k & 1], burst);
     if (H.io.mark && (control & 0x4F) == (RDOF_SYNC_DATA | 9)) /* each idle its own: which slot it aired on is heard */
         rdof_duplex_idle_mark(H.cc, (uint32_t)k * 0x9E3779B1u, burst);
@@ -2259,7 +2273,7 @@ static void hat_write(int64_t k, double now, double lead)
             }
         }
     }
-    if (rdof_t3hat_abort(H.h, k)) { /* its timeslot ran behind: the write after this empties its queue first */
+    if (aborting) { /* its timeslot ran behind: the write after this empties its queue first */
         const uint8_t ts = (uint8_t)((k & 1) + 1);
         hat_frame(RDOF_MMDVM_DMR_ABORT, &ts, 1);
     }
@@ -2441,7 +2455,7 @@ static void *hat_writer(void *arg)
             const int at = rdof_t3unit_at(T.u, k - 2);
             const double lead = rdof_t3hat_lead(H.h, at > 0);
             if (now >= air - lead) {
-                hat_write(k, now, air - now);
+                hat_write(k, now, air - now, at);
                 H.k_next = k + 1;
             }
         }
@@ -2675,10 +2689,10 @@ static void hat_poll(double now)
     rdof_t3hat_stats_t s;
     rdof_t3hat_stats(H.h, &s);
     const rdof_t3hat_stats_t *l = &H.last;
-    char lag_note[64] = "";
+    char lag_note[96] = "";
     if (s.alone)
-        snprintf(lag_note, sizeof lag_note, "; its status lags TS1 %.0f ms, TS2 %.0f ms", s.ts_lag[0] * 1e3,
-                 s.ts_lag[1] * 1e3);
+        snprintf(lag_note, sizeof lag_note, "; its status lags TS1 %.0f ms, TS2 %.0f ms; %u left for the AT",
+                 s.ts_lag[0] * 1e3, s.ts_lag[1] * 1e3, s.gaps - l->gaps);
     tsay("carrier 1 (modem): %u written, %u on their slot, %u late, %u early, %u lost, %u skipped, %u its own; "
          "%u heard out, %u in; write to air %.1f-%.1f ms; its clock %+.2f ppm; AT busy %u of %u, as the controller's "
          "%u of %u%s",

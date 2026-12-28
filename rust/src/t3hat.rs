@@ -59,6 +59,9 @@ const TS_LAG_MIN_S: f64 = -0.06;
 const TS_LAG_MAX_S: f64 = 0.18;
 const DEEP_N: u32 = 3; // flushes for a queue too deep within DEEP_S that lengthen the lag
 const DEEP_S: f64 = 3.0;
+/// No receiver: every this many TS1 slots, one that carries only an Aloha or idle while the controller wants its
+/// inbound AT idle is left unwritten (tier3-hat.md 3.7).
+const AT_GAP_EVERY: i64 = 2;
 
 // events (rdof_t3hat_event)
 pub const EV_WRITE: c_int = 1; // k, ts; v: written at, lead, air time
@@ -130,6 +133,7 @@ pub struct Stats {
     pub chk_min: f64,
     pub chk_max: f64,
     pub ts_lag: [f64; 2], // no receiver: each timeslot's status lag behind the fetch, as learned, s
+    pub gaps: u32,        // no receiver: TS1 slots left to the modem's own idle for an idle inbound AT (gap())
 }
 
 #[derive(Clone, Copy)]
@@ -247,6 +251,7 @@ pub struct Hat {
     slc_v: [[u8; 9]; SLCQ],
     slc_i: usize,
     lc_k: i64, // no receiver: the cycle (k % 4 == 0) whose short LC was written last, -1 none
+    gap_k: i64, // no receiver: the last slot left unwritten for the AT (asked again until its air time), -1 none
     // inbound bursts placed by the receiver: trunk slot, burst
     inb_k: [i64; INB],
     inb_b: [[u8; BURST]; INB],
@@ -308,6 +313,7 @@ impl Hat {
             slc_v: [[0; 9]; SLCQ],
             slc_i: 0,
             lc_k: -1,
+            gap_k: -1,
             inb_k: [-1; INB],
             inb_b: [[0; BURST]; INB],
             inb_i: 0,
@@ -1122,6 +1128,25 @@ impl Hat {
         self.placed && self.lc_phase >= 0 && (k - self.d - self.lc_phase).rem_euclid(4) == 0
     }
 
+    /// No receiver: whether slot k goes unwritten, so the modem airs its own idle there. A board that needs its
+    /// bursts queued well ahead always holds one in TS1's queue when it builds the CACH, so the inbound AT it sends
+    /// reads busy; an empty queue there sends it idle (tier3-hat.md 3.7). Only a TS1 slot the controller wants the AT
+    /// idle for (`at` 0) whose burst is an Aloha or idle (`filler`), not a short LC cycle's start or an abort's,
+    /// every AT_GAP_EVERY TS1 slots.
+    pub fn gap(&mut self, k: i64, at: c_int, aborting: bool, filler: bool) -> bool {
+        if !alone!(self) || !self.placed || at != 0 || aborting || !filler || k & 1 != 0 {
+            return false;
+        }
+        if (k >> 1).rem_euclid(AT_GAP_EVERY) != 1 % AT_GAP_EVERY || self.lc_start(k) {
+            return false;
+        }
+        if k != self.gap_k {
+            self.gap_k = k;
+            self.st.gaps += 1;
+        }
+        true
+    }
+
     /// Whether DMR_ABORT for slot k's timeslot goes just before its write (that timeslot ran behind): true once.
     pub fn abort(&mut self, k: i64) -> bool {
         let ts = (k & 1) as usize;
@@ -1876,6 +1901,11 @@ pub unsafe extern "C" fn rdof_t3hat_next(h: *mut Hat, now: f64, k_min: i64, k: *
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3hat_lc_start(h: *const Hat, k: i64) -> bool {
     (*h).lc_start(k)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hat_gap(h: *mut Hat, k: i64, at: c_int, aborting: bool, filler: bool) -> bool {
+    (*h).gap(k, at, aborting, filler)
 }
 
 #[no_mangle]
@@ -3028,6 +3058,33 @@ mod tests {
             h.too_deep(1, 100.0 + f64::from(i) * (DEEP_S / 2.0 + 0.1));
         }
         assert_eq!(h.ts_lag, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn alone_at_gaps() {
+        // alone, a TS1 Aloha the controller wants the AT idle for goes unwritten every second TS1 slot, never the
+        // one whose CACH starts a short LC cycle; nothing else ever does
+        let mut h = Hat::new(0.132, 0.161);
+        h.set_alone();
+        h.placed = true;
+        let mut gaps = vec![];
+        for k in 1000..1016i64 {
+            if k.rem_euclid(4) == 0 {
+                h.lc_k = k; // the short LC written before the cycle's first slot
+            }
+            assert!(!h.lc_start(k) || k.rem_euclid(4) == 0);
+            assert!(!h.gap(k, 1, false, true) && !h.gap(k, 0, true, true) && !h.gap(k, 0, false, false), "{k}");
+            if h.gap(k, 0, false, true) {
+                gaps.push(k);
+            }
+        }
+        assert_eq!(gaps, [1002, 1006, 1010, 1014]);
+        assert!(h.gap(1014, 0, false, true), "asked again until its air time");
+        assert_eq!(h.st.gaps, 4);
+        // with a receiver, never
+        let mut h = Hat::new(0.132, 0.161);
+        h.placed = true;
+        assert!((1000..1016).all(|k| !h.gap(k, 0, false, true)));
     }
 
     #[test]
