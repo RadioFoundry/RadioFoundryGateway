@@ -38,6 +38,8 @@ const SETUP_WAIT_MS: i64 = 1500;
 const DYNAMIC_MS: i64 = 900_000;
 /// The master answers a TG 4000 key-up with a private call from 4000 to its source ("unlinked") within this.
 const UNLINK_ANSWER_MS: i64 = 15_000;
+/// A stream down on the slot a talkgroup was just moved from is the old slot's, not a static there.
+const MOVE_SETTLE_MS: i64 = 3000;
 /// One DMRD of a key-up this often.
 const KEY_GAP_MS: i64 = 60;
 const UNLINK_TG: u32 = 4000;
@@ -365,6 +367,8 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
             && t.keyed_slot != s
             && t.keyed_ms != 0
             && now - t.keyed_ms < DYNAMIC_MS
+            && now - t.keyed_ms >= MOVE_SETTLE_MS
+            && new
             && t.fixed != s
         {
             // down on a slot the site didn't key: a static there, so the site's dynamic on the other comes down
@@ -701,11 +705,11 @@ unsafe fn tg_tick(u: *mut Unit) {
         }
         let i = tg_find(b, g);
         let t = i.map(|i| b.tgs[i]).unwrap_or_default();
-        // the master's timer runs from the last call keyed here, not from what it sends
+        // the master's timer runs from the last call keyed here, not from what it sends. One down on a slot the site
+        // didn't key (fixed) may be a static there or a dynamic left from before a restart, timing out unseen: it's
+        // keyed on that slot as well (harmless on a static)
         let live = t.keyed_ms != 0 && (b.renew_ms == 0 || now - t.keyed_ms < b.renew_ms.min(DYNAMIC_MS));
-        // static at the master: nothing to key while it's heard
-        let fixed = t.fixed != 0 && now - t.heard_ms < DYNAMIC_MS;
-        if live || fixed {
+        if live {
             continue;
         }
         let s = slot_for(b, Some(g), now);

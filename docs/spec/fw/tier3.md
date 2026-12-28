@@ -1602,9 +1602,10 @@ other party isn't here; never an all call or packet data) goes up as DMRD on a s
   down twice. When that slot is busy (a call up or down on it in the last second), the call stays on the site (`no
   slot` in the status, a log line).
 - A new talkgroup, or a private call: the free slot with fewer talkgroups on it.
-- A talkgroup the master sends down on a slot the site didn't key is static there: its calls go up on that slot,
-  the site doesn't key it while it's heard within the master's dynamic timer, and the site's dynamic on the other
-  slot is dropped (TG 4000 on that slot; the slot's other talkgroups are keyed again).
+- A talkgroup the master sends down on a slot the site didn't key is taken as on that slot: its calls go up there,
+  and the site's dynamic on the other slot is dropped (TG 4000 on that slot; the slot's other talkgroups are keyed
+  again). It may be a static there or a dynamic left from before a restart, whose timer runs out unseen; so the site
+  keys it on that slot too, and again each `renew_s` (harmless on a static).
 
 **Down.** A group call for a talkgroup in `wide_tg` that the site carries (its radios' subscriptions, `static_tg`)
 is granted as a network call, as one from the MQTT network is; a private call to a radio registered here as an
