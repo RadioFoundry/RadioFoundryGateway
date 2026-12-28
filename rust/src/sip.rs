@@ -529,6 +529,7 @@ struct Call {
     answered: bool,
     bye_after: bool, // a 200 that comes after our CANCEL: ACK then BYE
     rang: bool,      // Ev::Ringing given
+    caller: [u8; 16], // our caller's own number (an MS's ID), NUL-padded: the From display name and the PAI (UAC)
 }
 
 impl Default for Call {
@@ -551,6 +552,7 @@ impl Default for Call {
             answered: false,
             bye_after: false,
             rang: false,
+            caller: [0; 16],
         }
     }
 }
@@ -847,8 +849,10 @@ impl Ua {
         self.rand()
     }
 
-    /// Calls number (digits) at the server's domain. False: a call in hand already.
-    pub fn invite(&mut self, number: &[u8], out: Send) -> bool {
+    /// Calls number (digits) at the server's domain for caller (an MS's ID as digits; empty: the account alone): it
+    /// goes in the From's display name and a P-Asserted-Identity, which a server that trusts us shows as the caller
+    /// (RFC 3325). False: a call in hand already.
+    pub fn invite(&mut self, number: &[u8], caller: &[u8], out: Send) -> bool {
         if self.call.state != C_IDLE {
             return false;
         }
@@ -857,7 +861,11 @@ impl Ua {
         let (a, b) = (self.rand(), self.rand());
         w.hex(a).hex(b).s(b"@").ip(self.acct.local.ip);
         set(&mut c.call_id, w.bytes());
+        set(&mut c.caller, &caller[..caller.len().min(15)]);
         let mut w = W::new();
+        if !caller.is_empty() {
+            w.s(b"\"").s(z(&c.caller)).s(b"\" ");
+        }
         self.aor(&mut w);
         let t = self.new_tag();
         w.s(b";tag=").hex(t);
@@ -892,6 +900,11 @@ impl Ua {
         w.s(b"\r\nCall-ID: ").s(z(&self.call.call_id)).s(b"\r\nCSeq: ").digits(self.call.cseq);
         w.s(b" INVITE\r\n");
         self.contact(&mut w);
+        let caller = self.call.caller;
+        if caller[0] != 0 {
+            w.s(b"P-Asserted-Identity: \"").s(z(&caller)).s(b"\" <sip:").s(z(&caller)).s(b"@");
+            w.s(z(&self.acct.domain)).s(b">\r\n");
+        }
         w.s(b"Allow: INVITE, ACK, CANCEL, BYE, OPTIONS\r\n");
         if let Some((c, proxy)) = chal {
             if !self.auth(&mut w, c, proxy, b"INVITE", z(&uri)) {
@@ -1369,7 +1382,7 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         run(|o| ua.rx(r.as_bytes(), SRV, 1100, o));
         assert_eq!(ua.next_ev(), Some(Ev::Registered(true)));
         assert_eq!(ua.public(), Some(Addr { ip: 0xCB00_7105, port: 1037 }));
-        let out = run(|o| assert!(ua.invite(b"5550123", o)));
+        let out = run(|o| assert!(ua.invite(b"5550123", b"", o)));
         let m = Msg::parse(&out[0]).unwrap();
         assert_eq!(m.header(b"contact").unwrap(), b"<sip:site1@203.0.113.5:1037>");
         let body = std::str::from_utf8(m.body).unwrap();
@@ -1426,10 +1439,32 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         assert!(!ua.registered());
     }
 
+    /// A call for an MS carries its ID as the From's display name and a P-Asserted-Identity, the challenged INVITE
+    /// again too; with no caller, neither.
+    #[test]
+    fn a_call_names_its_caller() {
+        let mut ua = Ua::new(acct(), 3);
+        let out = run(|o| assert!(ua.invite(b"5550123", b"3100001", o)));
+        let pai = b"\"3100001\" <sip:3100001@sip.example.com>";
+        for inv in [out[0].clone(), {
+            let chal = "Proxy-Authenticate: Digest realm=\"sip.example.com\", nonce=\"z\"\r\n";
+            run(|o| ua.rx(&resp(&out[0], "407 Proxy Authentication Required", chal, ""), SRV, 10, o))[1].clone()
+        }] {
+            let m = Msg::parse(&inv).unwrap();
+            assert!(m.header(b"from").unwrap().starts_with(b"\"3100001\" <sip:site1@sip.example.com>;tag="));
+            assert_eq!(m.header(b"p-asserted-identity").unwrap(), &pai[..]);
+        }
+        let mut ua = Ua::new(acct(), 3);
+        let out = run(|o| assert!(ua.invite(b"5550123", b"", o)));
+        let m = Msg::parse(&out[0]).unwrap();
+        assert!(m.header(b"from").unwrap().starts_with(b"<sip:site1@"));
+        assert!(m.header(b"p-asserted-identity").is_none());
+    }
+
     #[test]
     fn places_a_call() {
         let mut ua = Ua::new(acct(), 3);
-        let out = run(|o| assert!(ua.invite(b"5550123", o)));
+        let out = run(|o| assert!(ua.invite(b"5550123", b"", o)));
         let inv = &out[0];
         let m = Msg::parse(inv).unwrap();
         assert_eq!(m.uri, b"sip:5550123@sip.example.com");
@@ -1475,14 +1510,14 @@ To: {}\r\nCall-ID: {}\r\nCSeq: 1 BYE\r\n\r\n",
     #[test]
     fn busy_and_cancel() {
         let mut ua = Ua::new(acct(), 5);
-        let out = run(|o| assert!(ua.invite(b"5550199", o)));
+        let out = run(|o| assert!(ua.invite(b"5550199", b"", o)));
         let inv = out[0].clone();
         let out = run(|o| ua.rx(&resp(&inv, "486 Busy Here", "", ""), SRV, 10, o));
         assert_eq!(Msg::parse(&out[0]).unwrap().method, b"ACK");
         assert_eq!(ua.next_ev(), Some(Ev::Failed(486)));
         assert!(ua.idle());
         // cancelled while it rings: CANCEL, the 487 ACKed, no event
-        let out = run(|o| assert!(ua.invite(b"5550199", o)));
+        let out = run(|o| assert!(ua.invite(b"5550199", b"", o)));
         let inv = out[0].clone();
         run(|o| ua.rx(&resp(&inv, "180 Ringing", "", ""), SRV, 10, o));
         assert_eq!(ua.next_ev(), Some(Ev::Ringing));

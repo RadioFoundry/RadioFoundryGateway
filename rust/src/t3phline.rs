@@ -13,7 +13,7 @@ use super::*;
 use crate::ffi::{RDOF_DT_VOICE, RDOF_DT_VOICE_LC_HEADER, RDOF_DT_VOICE_SYNC};
 use crate::g711;
 use crate::layer2::rdof_voice_burst;
-use crate::sip::{self, Addr, Ev, Media, Ua};
+use crate::sip::{self, Addr, Ev, Media, Ua, W};
 use crate::vocoder::{Ambe3000, Out as VOut, Vocoder, FRAME_BYTES, SAMPLES};
 
 // the application's sockets (rdof_t3unit_io_t udp, rdof_t3unit_phone_rx)
@@ -469,7 +469,9 @@ pub unsafe fn event(u: *mut Unit, e: &Event) {
                 t3::rdof_t3_phone_progress((*u).site, e.r#ref, t3::LINE_REJECTED, w, now);
                 return;
             }
-            (*l).ua.invite(digits, &mut sip_out(u));
+            let mut id = W::new();
+            id.digits(e.src);
+            (*l).ua.invite(digits, id.bytes(), &mut sip_out(u));
             (*l).call = Call { on: true, r: e.r#ref, ms: e.src, ch: -1, outbound: true, ..Default::default() };
             (*l).n.calls_out += 1;
             log(u, |o| {
