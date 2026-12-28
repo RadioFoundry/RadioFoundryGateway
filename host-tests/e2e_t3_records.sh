@@ -3,9 +3,10 @@
 # SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 # No RF, no network: a trunked site with --state-dir keeps its registrations through a restart (tier3.md 6.2). Two
 # simulated MSs register and the site writes its <node>.records.json; the site restarts with a third MS and reads the
-# two back, with their registration times, leaving out a record that has expired and a line that isn't one. A
-# directory of its own only its group can write in is made 0700 and used, a link to one of its own too; one anyone
-# can write in (as /tmp), or a link to it, isn't. Two sites in one directory each keep their own file.
+# two back, with their registration times and a radio's talkgroup list, leaving out a record that has expired, a list
+# with no record and a line that isn't one. A directory of its own only its group can write in is made 0700 and used,
+# a link to one of its own too; one anyone can write in (as /tmp), or a link to it, isn't. Two sites in one directory
+# each keep their own file.
 #
 #   sh host-tests/e2e_t3_records.sh <dir with rdofradio>
 set -u
@@ -30,12 +31,17 @@ echo '{"id":1000009,"at":"2020-01-01T00:00:00.000Z","exp":"2020-01-01T04:00:00.0
     >> "$S/t3rec.records.json"
 echo '{"id":1000008,"at":"2026-01-02T03:04:05.000Z","exp":"2099-01-01T00:00:00.000Z","how":"register","tg":[9],"sub":9}' \
     >> "$S/t3rec.records.json"
+echo '{"list":1000008,"sub":[9,91],"dgna":[]}' >> "$S/t3rec.records.json"
+echo '{"list":1000007,"sub":[92],"dgna":[]}' >> "$S/t3rec.records.json"
 echo 'not a record' >> "$S/t3rec.records.json"
 reg1=$(grep '"id":1000001,' "$S/t3rec.records.json" | sed -n 's/.*"reg":"\([^"]*\)".*/\1/p')
 case $reg1 in 20[2-9]*) ;; *) echo "FAIL: no registration time written: '$reg1'"; fail=1 ;; esac
 "$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000001 --state-dir "$S" --seconds 4 > "$D/b.log" 2>&1
-grep -q "tier3: 3 registrations from $S/t3rec.records.json" "$D/b.log" ||
-    { echo "FAIL: the records not read back (three, the expired one left out)"; fail=1; }
+grep -q "tier3: 3 registrations (1 with a talkgroup list) from $S/t3rec.records.json" "$D/b.log" ||
+    { echo "FAIL: the records not read back (three, the expired one left out; one list, none for no record)"; fail=1; }
+grep -q '^{"list":1000008,"sub":\[9,91,0,0,0,0,0\],' "$S/t3rec.records.json" ||
+    { echo "FAIL: 1000008's talkgroup list not kept through the restart"; fail=1; }
+grep -q '"list":1000007,' "$S/t3rec.records.json" && { echo "FAIL: a list with no record kept"; fail=1; }
 grep -q "tier3: records file: " "$D/b.log" || { echo "FAIL: the bad line not said"; fail=1; }
 for id in 1000001 1000002 3000001; do
     grep -q "\"id\":$id," "$S/t3rec.records.json" || { echo "FAIL: $id not kept"; fail=1; }

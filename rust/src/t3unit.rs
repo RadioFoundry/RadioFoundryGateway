@@ -2819,12 +2819,63 @@ pub unsafe extern "C" fn rdof_t3unit_records(
             }
         }
     }
+    // the talkgroup lists after the records they belong to (tier3.md 3.17): this file only, not the network's
+    for i in 0..t3::TGLISTS {
+        if let Some((ms, sub, dgna)) = (*(*u).site).tgl_saved(i) {
+            let len = list_json(ms, &sub, &dgna, &mut j);
+            line(ctx, cp(&j), len);
+            n += 1;
+        }
+    }
     n
 }
 
-/// A line of the records file into the site (an expired record is left out). Then rdof_t3unit_tick.
+/// A list line of the records file: {"list":MS,"sub":[...],"dgna":[...]}.
+fn list_json(ms: u32, sub: &[u32], dgna: &[u32], j: &mut [u8]) -> usize {
+    let mut o = Out::new(j);
+    o.bytes(b"{\"list\":");
+    o.int(i64::from(ms), 0);
+    for (k, l) in [(&b",\"sub\":["[..], sub), (&b"],\"dgna\":["[..], dgna)] {
+        o.bytes(k);
+        for (i, &tg) in l.iter().enumerate() {
+            if i > 0 {
+                o.byte(b',');
+            }
+            o.int(i64::from(tg), 0);
+        }
+    }
+    o.bytes(b"]}");
+    o.n
+}
+
+/// The numbers of the array after key in a list line, into out; None when the key or its array is missing.
+fn list_nums(t: &[u8], key: &[u8], out: &mut [u32]) -> Option<usize> {
+    let at = t.windows(key.len()).position(|w| w == key)? + key.len();
+    let end = at + t[at..].iter().position(|&c| c == b']')?;
+    let mut n = 0;
+    for v in t[at..end].split(|&c| c == b',').filter(|v| !v.is_empty()) {
+        let x = core::str::from_utf8(v).ok()?.trim().parse::<u32>().ok()?;
+        if n < out.len() {
+            out[n] = x;
+            n += 1;
+        }
+    }
+    Some(n)
+}
+
+/// A line of the records file into the site: a record (an expired one is left out), or a talkgroup list after its
+/// record. Then rdof_t3unit_tick.
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_record_line(u: *mut Unit, text: *const c_char, len: usize) -> bool {
+    let t = core::slice::from_raw_parts(text.cast::<u8>(), len);
+    if let Some(rest) = t.strip_prefix(b"{\"list\":") {
+        let ms = rest.iter().take_while(|c| c.is_ascii_digit()).fold(0u64, |a, &c| a * 10 + u64::from(c - b'0'));
+        let (mut sub, mut dgna) = ([0u32; t3::LIST_TGS], [0u32; t3::DGNA_TGS]);
+        let (Some(ns), Some(nd)) = (list_nums(t, b"\"sub\":[", &mut sub), list_nums(t, b"\"dgna\":[", &mut dgna)) else {
+            return false;
+        };
+        return ms <= u64::from(u32::MAX) && (*(*u).site).tgl_restore(ms as u32, &sub[..ns], &dgna[..nd]);
+    }
     record_load(u, b"records file", text, len)
 }
 

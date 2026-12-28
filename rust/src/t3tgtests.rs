@@ -114,6 +114,34 @@ fn registration_with_a_talkgroup_list() {
     assert_eq!((air.site.radio_for(11), air.site.radio_for(500), air.site.radio_for(0)), (Some(1001), None, Some(1001)));
 }
 
+/// A restart keeps a radio's talkgroup list: the records file carries it (tgl_saved), and it comes back after the
+/// radio's record (tgl_restore), less what the policy no longer allows.
+#[test]
+fn talkgroup_list_kept_across_a_restart() {
+    let mut s = site_with(|_| {});
+    tgs_to_99(&mut s);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG])], T0);
+    let now = air.now();
+    assert!(air.ms[0].register_list(&[TG, 10, 11], now));
+    tscc_csbks(&mut air, &mut log, 3000);
+    let saved: Vec<_> = (0..TGLISTS).filter_map(|i| air.site.tgl_saved(i)).collect();
+    assert_eq!(saved.len(), 1);
+    let (id, sub, dgna) = saved[0];
+    assert_eq!((id, &sub[..3]), (1001, &[TG, 10, 11][..]));
+
+    let mut s2 = site_with(|_| {});
+    tgs_to_99(&mut s2);
+    assert!(!s2.tgl_restore(1001, &sub, &dgna), "no record yet: not kept");
+    let mut air2 = Air::new(&mut s2, [ms(1001, &[TG])], T0);
+    register_all(&mut air2, &mut log);
+    assert!(air2.site.tgl_restore(1001, &[TG, 10, 500, 11], &dgna));
+    air2.run(100, &mut log.f());
+    assert_eq!(air2.site.tg_lists(1001).0, [TG, 10, 0, 11, 0, 0, 0], "500 isn't allowed: left out");
+    assert_eq!(air2.site.radio_for(11), Some(1001));
+    assert!(subs(air2.site).contains(&10) && subs(air2.site).contains(&11));
+}
+
 /// 6.4.4.1.13.2: some talkgroups refused, an ADRNULL among those sent: its bit 0, and 0 for the positions a
 /// one-block list doesn't carry (B.3.2: three addresses).
 #[test]
