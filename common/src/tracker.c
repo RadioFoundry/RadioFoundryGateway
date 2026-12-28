@@ -24,6 +24,10 @@ static bool late_entry_fid(int fid)
 }
 
 #define CSBK_BSDWNACT 0x38
+/* Outbound CSBKs only a Tier III control channel sends (TS 102 361-4 Annex B.1): their carrier is trunked */
+#define T3_C_ALOHA 0x19
+#define T3_C_BCAST 0x28
+#define TRUNKED_SECONDS 10.0 /* a carrier stays trunked this long after its last Aloha or broadcast */
 
 static const char *csbk_desc(int opcode)
 {
@@ -36,6 +40,16 @@ static const char *csbk_desc(int opcode)
     case 0x20: return "Call Alert Ack";
     case 0x24: return "Radio Check";
     case 0x27: return "Call Emergency";
+    default: return NULL;
+    }
+}
+
+/* the same opcodes on a Tier III carrier (FID 0) */
+static const char *t3_csbk_desc(int opcode)
+{
+    switch (opcode) {
+    case 0x1F: return "Random Access Request";
+    case 0x20: return "Acknowledgment";
     default: return NULL;
     }
 }
@@ -517,6 +531,9 @@ static void on_csbk(rdof_tracker_t *tr, const rdof_burst_t *b, rdof_slot_state_t
     rdof_decode_csbk(b->burst, &c);
     if (!c.crc_ok || (c.fid == 0 && c.opcode == CSBK_BSDWNACT))
         return;
+    if (c.fid == 0 && (c.opcode == T3_C_ALOHA || c.opcode == T3_C_BCAST))
+        tr->trunked_at = t;
+    const bool trunked = tr->trunked_at != 0 && t - tr->trunked_at < TRUNKED_SECONDS;
     const uint8_t *d = c.raw;
     uint32_t a = rdof_be24(d + 4), z = rdof_be24(d + 7), src, dst;
     bool group = false;
@@ -543,8 +560,9 @@ static void on_csbk(rdof_tracker_t *tr, const rdof_burst_t *b, rdof_slot_state_t
     f.errors = b->sync_errors;
     f.rssi = burst_rssi(tr, b);
     emit_frame(tr, &f);
-    const char *desc = (c.fid == 0x00 || c.fid == 0x10) ? csbk_desc(c.opcode) : NULL;
-    if (c.opcode == 0x24 && desc)
+    const char *desc = trunked ? (c.fid == 0x00 ? t3_csbk_desc(c.opcode) : NULL)
+                               : (c.fid == 0x00 || c.fid == 0x10) ? csbk_desc(c.opcode) : NULL;
+    if (c.opcode == 0x24 && desc && !trunked)
         desc = d[3] == 0x80 ? "Radio Check" : "Radio Check Ack"; /* a request, or the radio's answer */
     if (!desc)
         return;
@@ -664,6 +682,8 @@ void rdof_tracker_blind(rdof_tracker_t *tr, double dt)
         if (tr->slots[i].call.active)
             tr->slots[i].call.last += dt;
     tr->last_activity += dt;
+    if (tr->trunked_at != 0)
+        tr->trunked_at += dt;
 }
 
 void rdof_tracker_tick(rdof_tracker_t *tr, double t)
