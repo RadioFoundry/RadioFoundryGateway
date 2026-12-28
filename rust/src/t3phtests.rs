@@ -203,7 +203,8 @@ fn line_calls_ms_foacsu_and_refusals() {
     assert_eq!((f.r#ref, f.reason), (r, R_MSAWAY));
 }
 
-/// A busy MS: a call from the line is refused busy; one in a phone call can't dial again.
+/// A busy MS: a call from the line is refused busy (in an individual call, or a group call it made); one in a phone
+/// call can't dial again.
 #[test]
 fn busy_both_ways() {
     let mut s = site_with(|_| {});
@@ -212,6 +213,15 @@ fn busy_both_ways() {
     register_all(&mut air, &mut log);
     let now = air.now();
     air.ms[0].act(t3ms::DO_PRIVATE, 1002, 6000, 0, now);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD));
+    let r = air.site.phone_call(1002);
+    air.run(100, &mut log.f());
+    let f = log.phone_op(PH_FAILED).unwrap();
+    assert_eq!((f.r#ref, f.reason, f.why), (r, R_CALLED_PARTY_BUSY, WHY_BUSY));
+    assert!(air.until(9000, &mut log.f(), |a| a.ms.iter().all(|m| m.state() == t3ms::IDLE)));
+    // a group call's caller is on its payload channel too, through the hang: busy, not a C_AHOY it can't hear
+    let now = air.now();
+    air.ms[1].act(t3ms::DO_GROUP, TG, 2000, 0, now);
     assert!(air.until(3000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD));
     let r = air.site.phone_call(1002);
     air.run(100, &mut log.f());
