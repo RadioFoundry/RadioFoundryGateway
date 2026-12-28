@@ -172,7 +172,8 @@ A `tier3` app in the settings file makes `rdofradio` a DMR Tier III trunked site
   ([raspberry-pi.md](raspberry-pi.md), "A Tier III site").
 - `--state-dir DIR` keeps the site's registrations through a restart (`records.json`) and its cache of settings from the
   network's manager. With no network it's the only place the registrations are kept: `--state-dir /tmp/rdofradio`
-  keeps them until the host reboots.
+  keeps them until the host reboots. rdofradio makes the directory (mode 0700); one already there is used only when
+  it's the service user's alone.
 - `--config FILE --sim-air N` runs the site with no radio: N simulated radios on a simulated air. `--air-ms N` adds
   N simulated radios beside the real ones on a device.
 - It needs cargo: a build with `-DRDOF_TIER3=OFF`, or without cargo, has no trunked site.
