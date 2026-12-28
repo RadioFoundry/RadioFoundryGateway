@@ -84,10 +84,12 @@ fn token(ms: u32, max: u32, secs: fn(u32) -> u32) -> u32 {
 }
 
 /// CallTimer_Parms (table 7.70): T_EMERG_TIMER (9), T_PACKET_TIMER (5) in Parms 1, T_MS-MS_TIMER (12) and
-/// T_MS-LINE_TIMER (12) in Parms 2. Packet and line timers 0: the MS's own (the site sets none).
-pub fn call_timers(reg: bool, backoff: u8, syscode: u16, emergency_ms: u32, call_ms: u32) -> Bcast {
+/// T_MS-LINE_TIMER (12) in Parms 2. The packet timer 0: the MS's own (the site sets none); the line timer 0 too
+/// (line_ms 0) unless the site has phone calls (t3phone.rs).
+pub fn call_timers(reg: bool, backoff: u8, syscode: u16, emergency_ms: u32, call_ms: u32, line_ms: u32) -> Bcast {
     let p1 = token(emergency_ms, 510, emerg_secs) << 5;
-    let p2 = token(call_ms, 4094, msms_secs) << 12;
+    let line = if line_ms == 0 { 0 } else { token(line_ms, 4094, msms_secs) };
+    let p2 = token(call_ms, 4094, msms_secs) << 12 | line;
     Bcast { lb: true, ann: BC_CALL_TIMERS, parms1: p1 as u16, reg, backoff, syscode, parms2: p2 }
 }
 
@@ -268,7 +270,8 @@ impl Site {
         }
         if self.cfg.call_timers_ms > 0 && now >= self.bc.next_timers_ms {
             self.bc.next_timers_ms = now + self.cfg.call_timers_ms as i64;
-            let b = call_timers(reg, bo, sc, self.cfg.emergency_call_ms, self.cfg.call_ms);
+            let line = if self.cfg.phone != 0 { self.cfg.line_ms } else { 0 };
+            let b = call_timers(reg, bo, sc, self.cfg.emergency_call_ms, self.cfg.call_ms, line);
             return Some((b.encode(), DT_CSBK, None));
         }
         let nn = self.nneighbors;
@@ -523,7 +526,7 @@ mod tests {
         assert_eq!(token(300_000, 510, emerg_secs), 32); // 3.5 min + 3 x 30 s
         assert_eq!(token(0, 4094, msms_secs), 4095);
         assert_eq!(token(500, 4094, msms_secs), 1);
-        let b = Bcast::decode(&call_timers(true, 2, 0x1234, 300_000, 180_000).encode()).unwrap();
+        let b = Bcast::decode(&call_timers(true, 2, 0x1234, 300_000, 180_000, 0).encode()).unwrap();
         assert_eq!(b.ann, BC_CALL_TIMERS);
         assert_eq!(call_timers_of(&b), (Some(300), Some(180)));
         assert_eq!(b.parms1 & 31, 0, "packet timer: the MS's");

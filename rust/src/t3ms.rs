@@ -271,6 +271,9 @@ pub struct Ms {
     pd_leave: bool, // single item: back to the TSCC after the response goes
     // talkgroup lists
     reg_list: Blocks, // the subscription list a DO_REGISTER with F_LIST uploads
+    dial_out: Blocks, // the digits a phone call (dial) uploads when the C_AHOY from PSTNI asks (BCD, table 6.41)
+    dial_pn: u8,      // their Pad_Nibble
+    dial_n: u8,       // how many: the Proxy Flag is 1 for 21 to 44
     reg_info: u8,     // the Response_Info of the last registration's C_ACK
     dgna: [u32; 16],  // the talkgroups DGNA gave it (fifteen by address, the sixteenth by alias)
     dgna_n: u32,
@@ -368,6 +371,15 @@ impl Ms {
         self.actions[self.nact] = Action { what, flags, arg, talk_ms, at_ms };
         self.nact += 1;
         true
+    }
+
+    /// A phone call (361-4 6.6.2.1.2): C_RAND to PSTNI, the digits (0-9, *, #; 1 to 44) uploaded when the site asks,
+    /// then it talks talk_ms as on any individual call. False when the digits aren't a dial string or its queue is
+    /// full.
+    pub fn dial(&mut self, digits: &[u8], talk_ms: u32, at_ms: i64) -> bool {
+        let Some((b, pn)) = crate::t3site::bcd_blocks(digits) else { return false };
+        (self.dial_out, self.dial_pn, self.dial_n) = (b, pn, digits.len() as u8);
+        self.act(DO_PRIVATE, PSTNI, talk_ms, 0, at_ms)
     }
 
     /// A status delivery (361-4 6.6.6.1.2) to an MS or, with group, a talkgroup; 126 is the emergency alarm.
@@ -708,7 +720,7 @@ impl Ms {
                 service_kind: SK_IND_VOICE,
                 target: a.arg,
                 source: self.id,
-                ..Default::default()
+                proxy: a.arg == PSTNI && self.dial_n > 20, // table 6.40: 21 to 44 digits, two UDTs
             },
             DO_DUPLEX => Rand {
                 service_options: emergency,
@@ -1632,6 +1644,10 @@ impl Ms {
                 Some(DO_DATA)
             }
             (SUPLI, SK_IND_VOICE) => Some(DO_PRIVATE), // 6.4.13.1: its call's supplementary data
+            // 6.6.2.2.4 table 6.41: its phone call's digits; from PSTNI otherwise, a call from the line to it
+            (PSTNI, SK_IND_VOICE) if self.has_cur && self.cur.what == DO_PRIVATE && self.cur.arg == PSTNI => {
+                Some(DO_PRIVATE)
+            }
             (SUPLI, SK_TG_VOICE) => Some(DO_GROUP),
             (SUPLI, SK_IND_PD | SK_TG_PD) => Some(DO_DATA), // a data call's (6.4.13.0: voice or data)
             (SUPLI, SK_IND_UDT | SK_TG_UDT) => Some(DO_SDM), // short data's, before SDMI's (6.6.4.5)
@@ -1671,6 +1687,20 @@ impl Ms {
                     let mut d = [0u8; 10];
                     d[..4].copy_from_slice(&if ipadv { self.adv_ip } else { self.ip_dst }.to_be_bytes());
                     (h, Blocks::of(&d, 1).unwrap_or_default())
+                }
+                _ if a.source == PSTNI => {
+                    // table 6.35: to PSTNI, UDT_Format BCD, Supplementary_Flag 1; the digits in the dialed order (B.3.3)
+                    let h = UdtHead {
+                        op: OP_UDTHU,
+                        format: FMT_BCD,
+                        pad_nibble: self.dial_pn,
+                        target: PSTNI,
+                        source: self.id,
+                        blocks: self.dial_out.n,
+                        sf: true,
+                        ..Default::default()
+                    };
+                    (h, self.dial_out)
                 }
                 _ if a.source == SUPLI => {
                     // 6.4.13.1 table 6.30: to SUPLI, SF 1, A 0, G/I the call's; the format prearranged
@@ -2401,6 +2431,11 @@ pub unsafe extern "C" fn rdof_t3ms_set_poll(ms: *mut Ms, format: u8, data: *cons
 }
 
 /// Supplementary user data for its voice calls (6.4.13; len 0: none). False when it's over 46 octets.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3ms_dial(ms: *mut Ms, digits: *const u8, len: usize, talk_ms: u32, at_ms: i64) -> bool {
+    !digits.is_null() && (*ms).dial(core::slice::from_raw_parts(digits, len), talk_ms, at_ms)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3ms_set_supp(ms: *mut Ms, data: *const u8, len: usize) -> bool {
     let d = (!data.is_null() && len > 0).then(|| core::slice::from_raw_parts(data, len));
