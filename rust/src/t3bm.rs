@@ -219,6 +219,11 @@ fn pin_of(b: &Bm, tg: u32) -> u8 {
     b.pins.iter().chain(b.statics.iter()).find(|p| p.0 == tg && tg != 0).map_or(0, |p| p.1)
 }
 
+/// Whether tg is a static of the login on slot s (a talkgroup can be static on both).
+fn pinned_on(b: &Bm, tg: u32, s: u8) -> bool {
+    b.pins.iter().chain(b.statics.iter()).any(|p| p.0 == tg && tg != 0 && p.1 == s)
+}
+
 /// A talkgroup's slot at the master: a static's, else the one it was last on (keyed or heard). 0: none.
 fn tg_slot(b: &Bm, tg: u32) -> u8 {
     match pin_of(b, tg) {
@@ -363,9 +368,10 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
     if x.group {
         let i = tg_entry(b, x.dst);
         let pin = pin_of(b, x.dst);
-        let t = &mut b.tgs[i];
         let s = x.slot as u8;
-        if pin != 0 && s != pin && t.stray_done != s && t.stray == 0 {
+        let pinned_here = pinned_on(b, x.dst, s);
+        let t = &mut b.tgs[i];
+        if pin != 0 && !pinned_here && t.stray_done != s && t.stray == 0 {
             // pinned to the other slot: a dynamic here (keyed before a restart, or by hand) doubles it
             t.stray = s;
             log(u, |o| {
@@ -938,30 +944,53 @@ pub unsafe extern "C" fn rdof_t3unit_bm_statics_wait(u: *mut Unit) {
     (*bm(u)).statics_hold_ms = (*u).now_ms + STATICS_HOLD_MS;
 }
 
-/// The staticSubscriptions of a device profile: (talkgroup, slot), slots 1 and 2 only, and how many past the room.
-/// None: no such array.
+/// What a device profile carries with no key-up: its staticSubscriptions, clusters and timedSubscriptions, each
+/// (talkgroup, slot) on slot 1 or 2, and an autoStatic talkgroup on both; and how many past the room. None: no
+/// staticSubscriptions (not a profile).
 fn statics_of(t: &[u8]) -> Option<([(u32, u8); BM_STATICS], usize)> {
-    const KEY: &[u8] = b"\"staticSubscriptions\"";
-    let at = t.windows(KEY.len()).position(|w| w == KEY)? + KEY.len();
+    let (mut out, mut n, mut more) = ([(0u32, 0u8); BM_STATICS], 0, 0);
+    let mut add = |tg: u64, slot: u64| {
+        if tg == 0 || tg > u64::from(u32::MAX) || !(1..=2).contains(&slot) || out[..n].contains(&(tg as u32, slot as u8)) {
+            return;
+        }
+        if n == BM_STATICS {
+            more += 1;
+            return;
+        }
+        out[n] = (tg as u32, slot as u8);
+        n += 1;
+    };
+    // what the master carries to the login with no key-up: its statics, the clusters it's in, the timed ones
+    let mut any = false;
+    for key in [&b"\"staticSubscriptions\""[..], b"\"clusters\"", b"\"timedSubscriptions\""] {
+        let Some(list) = array_of(t, key) else { continue };
+        any |= key == b"\"staticSubscriptions\"";
+        for obj in list.split(|&c| c == b'}') {
+            if let (Some(tg), Some(slot)) = (field_num(obj, b"\"talkgroup\""), field_num(obj, b"\"slot\"")) {
+                add(tg, slot);
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    // an autoStatic talkgroup (a number, not null): static on whichever slot it's used on
+    if let Some(tg) = field_num(t, b"\"autoStatic\"") {
+        add(tg, 1);
+        add(tg, 2);
+    }
+    Some((out, more))
+}
+
+/// The text inside the array after key ("key": [ ... ]), up to its first ']'. None: no such array.
+fn array_of<'a>(t: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let at = t.windows(key.len()).position(|w| w == key)? + key.len();
     let open = at + t[at..].iter().position(|&c| c == b'[')?;
     if t[at..open].iter().any(|&c| !(c == b':' || c.is_ascii_whitespace())) {
         return None;
     }
     let close = open + t[open..].iter().position(|&c| c == b']')?;
-    let (mut out, mut n, mut more) = ([(0u32, 0u8); BM_STATICS], 0, 0);
-    for obj in t[open + 1..close].split(|&c| c == b'}') {
-        let (Some(tg), Some(slot)) = (field_num(obj, b"\"talkgroup\""), field_num(obj, b"\"slot\"")) else { continue };
-        if tg == 0 || tg > u64::from(u32::MAX) || !(1..=2).contains(&slot) {
-            continue;
-        }
-        if n == BM_STATICS {
-            more += 1;
-            continue;
-        }
-        out[n] = (tg as u32, slot as u8);
-        n += 1;
-    }
-    Some((out, more))
+    Some(&t[open + 1..close])
 }
 
 /// The number after key in an object's text: "key": 12 or "key": "12".
