@@ -723,6 +723,50 @@ fn power_save_wake_frames() {
     assert_eq!(air.ms[0].inbox().map(|(h, _, _)| h.source), Some(1002), "the poll's answer");
 }
 
+/// A short LC on air 1 slot early to 3 late (a modem whose CACH cycle isn't known): what waits for the wake frame, a
+/// C_AHOY and a group grant, still goes inside the frame the sleeping MS counts.
+#[test]
+fn power_save_with_a_late_short_lc() {
+    for late in -1..=3 {
+        let mut s = site_with(|c| c.power_save = 3);
+        s.set_slc_late(4);
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1])], T0);
+        air.ms[1].set_power_save(2);
+        air.ms[1].set_slc_late(late);
+        let now = air.now();
+        for (i, m) in air.ms.iter_mut().enumerate() {
+            m.act(t3ms::DO_REGISTER, TG, 0, 0, now + 100 * i as i64);
+        }
+        assert!(air.until(30_000, &mut log.f(), |a| a.ms.iter().all(|m| m.status().registered != 0)));
+        let (rq, off) = air.ms[1].power_save();
+        assert!(rq == 2 && off != 0);
+        for n in 1..=12 {
+            air.run(4000 + 130 * i64::from(n), &mut log.f()); // asleep; the next at another place in the cycle
+            let now = air.now();
+            if n % 2 == 0 {
+                air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+            } else {
+                air.ms[0].act_status(9, false, 1002, now);
+            }
+            let mut first = None;
+            assert!(air.until(12_000, &mut log.f(), |a| {
+                let o = a.last;
+                if first.is_none() && a.k & 1 == 1 && o.tscc_dt == DT_CSBK {
+                    let to = Ahoy::decode(&o.tscc_pdu).map(|x| x.target);
+                    let g = Grant::decode(&o.tscc_pdu).map(|g| g.target);
+                    if to == Some(1002) || g == Some(TG) {
+                        first = Some(a.k - 1);
+                    }
+                }
+                a.ms[0].status().calls_done == n
+            }));
+            let k = first.expect("sent to it");
+            assert!(ps_wake(k - late, rq, off), "late {late}, {n}: slot {k} not in its frame");
+        }
+    }
+}
+
 /// Power save and group calls (6.4.7.1: a transaction to a sleeping "group of MSs shall be queued on the TSCC until
 /// the designated power save frame"): the call to a talkgroup whose members sleep waits for their wake frame, so its
 /// first grant reaches them. With no wait (services.power_save_group_hold_s 0, as for a call from another site), the

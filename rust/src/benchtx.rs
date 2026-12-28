@@ -28,6 +28,8 @@ const REPLY_S: f64 = 1.0;
 const TRIES: c_int = 3;
 const NODES: usize = 400;
 const POLL_S: f64 = 0.1;
+const ROOM: c_int = 2;
+const FRESH_S: f64 = 0.5;
 const TAIL_S: f64 = 1.5;
 const LATE_S: f64 = 0.5;
 const HEARD_S: f64 = 0.4;
@@ -212,6 +214,8 @@ pub struct RdofBenchtx {
     pub nodes: [JNode; NODES],
     pub strbuf: [c_char; 8192],
     pub lead_s: f64,
+    pub room_at: f64,
+    pub room: c_int,
 }
 
 #[no_mangle]
@@ -471,6 +475,8 @@ fn on_status(t: &mut RdofBenchtx, st: &RdofMmdvmStatus, now: f64) {
     let tx = st.transmitting != 0;
     t.answers += 1;
     t.st_space = st.space;
+    t.room = st.space;
+    t.room_at = now;
     if !t.keyed && !t.tailing && !tx && st.space > t.idle_space {
         t.idle_space = st.space;
     }
@@ -983,6 +989,19 @@ fn setup_tick(t: &mut RdofBenchtx, now: f64) {
     }
 }
 
+/// max_key_s reached with bursts left: the job ends there. Keyed again, it would go out with a hole in it.
+fn key_time_out(t: &mut RdofBenchtx, now: f64) {
+    unkey(t, c"max_key", now);
+    stop(t, Some(b"refused"), b"the key time ran out (max_key_s)", now);
+}
+
+/// The modem has no room for the next burst: it sends slower than the clock says (a transmit stream that stalled on a
+/// busy host stays behind). Handed over anyway, its queue fills and it refuses one. One with a small buffer, or that
+/// doesn't answer GET_STATUS, goes by the clock alone.
+fn modem_behind(t: &RdofBenchtx, now: f64) -> bool {
+    t.keyed && t.st_seen && t.idle_space > ROOM + LEAD as c_int && t.room <= ROOM && now - t.room_at < FRESH_S
+}
+
 #[no_mangle]
 pub extern "C" fn rdof_benchtx_tick(t: &mut RdofBenchtx, now: f64) {
     if t.state == DONE {
@@ -1004,12 +1023,12 @@ pub extern "C" fn rdof_benchtx_tick(t: &mut RdofBenchtx, now: f64) {
         return request(t, now);
     }
     if t.keyed && t.air_free - t.key_start > t.max_key_s + 1e-9 {
-        return unkey(t, c"max_key", now);
+        return key_time_out(t, now);
     }
     watch(t, now);
-    while t.qn != 0 && t.air_free - now < LEAD * BURST_S {
+    while t.qn != 0 && t.air_free - now < LEAD * BURST_S && !modem_behind(t, now) {
         if t.keyed && t.air_free + BURST_S - t.key_start > t.max_key_s + 1e-9 {
-            return unkey(t, c"max_key", now);
+            return key_time_out(t, now);
         }
         let it = t.q[t.qh as usize % QUEUE];
         if !t.keyed {
@@ -1056,6 +1075,7 @@ pub extern "C" fn rdof_benchtx_tick(t: &mut RdofBenchtx, now: f64) {
         t.qn -= 1;
         t.air_free = if t.air_free > now { t.air_free } else { now } + BURST_S;
         t.key_bursts += 1;
+        t.room -= 1;
         t.sent += 1;
     }
     if t.keyed && t.qn == 0 && now >= t.air_free {

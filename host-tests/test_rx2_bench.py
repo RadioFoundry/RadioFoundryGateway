@@ -152,6 +152,14 @@ try:
         check((n >= 15 and r.returncode == 0) if want else n == 0, "rfgbench dmr-bursts --rx-port %d: %d bursts, "
               "exit %d: %s" % (port, n, r.returncode, r.stderr[-300:]))
 
+    # a channel re-pointed while its carrier sends: none of that carrier's bursts count for where it points now
+    stale = 0
+    for _ in range(12):
+        out = b.ask({"op": "bursts", "freq": F2, "rx_port": 1, "seconds": 0.3})[0]
+        check("done" in out[-1], "a short watch: %s" % json.dumps(out[-1])[:200])
+        stale += nbursts(out)
+    check(stale == 0, "port 1 at port 2's carrier, 12 tunes: %d bursts from before the tune" % stale)
+
     # both untuned after their requests
     time.sleep(0.5)
     info = b.ask({"op": "info"})[0][0]

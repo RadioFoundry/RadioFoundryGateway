@@ -255,7 +255,7 @@ device to a frequency) is a network option (§7.1), not a role.
 | `tx_delay_ms` | int | 100 | |
 | `rx_level`, `tx_level`, `cwid_level` | number | 50 | |
 | `rx_dc_offset`, `tx_dc_offset`, `dmr_delay` | int | 0 | |
-| `rx_offset_hz`, `tx_offset_hz` | int | 0 | |
+| `rx_offset_hz`, `tx_offset_hz` | int | 0 | added to the frequency the modem is tuned to, for its crystal's error. A `--tier3` site's modem takes the whole `mmdvm` block from the `--config` file |
 | `headers`, `terminators` | int | the kind's (hotspot 1 / 1, else 8 / 3) | |
 | `tuner` | `"modem"`, `"fixed"` or `{type, freq, settle_ms}` | the kind's | `rigctld` and `command` are refused (a host's) |
 | `rssi` | `[[raw, dBm], ...]` | none | up to 16 points |
@@ -529,8 +529,8 @@ code is the same (the TSCC's). The unit, named after the app, takes one of these
 - **On split radios.** Every carrier's `out` on its own split TX half (the TSCC's taking the CACH with each burst),
   and every `in` on the SDR, which sends nothing; or every `in` on a split RX half too, with no SDR. A radio is one
   carrier's TX or RX half.
-- **On a duplex MMDVM modem.** One carrier, its `out` on a modem that isn't a radio hotspot, and an SDR hearing its
-  `out` and `in` ([tier3-hat.md](tier3-hat.md)).
+- **On a duplex MMDVM modem.** One carrier, its `out` on a modem that isn't a radio hotspot. Its `in` is heard on an
+  SDR when one is listed (it hears the `out` too), else on the modem itself ([tier3-hat.md](tier3-hat.md)).
 
 ## 7. Networks
 
@@ -624,7 +624,7 @@ A trunked site (a `tier3` app named in `peer_ids`) logs in as one repeater, the 
 | `renew_s` | number, 0..3600 | 840 | key a wanted talkgroup again this long after the last call keyed on it here (0: never) |
 | `unlink_s` | number, 0..3600 | 120 | TG 4000 this long after the last call on a talkgroup no radio wants |
 | `announce` | bool | true | key a radio that registers from its ID on TG 9, so the master routes its private calls here |
-| `ts1_tg`, `ts2_tg` | [int], ≤ 16 | | talkgroups that always go on that slot of the login (the rest: the slot they were keyed or heard on, else the less used one) |
+| `ts1_tg`, `ts2_tg` | [int], ≤ 16 | | the login's static talkgroups at the master, on that slot: they always go on it, and a Tier III site never keys them (the rest: the slot they were keyed or heard on, else the less used one) |
 
 A device that transmits on a frequency of the network transmits on that one only (no roaming transceiver). `GET /api/config` shows the password, as it does MQTT's.
 

@@ -29,7 +29,7 @@ The setup access point is `radiofoundry-<suffix>` (format `"radiofoundry-%s"`), 
 
 | Method | Path | Built when | Request | Response | Side effects |
 |---|---|---|---|---|---|
-| GET | `/` | always | none | the page, gzipped (`Content-Encoding: gzip`, `text/html; charset=utf-8`): `index.html` with `CONFIG_RDOF_WEB_FULL` (default y), else `mini.html` | none |
+| GET | `/` | always | none | the page, gzipped (`Content-Encoding: gzip`, `text/html`): `index.html` with `CONFIG_RDOF_WEB_FULL` (default y), else `mini.html` | none |
 | GET | `/api/status` | always | none | `application/json`, `Cache-Control: no-store`, at most 6144 bytes (§3) | none |
 | GET | `/api/config` | always | `?download` (any value) adds `Content-Disposition: attachment; filename="<name>.json"` | `application/json`: `settings_export()`, the stored JSONC text with `wifi` and `ntp` added (§4) | none |
 | POST | `/api/config` | always | body: the settings JSON(C), 1 to 16384 bytes (`RDOF_WEBAPI_MAX_CONFIG`) | 200 `saved; restarting` | stores the settings in NVS, then restarts after 1 s (`web.c:restart_task`, `vTaskDelay(1000 ms)`) |
@@ -49,16 +49,17 @@ The setup access point is `radiofoundry-<suffix>` (format `"radiofoundry-%s"`), 
 | GET | `/api/rtl/regs` | `CONFIG_RDOF_SDR` | none | JSON (§7), or 404 `no dongle` | reads the tuner over I2C under the receiver lock |
 | GET, POST | `/api/lr2021/*`: `mem`, `capture` (GET); `hold`, `cmd`, `spi`, `seq`, `tx`, `txmode`, `packet`, `dmr_rx`, `wake` (POST) | `CONFIG_RDOF_LR2021_LAB`: the lab build only (the `lab` overlay; not in a released image) | lab endpoints for LR2021 experiments (`tools/lr2021_lab.py`); `hold` takes the chip from the SDR first; `txmode` keys through the board's bypass, `chunk=` sets the FIFO's top-up, `pll=RATE` sends FM by the PLL's word (int16 Hz a sample; `how=0` CPU-paced commands, `1` frames alone with BUSY timed, `2` SPI segmented transfers of `seg=`, `3` a DMA ring; `gap=`, `head=`) | see `web.c` | the chip's state; not for normal use |
 | POST | `/api/ota` | `CONFIG_RDOF_OTA` (default y) | body: the app image (`.bin`), any length | 200 `updated; restarting` | writes the next OTA partition, sets it to boot, restart after 1 s |
+| GET | `/lang/<code>.js` | a language pack is in the image (`CONFIG_RDOF_WEB_LANGS`) | none | the pack (§9, Languages), gzipped, sent from flash: `text/javascript; charset=utf-8`, `Content-Encoding: gzip`, `Cache-Control: no-cache` (the host tools: `no-store`); 404 for a language the image doesn't have | none |
 | any | `/api/bench/v1/*` | `CONFIG_RDOF_BENCH` | see [bench-api.md](../bench-api.md) | | |
 | GET | `/api/clock` | always (netclock) | none | JSON (§8.1) | none |
 | POST | `/api/time` | always (netclock) | `{"utc_ms": n}` | `{"applied": bool, "source": "<clock source>"}`; 400 if the body is too long | sets the clock from the browser when `1.6e12 < n < 4.1e12` (2020 to 2100) and no better source holds it |
 | GET | `/api/clock/settings` | always (netclock) | none | `{"servers": [...], "poll_s": n}` | none |
 | POST | `/api/clock/settings` | always (netclock) | the same object, or a string | the settings; 400 + error text | stores them (netclock's NVS namespace); takes effect at once |
-| GET | `/netclock.js` | always (netclock) | none | gzipped JS (`text/javascript; charset=utf-8`), `no-cache` | none |
+| GET | `/netclock.js` | always (netclock) | none | gzipped JS, `no-cache` | none |
 | GET | `/api/wifi` | always (wifilist) | none | JSON (§8.2) | none |
 | POST | `/api/wifi/networks` | always (wifilist) | 1 to 4096 bytes (§8.2) | the `/api/wifi` status; 400 + error text | stores the list (wifilist's NVS namespace), reconnects if the current network went |
 | POST | `/api/wifi/scan` | always (wifilist) | none | `{"scanning": true}` | starts a scan; results in `/api/wifi` `seen` |
-| GET | `/wifilist.js` | always (wifilist) | none | gzipped JS (`text/javascript; charset=utf-8`) | none |
+| GET | `/wifilist.js` | always (wifilist) | none | gzipped JS | none |
 
 The netclock and wifilist paths sit under `CONFIG_NETCLOCK_HTTP_BASE` / `CONFIG_WIFILIST_HTTP_BASE` (both default
 `/api`).
@@ -117,7 +118,7 @@ platform's own fields at that point (`web.c:fw_status`), then `settings_source` 
 | `roamer` | object | | the first radio (§3.2) | a radio is configured |
 | `roamers` | array | | every radio (§3.2), the first again included | 2 or more radios started |
 | `sdr` | object | | the SDR (§3.3) | the SDR role is configured |
-| `caps` | object | | what this server has, each a bool, always all twelve in this order: `ota` (`/api/ota`), `restart` (`/api/restart`), `wifi` (`/api/wifi*`, the Wi-Fi card), `tasks` (`/api/tasks`), `coredump` (`crash`, `/api/coredump`), `board_mem` (`heap_free`, `psram_free`, `memory`), `sys_mem` (`rss`, `rss_peak`, `mem_total`, `mem_avail`), `netclock` (`/api/clock*`), `os_clock` (`clock_os`), `links` (HBlink4 and MQTT), `settings` (`GET /api/config`, `/api/resolved`), `settings_edit` (`POST /api/config`). The firmware: everything but `sys_mem` and `os_clock`; `ota` with `CONFIG_RDOF_OTA`, `tasks` with the FreeRTOS run-time stats. The page takes a status without `caps` as the firmware with everything | always (last) |
+| `caps` | object | | what this server has, each a bool, always all fifteen in this order: `ota` (`/api/ota`), `restart` (`/api/restart`), `wifi` (`/api/wifi*`, the Wi-Fi card), `tasks` (`/api/tasks`), `coredump` (`crash`, `/api/coredump`), `board_mem` (`heap_free`, `psram_free`, `memory`), `sys_mem` (`rss`, `rss_peak`, `mem_total`, `mem_avail`), `netclock` (`/api/clock*`), `os_clock` (`clock_os`), `links` (HBlink4 and MQTT), `settings` (`GET /api/config`, `/api/resolved`), `settings_edit` (`POST /api/config`), `spectrum` (`/api/spectrum`), `crash` (a host tool's last exit, `/api/crash`), `trunk` (`/api/trunk`, the Trunked site tab). The firmware: everything but `sys_mem`, `os_clock`, `crash` and `trunk`; `ota` with `CONFIG_RDOF_OTA`, `tasks` with the FreeRTOS run-time stats. The page takes a status without `caps` as the firmware with everything | always (last) |
 
 A host tool's server (`hostweb/`) sends the same shared fields and, in place of the board's own: `version` `host`,
 `reset` `start` or `restart`, no `idf`, `crash`, `heap_free`, `psram_free`, `memory`, `wifi`, `ap_mode`, `ip`;
@@ -373,6 +374,47 @@ Sources: RF calls are the call trackers' JSON (the SDR's channels, `sdr_mqtt.c`;
 the transceiver's or repeater's `on_tx` start and end (`radio_task.c`, `rdof_lh_tx`). A bench retune's taps are left
 out. Not kept: the talker alias (the tracker doesn't decode it).
 
+## 7b. `GET /api/trunk` (host tools)
+
+A host tool running a trunked site (rdofradio with a `tier3` app, [tier3.md](tier3.md) §9.4) serves its view; the
+board never does (404). The status's `trunk` cap is set once a view exists. The tool rebuilds it once a second while
+the page asked in the last 10 s, else every 10 s. `Cache-Control: no-store`.
+
+```json
+{"now": 1767225600000, "regs": 2, "rand": 5, "collisions": 0, "grants": 1, "refused": 0, "queue": 0,
+ "carriers": [{"chan": 1, "out": 438750000, "in": 438250000, "tscc": true, "enabled": true}],
+ "radios": [{"id": 1234567, "tgs": [91], "sub": 91, "how": "register", "registered": 1767225590000,
+             "heard": 1767225599000, "expires": 1767239999000, "state": "talking", "carrier": 1, "slot": 2,
+             "peer": 91, "group": true}],
+ "radios_left_out": 0, "seq": 6,
+ "activity": [{"seq": 6, "t": 1767225599060, "what": "answer", "id": 1234567, "pdu": "grant", "after_ms": 60},
+              {"seq": 5, "t": 1767225599000, "what": "heard", "id": 1234567, "service": "group_voice", "to": 91,
+               "answer": "sent"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `now` | the site's clock, Unix ms; every time below is on it |
+| `regs`, `rand`, `collisions`, `grants`, `refused`, `queue` | registered MSs, C_RANDs decoded, random access collisions, calls granted, requests refused, requests queued now |
+| `carriers` | each carrier: `chan` (LCN), `out` and `in` (Hz), `tscc` (carries the control channel), `enabled` |
+| `radios` | the registered MSs, most recently heard first, at most 100: `id`, `tgs` (subscribed talkgroups), `sub` (the single subscription, absent with a list), `how` (`register`, `call`: implicit, from a call; `loaded`: from the record cache), `registered`, `heard`, `expires` (ms), `demanded` (asked to register again), `power_save`; `state` `idle` (on the control channel), `talking`, `call` (in an individual call or listening to the other party), `group` (following its talkgroup's call), `setup` (a call being set up); with a call `carrier` (1-based), `slot`, `peer` (the other party or the talkgroup) and `group` |
+| `radios_left_out` | registered MSs not listed (over 100, or past the document's size) |
+| `seq` | the newest activity entry's number |
+| `activity` | the last 128 entries, newest first: `seq`, `t` (ms), `what`, `id` (the MS) and per `what` the fields below |
+
+| `what` | Fields |
+|---|---|
+| `heard` | a C_RAND on the control channel: `service` (`registration`, `deregistration`, `group_voice`, `private_voice`, `private_data`, `group_data`, `private_udt`, `group_udt`, `udt_poll`, `status`, `divert`, `call_answer`, `duplex`, `supplementary`, `cancel`; else `kind`, the number), `to` (the target), for a registration `tg`, `no_tg` or `tg_list`; `answer` `sent` (an answer was queued), `own_slot` (granted at once in the control channel's slot), `none`; `note` `other_system` (a registration for another system's code, discarded) |
+| `answer` | the answer going out: `pdu` (`C_ACKD`, `C_NACKD`, `C_QACKD`, `C_WACKD`, `C_AHOY`, `grant`, `C_MOVE`; else `opcode`), `reason` (Reason_Code, 361-4 table 7.62, for the acknowledgments), `after_ms` (from the request) |
+| `register`, `deregister`, `expire`, `deny`, `refuse`, `auth_ok`, `auth_fail`, `auth_none` | a registration's result: `tg`, `reason` |
+| `grant` | `to`, `group`, `carrier`, `slot`, `late` (late entry), `net` (a call from the network) |
+| `queued`, `dequeued`, `dropped` | the queue: `to`, `group`, `reason` |
+| `refuse` | a request refused: `reason` |
+| `end` | a call's channel closed: `to`, `group`, `carrier`, `slot`, `why` (`hang`, `timer`, `disconnect`, `command`, `withdrawn`, `preempted`, `interrupted`) |
+
+The site keeps the activity as fixed 32-byte entries and writes the text only when the tool asks for a view; the
+document is at most 64 KB (`RDOF_HOSTWEB_TRUNK_MAX`).
+
 ## 8. Component endpoints
 
 ### 8.1 `GET /api/clock` (netclock, cap 12288)
@@ -406,23 +448,36 @@ its stored password; no `password`: keep it), or one network to add, `{"ssid", "
 
 | Page | Built when | Uses |
 |---|---|---|
-| `index.html` | `CONFIG_RDOF_WEB_FULL=y` (default) | `GET /api/status` every 2 s (its `caps` decide what the page shows and loads); `GET /api/lastheard?since=` every 2 s on Overview, Last heard and Radios, every 15 s on the others; `GET /api/tasks` and `POST /api/restart`, `DELETE /api/coredump` (buttons); nothing while the browser tab is hidden; `GET /api/spectrum?since=` every 400 ms while the SDR panel is shown and the tab is visible; `GET`/`POST /api/config` (the editor), `GET /api/config?download=1` (export); `GET /api/resolved`; `GET /api/log`; `GET /api/coredump` (a link by the crash row); `POST /api/ota`; `POST /api/selftest`; `POST /api/spike`; `/wifilist.js` and `/netclock.js`, which use `/api/wifi*`, `/api/clock*` and `/api/time` |
+| `index.html` | `CONFIG_RDOF_WEB_FULL=y` (default) | `GET /api/status` every 2 s (its `caps` decide what the page shows and loads); `GET /api/lastheard?since=` every 2 s on Overview, Last heard and Radios, every 15 s on the others; `GET /api/tasks` and `POST /api/restart`, `DELETE /api/coredump` (buttons); nothing while the browser tab is hidden; `GET /api/spectrum?since=` every 400 ms while the SDR panel is shown and the tab is visible; `GET /api/trunk` every second on Trunked site; `GET`/`POST /api/config` (the editor), `GET /api/config?download=1` (export); `GET /api/resolved`; `GET /api/log`; `GET /api/coredump` (a link by the crash row); `POST /api/ota`; `POST /api/selftest`; `POST /api/spike`; `/wifilist.js` and `/netclock.js`, which use `/api/wifi*`, `/api/clock*` and `/api/time` |
 | `mini.html` | `CONFIG_RDOF_WEB_FULL=n` | the last ten calls from `/api/lastheard` every 3 s; links to `/api/status`, `/api/resolved`, `/api/log`, `/api/coredump`, `/api/config?download`; the config editor (`GET`/`POST /api/config`); `/wifilist.js`, `/netclock.js` |
 
 The full page has a header (the board's name, a health pill counting problems and warnings, the board's UTC
-clock and uptime, and the language button) and six tabs, by URL hash:
+clock and uptime) and up to seven tabs, by URL hash:
 
 | Tab | Shows |
 |---|---|
 | Overview (`#overview`) | what's wrong (settings error, Wi-Fi, clock, a core dump, a dirty build, a radio not ready or its error, HBlink4 or MQTT down, dropped bursts, SDR front end errors, ring overflows, DSP load over 90%, MQTT drops, HBlink4 peers down), the board (runs, settings, Wi-Fi, clock, memory, uptime and reset, crash, build), a card a radio and the SDR, the active and last calls, and a card for each `/api/status` member the page doesn't know (shown as it comes) |
 | Last heard (`#heard`) | `/api/lastheard` as a table, newest first: when (relative; the UTC time on hover), RF or NET, from, to, slot, radio and channel, frequency and color code, length (counting while active), RSSI and BER, and data, CSBK, late entry, emergency, encrypted, lost; the active calls highlighted; filters All, RF, NET, Active |
 | Radios (`#radios`) | each radio in full (modem, kind, channel, heard and sending, modem requests, bursts, transceiver or repeater counters, jitter buffer, split, HBlink4 and SCTP, MQTT), the SDR in full (front end, receiving, samples, ppm, DSP load by stage, slot timing, MQTT, HBlink4), its channels (the busy ones highlighted) and the spectrum and waterfall; each with "More fields" for any status field not shown otherwise |
+| Trunked site (`#site`) | with the `trunk` cap only: the site's counts and carriers; the registered radios (ID, talkgroups, registered, last heard, state with the call's carrier and slot); the activity, newest first (requests heard, answers sent with their reason, registrations, grants, the queue, refusals, calls ended), filtered to registration or calls, or to one radio (select an ID) |
 | Network (`#network`) | the links (Wi-Fi, clock, each radio's HBlink4, SCTP and MQTT), the Wi-Fi networks (`/wifilist.js`), the clock (`/netclock.js`) |
 | Settings (`#settings`) | the settings editor with save, export, import and reload, and the settings as resolved |
 | Logs & maintenance (`#maint`) | the build, uptime, reset, memory, firmware update and restart, the crash (cause, backtrace, the core dump to download or erase), the SDR self-test and USB spike, the log (refresh, every 5 s), the tasks |
 
 Counts of trouble (errors, overflows, dropped, refused, ...) show orange when not zero, and what's down or failed red.
 Light and dark follow the browser's `prefers-color-scheme`. Below 640 px wide the less needed table columns go.
+
+**Languages.** The pages are in English. When the image carries language packs, the build (`tools/i18n.py`) puts a
+picker in the page after its heading: English, then each pack by its own name. Without one the page is the file as it
+is.
+
+- The choice is the browser's `localStorage.rdof_lang` (`en` by default), kept once its pack has loaded. The page
+  asks for `/lang/<code>.js` only when that language is picked or was kept. If it doesn't load, the page is in English.
+- A pack holds the catalog's text and the code that applies it, so a reader in English loads neither. It gives the
+  page and its scripts `window.rdofT(s)` (the translation, or `s`) and `window.rdofApplyLang()` (translate the static
+  text again), and sends `rdof-langchange` on `document` at each change of language. Picking English again puts the
+  English back.
+- Writing a catalog, the build options and the page's side: [translating.md](../../translating.md).
 
 What it shows follows `caps`: a tab, card, row or button for something the server doesn't have is hidden (a tab
 that goes is left for Overview), `/wifilist.js` and `/netclock.js` load only with `wifi` and `netclock`, the
@@ -431,18 +486,3 @@ settings editor is read only without `settings_edit` (it then says where the set
 
 The page uses only the endpoints above. It holds no state of its own beyond what the board returns. A rewrite that
 serves the same endpoints can serve the same page.
-
-### Language
-
-Both pages are bilingual: English is the source text, Chinese a layer switched at runtime. The header's button
-(`#langbtn`, `中` / `EN`) flips `localStorage.rdof_lang` (`en` default, `zh`) and calls `applyLang()`; the choice
-survives reloads, and `document.documentElement.lang` follows (`en` / `zh-CN`). Each page carries its own i18n core:
-a `ZH` dictionary keyed by the English string, `t(s)` (unknown strings come back unchanged), and `applyLang()`,
-which walks the text nodes and the `title` and `placeholder` attributes, keeps the original text in a WeakMap (so
-the nodes `render()` replaces can be collected) and restores them exactly on switching back. The core publishes
-`window.rdofT(s)` and `window.rdofApplyLang()` for the components and dispatches `rdof-langchange` on `document`,
-which makes `/wifilist.js` and `/netclock.js` re-render.
-
-Only display text is translated. Object keys, CSS classes, `data-*` values and API field names are not. Brand
-names (`HBlink4`, `MQTT`, `SCTP`, `RTL-SDR`, `LR2021`, `GNSS PPS`, `NTP`) and units (`MHz`, `dBm`, `ms`, `ppm`,
-`kB/s`, `s`) stay as they are.

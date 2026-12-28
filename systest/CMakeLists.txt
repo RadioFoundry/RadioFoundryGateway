@@ -27,6 +27,11 @@ foreach(f ${RADIOSIM_SRCS})
     endif()
 endforeach()
 
+# A checkout newer than radiofoundry.ref has the CRC in a file of its own
+if(EXISTS ${RF}/core/fec/crc16.c)
+    list(APPEND RADIOSIM_SRCS ${RF}/core/fec/crc16.c)
+endif()
+
 add_executable(radiosim ${RADIOSIM_SRCS})
 target_include_directories(radiosim PRIVATE ${RF}/core ${RF}/drivers ${RF}/hal ${RF}/tests/host/sim)
 set_target_properties(radiosim PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)

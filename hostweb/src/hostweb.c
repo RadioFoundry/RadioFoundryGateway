@@ -36,6 +36,9 @@
 #include "rdof/json.h"
 #include "rdof/lastheard.h"
 #include "rdof/webapi.h"
+#if RDOF_WEB_PACKS
+#include "rdof/webpacks.h"
+#endif
 
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -95,8 +98,13 @@ static struct {
     /* the program's update (rdof_hostweb_ota), under set_mu */
     rdof_hostweb_ota_t ota;
     bool have_ota;
+    /* a trunked site's view (rdof_hostweb_trunk): the last document, malloc'd at the first */
+    pthread_mutex_t tr_mu;
+    char *tr;
+    size_t tr_len;
+    atomic_llong tr_want_ms; /* mono ms: the page asked until then */
 } W = {.st_mu = PTHREAD_MUTEX_INITIALIZER, .log_mu = PTHREAD_MUTEX_INITIALIZER, .lh_mu = PTHREAD_MUTEX_INITIALIZER,
-       .set_mu = PTHREAD_MUTEX_INITIALIZER, .sp_mu = PTHREAD_MUTEX_INITIALIZER};
+       .set_mu = PTHREAD_MUTEX_INITIALIZER, .sp_mu = PTHREAD_MUTEX_INITIALIZER, .tr_mu = PTHREAD_MUTEX_INITIALIZER};
 
 static double mono_s(void)
 {
@@ -800,6 +808,49 @@ static void set_restart(void *ctx)
     s->restart(s->ctx);
 }
 
+/* ── a trunked site's view ─────────────────────────────────────────────────── */
+
+bool rdof_hostweb_trunk_wanted(void)
+{
+    if (!atomic_load(&W.running))
+        return false;
+    pthread_mutex_lock(&W.tr_mu);
+    const bool none = W.tr == NULL;
+    pthread_mutex_unlock(&W.tr_mu);
+    return none || (long long)(mono_s() * 1e3) < atomic_load(&W.tr_want_ms);
+}
+
+void rdof_hostweb_trunk(const char *json)
+{
+    if (!atomic_load(&W.running) || !json)
+        return;
+    const size_t n = strnlen(json, RDOF_HOSTWEB_TRUNK_MAX);
+    if (n == RDOF_HOSTWEB_TRUNK_MAX)
+        return; /* too long: cut, it wouldn't parse */
+    pthread_mutex_lock(&W.tr_mu);
+    if (!W.tr)
+        W.tr = malloc(RDOF_HOSTWEB_TRUNK_MAX);
+    if (W.tr) {
+        memcpy(W.tr, json, n + 1);
+        W.tr_len = n;
+    }
+    pthread_mutex_unlock(&W.tr_mu);
+}
+
+/* GET /api/trunk: the last document published; NULL none (or no memory) */
+static char *trunk_json(size_t *n)
+{
+    atomic_store(&W.tr_want_ms, (long long)(mono_s() * 1e3) + 10000);
+    char *out = NULL;
+    pthread_mutex_lock(&W.tr_mu);
+    if (W.tr && (out = malloc(W.tr_len + 1))) {
+        memcpy(out, W.tr, W.tr_len + 1);
+        *n = W.tr_len;
+    }
+    pthread_mutex_unlock(&W.tr_mu);
+    return out;
+}
+
 /* The platform for one request; set holds the tool's hooks meanwhile. */
 /* ── the spectrum ──────────────────────────────────────────────────────────── */
 
@@ -971,6 +1022,10 @@ static void platform(rdof_webapi_platform_t *p, rdof_hostweb_settings_t *set)
     if (W.have_st && W.st.spectrum)
         p->caps |= RDOF_WEBAPI_CAP_SPECTRUM;
     pthread_mutex_unlock(&W.st_mu);
+    pthread_mutex_lock(&W.tr_mu);
+    if (W.tr)
+        p->caps |= RDOF_WEBAPI_CAP_TRUNK;
+    pthread_mutex_unlock(&W.tr_mu);
     if (W.have_clk) {
         p->clock_json = clk_json;
         p->clock_set = clk_set;
@@ -1073,8 +1128,9 @@ static bool send_all(int fd, const void *p, size_t n)
     return true;
 }
 
-static void respond_with(int fd, int code, const char *type, const void *body, size_t n, const char *filename,
-                         bool head)
+/* encoding: the body's Content-Encoding, or NULL */
+static void respond_with(int fd, int code, const char *type, const char *encoding, const void *body, size_t n,
+                         const char *filename, bool head)
 {
     static const struct {
         int code;
@@ -1091,16 +1147,17 @@ static void respond_with(int fd, int code, const char *type, const void *body, s
         snprintf(disp, sizeof disp, "Content-Disposition: attachment; filename=\"%s\"\r\n", filename);
     char h[384];
     int hn = snprintf(h, sizeof h,
-                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
-                      "%sConnection: close\r\n\r\n",
-                      code, why, type, n, disp);
+                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%s%sContent-Length: %zu\r\n"
+                      "Cache-Control: no-store\r\n%sConnection: close\r\n\r\n",
+                      code, why, type, encoding ? "Content-Encoding: " : "", encoding ? encoding : "",
+                      encoding ? "\r\n" : "", n, disp);
     if (send_all(fd, h, (size_t)hn) && n && !head)
         send_all(fd, body, n);
 }
 
 static void respond(int fd, int code, const char *type, const void *body, size_t n)
 {
-    respond_with(fd, code, type, body, n, NULL, false);
+    respond_with(fd, code, type, NULL, body, n, NULL, false);
 }
 
 /* the first case-insensitive match of what in s (strcasestr is a GNU extension) */
@@ -1294,6 +1351,17 @@ static void serve(int fd)
         free(js);
         return;
     }
+    if (get && !strcmp(target, "/api/trunk")) {
+        drop_body(fd, (long)body_have, body_len);
+        size_t len = 0;
+        char *js = trunk_json(&len);
+        if (js)
+            respond_with(fd, 200, "application/json", NULL, js, len, NULL, head);
+        else
+            not_here(fd, target);
+        free(js);
+        return;
+    }
     if (!strcmp(target, "/api/crash") && W.exit_path && (get || !strcmp(method, "DELETE"))) {
         drop_body(fd, (long)body_have, body_len);
         if (!get) {
@@ -1304,7 +1372,7 @@ static void serve(int fd)
         size_t len = 0;
         char *b = exit_read(&len);
         if (b)
-            respond_with(fd, 200, "text/plain; charset=utf-8", b, len, NULL, head);
+            respond_with(fd, 200, "text/plain; charset=utf-8", NULL, b, len, NULL, head);
         else
             respond_str(fd, 404, "text/plain", "no exit recorded\n");
         free(b);
@@ -1336,7 +1404,7 @@ static void serve(int fd)
         }
         rdof_webapi_resp_t r;
         if (rdof_webapi_handle(&p, method, target, query, body, (size_t)body_len, &r)) {
-            respond_with(fd, r.status, r.type, r.body, r.len, r.filename, head);
+            respond_with(fd, r.status, r.type, NULL, r.body, r.len, r.filename, head);
             const bool restart = r.restart;
             rdof_webapi_done(&p, &r);
             if (restart)
@@ -1358,10 +1426,18 @@ static void serve(int fd)
         if (strcmp(a->path, target))
             continue;
         bool js = strstr(a->path, ".js") != NULL;
-        respond_with(fd, 200, js ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8", a->data, a->len, NULL,
-                     head);
+        respond_with(fd, 200, js ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8", NULL, a->data, a->len,
+                     NULL, head);
         return;
     }
+#if RDOF_WEB_PACKS
+    for (const rdof_web_pack_t *l = rdof_web_packs; l->path; l++) {
+        if (strcmp(l->path, target))
+            continue;
+        respond_with(fd, 200, "text/javascript; charset=utf-8", "gzip", l->gz, l->len, NULL, head);
+        return;
+    }
+#endif
     respond_str(fd, 404, "text/plain", "not found\n");
 }
 

@@ -168,7 +168,7 @@ A `tier3` app in the settings file makes `rdofradio` a DMR Tier III trunked site
 
 - On an SDR that transmits: `--config` with the site, as any settings file. Start from
   `config/examples/ham-tier3-site-*.json` ([config/examples/README.md](../config/examples/README.md)).
-- On a duplex MMDVM modem with an SDR hearing it: `--config` the host's settings, `--tier3` the site
+- On a duplex MMDVM modem, with or without an SDR hearing it: `--config` the host's settings, `--tier3` the site
   ([raspberry-pi.md](raspberry-pi.md), "A Tier III site").
 - `--state-dir DIR` keeps the site's cache of settings from the network's manager.
 - `--config FILE --sim-air N` runs the site with no radio: N simulated radios on a simulated air. `--air-ms N` adds

@@ -77,6 +77,17 @@ R2.5. The modem receives with the configured color code (SET_CONFIG). Where the 
 EMB, for late entry) it must match ours. *Basis: ETSI -1 5.2.1.4 note (another color code is co-channel
 interference); MMDVM.*
 
+R2.6. **Slot numbers through a re-key.** A radio takes its slot timing and numbers from the outbound and keeps them
+for a while after the outbound ends. So for 1 s after the modem's last burst, a radio's burst is labeled by that
+outbound's timing, as while keyed, and a key-up continues the same slots instead of starting new ones at TS1. Each
+burst labeled that way extends the 1 s, so a call that began in it keeps its slot. The timing is the one that was
+on air: samples the platform adds to or takes out of the transmit path after the unkey don't move it. A DMR_START 1
+that comes before the last burst of an unkey calls the unkey off. After that time, or on another transmit frequency
+than when the unkey was asked for, a key-up starts new slots at TS1. Slots set by UTC or a host's ALIGN stay where
+those put them.
+*Basis: ETSI -1 5.2.1.3 (MSs derive slot timing from the outbound); Design: a radio keying as the hang ended was
+repeated on the other slot. The SDR modem does this; an MMDVM board keeps its own timing.*
+
 ## 3. Activation, hang and deactivation (duplex)
 
 The states follow -1 G.2 and -2 5.1.1: the BS is **hibernating** (transmitter off) or **active** (keyed). Each slot

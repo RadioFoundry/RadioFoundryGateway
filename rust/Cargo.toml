@@ -25,6 +25,8 @@ default = ["legacy"]
 legacy = []
 p25 = []
 t3 = []
+# leaves out the site on a modem with no receiver (CMake's RDOF_T3_ALONE off: a Pluto's flash build)
+t3_no_alone = []
 tier3 = ["legacy", "t3"]
 # the bench's measure op (rdof/sdr/meas.h): meas the runner, power, fm and cal; meas_full adds acp, spurs, harmonics,
 # sweep and ramp, and the bench's specialized ops: the p25 mode and, with tier3, the site op

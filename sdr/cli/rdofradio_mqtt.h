@@ -40,7 +40,7 @@ typedef struct {
    digits of /etc/machine-id, else a hash of the host's name (RDOF_HWID in the environment, its first six
    characters, ahead of all). Two machines given the same settings stay two clients. */
 const char *rdofmq_hwid(void);
-/* Connects in the background. NULL: libmosquitto refused the options (said why). */
+/* Connects in the background, the host looked up there too (o's strings kept by the caller). NULL: libmosquitto refused the options (said why). */
 rdofmq_t *rdofmq_start(const rdofmq_opts_t *o);
 #define RDOFMQ_SUBS 32
 /* The topic filters to hold (QoS 0) besides subscribe: those no longer listed are dropped, new ones taken now,

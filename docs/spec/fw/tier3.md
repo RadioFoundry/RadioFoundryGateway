@@ -191,7 +191,9 @@ Carrier A TS2 when not a payload channel: idle bursts (4.8: the other slot may b
 - Requests whose REG_ADDR doesn't carry this site's C_SYScode are discarded (6.4.4.1.0).
 - A registration record holds: ID, time, expiry (`reg_hold_s`, default 4 h, refreshed by any PDU from the MS),
   subscribed talkgroup (single), talkgroups learned from its calls (up to 8, most recent first). Records survive a
-  restart (section 6.2).
+  restart (section 6.2). The network carries a record's subscription (and lists) while it lasts, and a talkgroup
+  learned from a call for 15 minutes after the site's last call to it (a master's dynamic timer): a radio that
+  called a talkgroup once doesn't keep it on the network for the 4 hours of its record.
 - De-registration is answered C_ACKD(Reg_Accepted) at once (6.4.6), then the record goes.
 - Implicit registration: a call request from an ID with no record makes one (4.10.2) when the policy allows the ID.
 - With `require_registration` (default true) Reg = 1, and service requests from unregistered IDs get
@@ -1587,11 +1589,15 @@ that, so the login's slots are virtual: a call goes up on whichever slot its tal
 
 **Up.** A call on a payload channel that goes beyond the site (a talkgroup in `wide_tg`, or a private call whose
 other party isn't here; never an all call or packet data) goes up as DMRD on a slot of the login:
-- A talkgroup keeps one slot: the one in `ts1_tg` / `ts2_tg` if it's pinned there, else the one it was last keyed
+- A talkgroup keeps one slot: the one in `ts1_tg` / `ts2_tg` if it's pinned there (a static of the login at the
+  master, which the site never keys: a key-up airs on the network), else the one it was last keyed
   or heard on. The master carries a dynamic talkgroup on the slot it was keyed on, and one keyed on both would come
   down twice. When that slot is busy (a call up or down on it in the last second), the call stays on the site (`no
   slot` in the status, a log line).
 - A new talkgroup, or a private call: the free slot with fewer talkgroups on it.
+- A talkgroup the master sends down on a slot the site didn't key is static there: its calls go up on that slot,
+  the site doesn't key it while it's heard within the master's dynamic timer, and the site's dynamic on the other
+  slot is dropped (TG 4000 on that slot; the slot's other talkgroups are keyed again).
 
 **Down.** A group call for a talkgroup in `wide_tg` that the site carries (its radios' subscriptions, `static_tg`)
 is granted as a network call, as one from the MQTT network is; a private call to a radio registered here as an
@@ -1632,7 +1638,7 @@ dropped, setups answered, activations, unlinks, and the talkgroups on each slot.
 
 Not built: packet data and short data through the master; ALS; a radio's late entry onto a slot whose talkgroup is
 already keyed. Tests: `host-tests/e2e_t3_bm.sh` (two sites on fakebm; the rules keep TG 2 and 9 off it),
-`e2e_t3_bm_mqtt.sh` (both networks), `e2e_t3_hat_bm.sh` (the duplex hotspot example).
+`e2e_t3_bm_mqtt.sh` (both networks), `e2e_t3_hat_bm.sh` (the duplex hotspot example, no SDR).
 
 **On the real master (2026-11-20, master 3102, a hotspot login with no static talkgroups, one simulated radio on a
 real radio ID, no RF).** The header-and-terminator key-up activates a dynamic talkgroup: TG 91's traffic came down
@@ -1752,7 +1758,9 @@ send instead of voice or idle (P_CLEAR, P_GRANT) if any.
 Events (`rdof_t3_event_t`, a tagged struct): `CH_OPEN` (ch, call: src, dst, group, kind, emergency, source rf/net,
 stream), `CH_CLOSE` (ch, why), `NET_PUBLISH_SETUP` (setup message), `NET_SUBS` (the talkgroup set changed),
 `RECORD` (write or delete a registration record), `ACTIVITY` (reg/grant/queue/setup event fields; `ACT_SUPP`, a
-supplementary service's result, 3.18), `NET_DROP` (a
+supplementary service's result, 3.18; `ACT_HEARD`, a C_RAND heard and whether an answer was queued; `ACT_ANSWER`, the
+answer going out with its reason and the slots since the request; these two only feed the web view, never the
+network), `NET_DROP` (a
 network stream won't be carried), `LOG` (a short text line).
 
 Capacities (compile-time constants, `rdof_t3_limits`): 1024 registration records, 8 talkgroups each, 8 payload
@@ -1792,8 +1800,17 @@ called about one slot plus the TX lead ahead of air: the controller decides a sl
 - packet data (3.16): data headers and blocks repeated the same way; the unit counts each message
   (`rdof_t3_rx_data`) and, when the site is a party, hands the bursts to its `data` hook instead of the uplink; the
   site's own data goes on the queue with `rdof_t3rf_data` (`rdof_t3rf_room` says how much fits);
-- network bursts for the channel's call (from the mqtt-net downlink, after a 240 ms prebuffer) queued the same way,
-  unless RF holds the channel;
+- network bursts for the channel's call (from the mqtt-net downlink or the BrandMeister login, after a 240 ms
+  prebuffer) queued the same way, unless RF holds the channel. Gaps never put an idle burst in a call, since the radio
+  ends the call there:
+  - a burst the network lost (its voice position skipped) goes out as silence in its place, so the superframe stays
+    whole (`net_filled`);
+  - a late burst (the queue runs dry mid stream) goes out as silence in its place, and the stream then runs a burst
+    behind, up to `RDOF_T3RF_NET_SHIFT_MAX` (480 ms); past that, the late burst is dropped when it comes
+    (`net_late`). While behind, with more than the prebuffer queued, a silent burst from the network is dropped to
+    catch up (`net_trimmed`);
+  - a stream that stays quiet gets `RDOF_T3RF_NET_GAP_MAX` silences (360 ms), then idle until its terminator or its
+    end;
 - an LC the layer makes itself (voice joined late from RF, with no header heard; network voice without an LC) has
   the call's addresses and its Service Options from `rdof_t3rf_ch_t.so`: Emergency (80h) for an emergency call,
   Broadcast (08h) for an all-call or a broadcast call (361-2 5.3.2.1, 5.3.3.1, table 7.11). The unit sets `so` from
@@ -1841,6 +1858,10 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
   (`rdof_mn_up_size`, `rdof_mn_down_size`), and reads it through accessors (`rdof_t3unit_cfg`, `_mc`, `_rf`,
   `_counts`, `_peers`, `_neighbors`, `_tg_policies`). `sdr/cli/rdofradio_t3.c` gives it libmosquitto, the clock and the device; the host tests give it an
   in-process broker (`host-tests/test_t3unit.c`).
+- The web view (`rdof_t3unit_web_json`, `rust/src/t3watch.rs`): the registered MSs and what each is doing
+  (`Site::radio_view`), and the last 128 activity entries kept as 32-byte records, written as JSON only when asked.
+  rdofradio built with the host web server publishes it as `GET /api/trunk`, the page's Trunked site tab
+  ([interfaces-http.md](interfaces-http.md) §7b).
 - `--config` with a `tier3` app: rdofradio opens the SDR full duplex for carrier A. The Tier III unit is the SDR
   modem's slot source (`rdof_sdrmodem_set_source`) and the modem stays keyed (`rdof_sdrmodem_hold_key`); the repeater
   still runs as the modem's client to set it up, its output shadowed by the source. What the SDR hears on carrier
@@ -1848,9 +1869,9 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
 - The trunk's slot k is the UTC slot number, floor(UTC ms / 30). Carrier A's modem slots are moved onto it by an even
   offset taken at the first slot the modem asks for (again if its slots restart), so the modem's TS1 is LCN 0. The
   carriers aren't slot-synchronized (`site_sync` 0: the payload warm-up).
-- `--tier3 FILE` with `--mmdvm PORT`: a one-carrier site out of a stock duplex MMDVM modem, an SDR receiver hearing
-  its out and in; the trunk's slots follow the modem's own clock, placed by when each burst is written (inside the
-  lead windows that set each CACH's AT), the modem keyed once by a write and held by `GET_STATUS` every 250 ms
+- `--tier3 FILE` with `--mmdvm PORT`: a one-carrier site out of a duplex MMDVM modem, alone or with an
+  SDR receiver hearing its out and in; the trunk's slots follow the modem's own clock, placed by when each burst is written (inside the
+  lead windows that set each CACH's AT), the modem keyed once by a write and held by `GET_STATUS`
   ([tier3-hat.md](tier3-hat.md)).
 - Carrier B, the first build's second carrier, is a split TX half on its radio's port (`rdof/sdr/t3split.h`,
   `rust/src/t3split.rs`): one split of `rdof_sdrsplits` with the SDR's receiver as its RX half. Before the receiver
@@ -2101,6 +2122,7 @@ refusals (off, PSTNI, itself, a talkgroup not allowed), a UDT poll's Div_Cause_F
 | Control channel features | Scenarios over `t3air` (`rust/src/t3ctltests.rs`): pre-emption and the RC cease, status delivery and alarms, 3 and 4 carriers, the C_BCASTs, mass re-registration, power save (a call, a status, packet data, short data and a poll to a sleeping MS in its wake frame; the poll's caller told to wait), C_MOVE, the asynchronous TSCC, full-duplex and broadcast calls; through the radio layer and `t3sim`: 4 carriers with pre-emption, a duplex call | Rust tests; C host test `rdof_t3unit_tests` |
 | Transmit interrupt | Scenarios over `t3air` (`rust/src/t3intests.rs`): a group call interrupted (the request and its C_ACKD, the RC in the TSCC's slot, the talker ceasing, P_PROTECT's fields and count, the interrupter talking, the others hearing it), the RC on a payload carrier, an individual call interrupted, in hang time, a talker that won't cease, an ALS call ended by its caller, the refusals (not the caller, G/I, no call, not a party, a broadcast call, the talker itself, a second interrupter), off by default, the call timer de-key on and off; P_PROTECT against table 7.31 (`t3spec_pdu.rs`); through the radio layer and `t3sim`: a group call interrupted, the RC and P_PROTECT read back from the air, the interrupter's voice header | Rust tests; C host test `rdof_t3unit_tests` |
 | C API | Init, a short scenario through the FFI, layouts | C host test `rdof_t3_tests` |
+| Web view | The C_RAND heard and answered events (order, fields, another system's registration), `radio_view` in a group call; the JSON during a call (radios, states, activity newest first, a small buffer) | Rust tests (`t3tests.rs`); `rdof_t3unit_tests`; `rdof_hostweb_tests` (`/api/trunk`, the cap) |
 | Packet data on bursts | MS to MS confirmed data and MS to the site's IP gateway (NAT, the gateway's ACK sent down by the site) over the burst path; across the two sites through the broker: confirmed MS to MS (the setup request with its data flag and the `data_pdu` message checked byte for byte but the stream ID), and the gateway's reply to an MS at the other site | `rdof_t3unit_tests` |
 | Radio layer | Burst building (CSBK, MBC, CACH with C_SYS_Parms and AT), parsing back, the slot source in the SDR modem (timing, short LC, AT), payload channel regeneration and P_CLEAR, split output frames | C host tests |
 | Settings | the `tier3` app: good and bad files, schema | C host tests, `test_schema.js` |
@@ -2197,7 +2219,8 @@ Hardware setups:
 | Setup | Sim | Hardware |
 |---|---|---|
 | The SDR site | yes | yes |
-| A stock duplex modem as a one-carrier site (tier3-hat.md) | yes | yes, with limits: the radio decodes 1.4 TSCC blocks a second there (8 on the SDR site) and sends each registration twice |
+| A duplex MMDVM modem as a one-carrier site, an SDR receiving (tier3-hat.md) | yes | yes, with limits: the radio decodes 1.4 TSCC blocks a second there (8 on the SDR site) and sends each registration twice |
+| A duplex MMDVM modem alone, no SDR (tier3-hat.md 3.7) | yes, end to end | yes: texts, and calls on TS2, to a radio. A composite TSCC's call: simulated only |
 | Two split TX halves for the two carriers, the SDR receiving | yes, end to end | no |
 | One split TX half and one split RX half, no SDR | yes, end to end | no |
 | Standby controller (6.2) | yes: two controllers on a local broker through a crash and a hung broker | no |
@@ -2219,5 +2242,6 @@ availability check before a short data download or poll (3.15).
 - mqtt-net's keys still use the old name: `info`'s `trunk` object, a path's `"trunk": true`, `status`'s `trunk`.
   They are shared with the network services.
 - On the modem site a radio decodes few TSCC blocks and sends each registration twice (13.2).
-- Not on air yet: carrier B on a split radio, the all-split and two-radio sites, three or four SDR carriers, kill,
-  full-duplex calls, the standby controller; the MD-380's rate 3/4 trellis start state.
+- Not on air yet: a composite TSCC's call on a duplex modem with no SDR, carrier B on a split radio, the all-split and
+  two-radio sites, three or four SDR carriers, kill, full-duplex calls, the standby controller; the MD-380's rate 3/4
+  trellis start state.

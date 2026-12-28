@@ -95,7 +95,11 @@ pub mod usbmatch;
 #[cfg(feature = "t3")]
 pub mod t3air;
 #[cfg(feature = "t3")]
+pub mod t3fetch;
+#[cfg(feature = "t3")]
 pub mod t3hat;
+#[cfg(all(feature = "t3", not(feature = "t3_no_alone")))]
+pub mod t3soft;
 #[cfg(feature = "t3")]
 pub mod t3auth;
 #[cfg(feature = "t3")]

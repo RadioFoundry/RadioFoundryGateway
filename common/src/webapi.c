@@ -31,6 +31,7 @@ static const struct {
     {RDOF_WEBAPI_CAP_SETTINGS_EDIT, "settings_edit"},
     {RDOF_WEBAPI_CAP_SPECTRUM, "spectrum"},
     {RDOF_WEBAPI_CAP_CRASH, "crash"},
+    {RDOF_WEBAPI_CAP_TRUNK, "trunk"},
 };
 
 static void *alloc(const rdof_webapi_platform_t *p, size_t n)

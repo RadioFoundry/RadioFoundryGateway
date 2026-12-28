@@ -912,6 +912,39 @@ static void test_interrupt(void)
     free(u);
 }
 
+/* The web page's view (rdof_t3unit_web_json) during site A's group call: both MSs, the talker and the one following,
+   and the activity, newest first; a small buffer leaves out what doesn't fit and stays a whole document. */
+static void test_web(void)
+{
+    static char j[65536];
+    const size_t n = rdof_t3unit_web_json(A.u, j, sizeof j);
+    CHECK(n > 0 && n == strlen(j) && !strncmp(j, "{\"now\":", 7) && !strcmp(j + n - 2, "]}"), "the document: %s", j);
+    CHECK(strstr(j, "\"regs\":2,") && strstr(j, "\"carriers\":[{\"chan\":1,") && strstr(j, "\"radios_left_out\":0,"),
+          "the counts: %.300s", j);
+    const char *talker = strstr(j, "{\"id\":3100001,\"tgs\":[9],\"sub\":9,\"how\":\"register\",\"registered\":");
+    const char *member = strstr(j, "{\"id\":3100002,\"tgs\":[9],\"sub\":9,\"how\":\"register\",\"registered\":");
+    CHECK(talker && strstr(talker, "\"state\":\"talking\",\"carrier\":1,\"slot\":") &&
+              strstr(talker, "\"peer\":9,\"group\":true}"),
+          "the talker: %.300s", talker ? talker : j);
+    CHECK(member && strstr(member, "\"state\":\"group\",\"carrier\":1,\"slot\":"), "the member: %.300s",
+          member ? member : j);
+    CHECK(talker && member && talker < member, "the most recently heard first");
+    const char *act = strstr(j, "\"activity\":[");
+    const char *grant = act ? strstr(act, "\"what\":\"grant\",\"id\":3100001,\"to\":9,\"group\":true,") : NULL;
+    const char *rq = act ? strstr(act, "\"what\":\"heard\",\"id\":3100001,\"service\":\"group_voice\",\"to\":9,"
+                                     "\"answer\":\"sent\"}") : NULL;
+    const char *ans = act ? strstr(act, "\"what\":\"answer\",\"id\":3100001,\"pdu\":\"C_ACKD\",\"reason\":98,") : NULL;
+    const char *reg = act ? strstr(act, "\"what\":\"register\",\"id\":3100001,\"tg\":9,\"reason\":98}") : NULL;
+    const char *heard = act ? strstr(act, "\"what\":\"heard\",\"id\":3100001,\"service\":\"registration\",\"tg\":9,"
+                                        "\"answer\":\"sent\"}") : NULL;
+    CHECK(grant && rq && ans && reg && heard, "the activity: %s", act ? act : j);
+    CHECK(grant < rq && rq < ans && ans < reg && reg < heard, "newest first");
+    /* too small for the frame: nothing; for one radio: the other left out, counted, the document whole */
+    CHECK(rdof_t3unit_web_json(A.u, j, 64) == 0 && j[0] == 0, "too small: %s", j);
+    const size_t m = rdof_t3unit_web_json(A.u, j, 540);
+    CHECK(m > 0 && m < 540 && strstr(j, "\"radios_left_out\":1,") && !strcmp(j + m - 2, "]}"), "cut: %s", j);
+}
+
 int main(void)
 {
     test_sim_embedded();
@@ -950,6 +983,7 @@ int main(void)
     CHECK(b0.state == RDOF_T3MS_PAYLOAD && b0.heard_src == 3100001 && b0.heard_dst == TG,
           "B's MS follows the call from A (state %d, heard %u -> %u)", b0.state, (unsigned)b0.heard_src,
           (unsigned)b0.heard_dst);
+    test_web();
     CHECK(rdof_t3unit_counts(Bs.u)->net_in > 0 && rdof_t3unit_rf(Bs.u)->ch[1].net_bursts > 0, "B's payload channel carried the network's bursts (%u, %u)",
           rdof_t3unit_counts(Bs.u)->net_in, rdof_t3unit_rf(Bs.u)->ch[1].net_bursts);
     run(8000);

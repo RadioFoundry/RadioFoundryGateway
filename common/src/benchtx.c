@@ -201,7 +201,8 @@ static void on_status(rdof_benchtx_t *t, const rdof_mmdvm_status_t *st, double n
 {
     const bool tx = st->transmitting != 0;
     t->answers++;
-    t->st_space = st->space;
+    t->st_space = t->room = st->space;
+    t->room_at = now;
     if (!t->keyed && !t->tailing && !tx && st->space > t->idle_space)
         t->idle_space = st->space; /* an empty buffer: what "held" is measured against */
     if (t->keyed && st->space < t->space_min)
@@ -530,6 +531,22 @@ static void setup_tick(rdof_benchtx_t *t, double now)
     }
 }
 
+/* max_key_s reached with bursts left: the job ends there. Keyed again, it would go out with a hole in it. */
+static void key_time_out(rdof_benchtx_t *t, double now)
+{
+    unkey(t, "max_key", now);
+    rdof_benchtx_stop(t, "refused", "the key time ran out (max_key_s)", now);
+}
+
+/* The modem has no room for the next burst: it sends slower than the clock says (a transmit stream that stalled on a
+ * busy host stays behind). Handed over anyway, its queue fills and it refuses one. One with a small buffer, or that
+ * doesn't answer GET_STATUS, goes by the clock alone. */
+static bool modem_behind(const rdof_benchtx_t *t, double now)
+{
+    return t->keyed && t->st_seen && t->idle_space > RDOF_BENCHTX_ROOM + RDOF_BENCHTX_LEAD &&
+           t->room <= RDOF_BENCHTX_ROOM && now - t->room_at < RDOF_BENCHTX_FRESH_S;
+}
+
 void rdof_benchtx_tick(rdof_benchtx_t *t, double now)
 {
     if (t->state == RDOF_TXS_DONE)
@@ -551,13 +568,13 @@ void rdof_benchtx_tick(rdof_benchtx_t *t, double now)
         return;
     }
     if (t->keyed && t->air_free - t->key_start > t->max_key_s + 1e-9) {
-        unkey(t, "max_key", now);
+        key_time_out(t, now);
         return;
     }
     watch(t, now);
-    while (t->qn && t->air_free - now < RDOF_BENCHTX_LEAD * RDOF_BENCHTX_BURST_S) {
+    while (t->qn && t->air_free - now < RDOF_BENCHTX_LEAD * RDOF_BENCHTX_BURST_S && !modem_behind(t, now)) {
         if (t->keyed && t->air_free + RDOF_BENCHTX_BURST_S - t->key_start > t->max_key_s + 1e-9) {
-            unkey(t, "max_key", now);
+            key_time_out(t, now);
             return;
         }
         const rdof_benchtx_item_t *it = &t->q[t->qh];
@@ -593,6 +610,7 @@ void rdof_benchtx_tick(rdof_benchtx_t *t, double now)
         t->qn--;
         t->air_free = (t->air_free > now ? t->air_free : now) + RDOF_BENCHTX_BURST_S;
         t->key_bursts++;
+        t->room--;
         t->sent++;
     }
     if (t->keyed && !t->qn && now >= t->air_free) {

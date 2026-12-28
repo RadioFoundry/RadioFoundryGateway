@@ -4,7 +4,7 @@
 """config/examples end to end, with no RF: each settings file run by rdofradio as written, on simulated hardware in
 place of its devices (fakemodem's pty for an MMDVM modem, --sim-sdr for the RTL-SDR, --file for the PlutoSDR,
 fakebm for BrandMeister). Each one's clock is netclock from the public servers, its bench takes transmit jobs in the
-amateur bands and refuses one outside them, a key-up past max_key_s, and receives where it physically can; the
+amateur bands and refuses one outside them or past max_key_s, and receives where it physically can; the
 standalone MMDVM ones play a call to the parrot back, the BrandMeister one logs in, carries every talkgroup up and
 puts BrandMeister's echo back on air, the Tier III one logs in as its site. Run by ctest; arguments: rdofradio, fakemodem, fakebm, config/examples."""
 import json
@@ -216,13 +216,15 @@ for name, kind, sdr in (("standalone-mmdvm-simplex.json", "mmdvm_hs", ()),
     finally:
         b.stop()
 
-# a key-up past max_key_s is cut there: a voice call of 30 superframes (10.8 s) on a modem
+# a voice call longer than max_key_s is refused, never cut on the air: 30 superframes (11 s) on a modem; 2 go out
 b = Box("standalone-mmdvm-simplex.json", "mmdvm_hs")
 try:
     out = b.job(446.0, "voice", superframes=30)
-    err = read(b.err)
-    m = re.search(r"bench: keyed ([\d.]+) s, \d+ bursts \(max_key\)", err)
-    check(m and 9.5 <= float(m.group(1)) <= 10.1, f"the voice call cut at 10 s: {err[-600:]}")
+    check(out and out[-1].get("code") == "refused" and "max_key_s 10.0" in out[-1]["error"],
+          f"an 11 s voice call: {out[-2:]}")
+    check("bench: keyed" not in read(b.err), f"it keyed nothing: {read(b.err)[-600:]}")
+    out = b.job(446.0, "voice", superframes=2)
+    check(exited(out) and "sent 23 bursts" in json.dumps(out), f"a short call after it: {out[-3:]}")
 finally:
     b.stop()
 

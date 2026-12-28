@@ -245,6 +245,7 @@ check(nd is not None and int(nd.group(1)) == len(dry), "every dry moment logged"
 # ── what was sent ──────────
 
 bursts, slc = [], []
+number = {}  # a burst's number by its position: 0 to 5 for voice A to F
 if lo and os.path.exists(txp):
     r = subprocess.run([os.path.join(BIN, "rdofsdr"), "-i", txp, "-r", "96000", "--center",
                         str(round(float(lo.group(1)) * 1e6)), "--ch", "T:438.25", "--bursts", "--quiet"],
@@ -255,6 +256,7 @@ if lo and os.path.exists(txp):
         f = line.split()
         if len(f) >= 7 and f[1] == "burst":  # <id> burst <pos> <dt> <n> <slot> ...
             bursts.append((int(f[2]), int(f[3]), int(f[5])))
+            number[int(f[2])] = int(f[4])
         elif len(f) == 4 and f[1] == "slc":  # <id> slc <pos> <slc28 hex>
             slc.append((int(f[2]), int(f[3], 16)))
 bursts.sort()
@@ -264,6 +266,14 @@ check(len(bursts) > 300, f"bursts decoded: {len(bursts)}")
 
 def excused(a, b):
     return any(a < hi and b > lo_ for lo_, hi in dry)
+
+
+def held_a(p):
+    """The burst missing at p: a call's last, a voice burst A. The receiver holds an A until burst B's color code, so
+    one between a burst F and the terminator goes out but isn't reported (an air MS stops anywhere in a superframe)."""
+    near = {q - p: (dt, number[q]) for q, dt, _ in bursts if abs(q - p) < 3 * SLOT}
+    at = {round(d / SLOT): b for d, b in near.items()}
+    return at.get(-2) == (241, 5) and at.get(2, (0, 0))[0] == 2
 
 
 # both slots on one grid, each on its own: consecutive bursts a whole number of slots apart (the keyed modem steers
@@ -278,7 +288,7 @@ for (p1, _, s1), (p2, _, s2) in zip(bursts, bursts[1:]):
         off_grid.append(p2 / 48000)
     elif (s1 != s2) != (k % 2 == 1):
         wrong_slot.append(p2 / 48000)
-    lost += [p1 / 48000] * max(k - 1, 0)
+    lost += [p1 / 48000 for j in range(1, k) if not held_a(p1 + j * SLOT)]
 # A loaded host's other marks (a turn of the loop late, the receiver's lag taken for a loss) have no place in the
 # stream to excuse; with them in the log, a burst or two.
 loaded = re.search(r"^slow turn|^receive: [0-9.]+ ms of samples lost", text, re.M) is not None

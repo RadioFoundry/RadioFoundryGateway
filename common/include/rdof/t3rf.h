@@ -40,6 +40,8 @@ extern "C" {
 #define RDOF_T3RF_CHANNELS (2 * RDOF_T3RF_CARRIERS)
 #define RDOF_T3RF_QUEUE 24        /* outbound bursts a payload channel holds (1.4 s) */
 #define RDOF_T3RF_NET_PREBUFFER 4 /* a network stream's bursts held before it plays (240 ms) */
+#define RDOF_T3RF_NET_SHIFT_MAX 8 /* the most a network stream falls behind for late bursts (480 ms) */
+#define RDOF_T3RF_NET_GAP_MAX 6   /* silences in a row for a quiet network stream before idle (360 ms) */
 #define RDOF_T3RF_WARMUP 2        /* idle bursts a payload channel sends first: 4 CACH (tier3.md 3.1) */
 #define RDOF_T3RF_LOST_K 17       /* an RF call with no burst for this many slots (about 0.5 s) is lost */
 
@@ -135,6 +137,11 @@ typedef struct {
                           one): 361-2 table 7.11, Emergency 80h, Broadcast 08h; the owner sets it, closing clears it */
     bool hang;          /* in the call hang time: the outbound sends Terminator with LC (hang_lc) where it was idle */
     uint8_t hang_lc[9]; /* the last terminator's LC */
+    /* network voice: the position expected next (0 A ... 5 F, -1 not known), the bursts the outbound runs behind for
+       late bursts, silences in a row for a quiet stream; silences for lost bursts, for late ones, silent bursts
+       dropped to catch up */
+    int net_pos, net_shift, net_gap;
+    uint32_t net_filled, net_late, net_trimmed;
 } rdof_t3rf_ch_t;
 
 /* ── the site ─────────────────────────────────────────────────────────────── */

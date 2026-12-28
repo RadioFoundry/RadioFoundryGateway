@@ -17,9 +17,11 @@ build/rel/rdofradio ... --web 8080          # http://127.0.0.1:8080/
 
 ## What it serves
 
-- `/`, `/netclock.js`, `/wifilist.js`: the firmware's own files (`esp_idf/main/web/index.html` and the two
+- `/`, `/netclock.js`, `/wifilist.js`: the firmware's own files (`web/index.html` and the two
   components' scripts), embedded at build time by `embed.cmake`, not copied. The page loads the two scripts only
   when the status says the server has them, so here it doesn't.
+- `/lang/<code>.js`: a language pack of the page, sent gzipped, for each language of the build's `RDOF_WEB_LANGS`
+  (`all` by default; `none`: English only, no picker). [translating.md](../docs/translating.md).
 - The shared routes (`rdof_webapi_handle`):
   - `GET /api/status` (below).
   - `GET /api/lastheard` and `GET /api/log`: the last heard list and a 64 KB log ring.
@@ -37,6 +39,10 @@ build/rel/rdofradio ... --web 8080          # http://127.0.0.1:8080/
     `pieces`, `[{f0, n, bw, pass}]` in the row's order (`f0` the low edge of the first bin, Hz; `pass` the channel
     filter's cutoff either side of the piece's center, 0 none); `bins` is then the pieces' total, up to
     `RDOF_HOSTWEB_SPECTRUM_MAX`.
+- `GET /api/trunk`: a trunked site's registered radios and activity, the last document the tool published
+  (`rdof_hostweb_trunk`; 501 before one). The tool rebuilds it often only while `rdof_hostweb_trunk_wanted`: the
+  page asked in the last 10 s, or none is published yet. Format in
+  [interfaces-http.md](../docs/spec/fw/interfaces-http.md) §7b.
 - `GET /api/crash`: the supervisor's record of the last exit, as text (404: none); `DELETE /api/crash` erases it.
   Only with `rdof_hostweb_last_exit`.
 - `POST /api/ota`: a new program as the body, with `rdof_hostweb_ota` (a path, a size cap, the tool's check of the
@@ -71,14 +77,15 @@ build/rel/rdofradio ... --web 8080          # http://127.0.0.1:8080/
 Up to four SDRs and four modems (`rdof_hostweb_sdr_t`, `rdof_hostweb_modem_t` in the status).
 
 `caps` can hold `ota`, `restart`, `wifi`, `tasks`, `coredump`, `board_mem`, `sys_mem`, `netclock`, `os_clock`,
-`links`, `settings`, `settings_edit`, `spectrum`, `crash`. The page shows what's set and hides the rest; a status
+`links`, `settings`, `settings_edit`, `spectrum`, `crash`, `trunk`. The page shows what's set and hides the rest; a status
 without `caps` is firmware with everything. Here:
 
 - always `sys_mem` and `os_clock`;
 - `settings`, `settings_edit` (writable) and `restart` with the settings hooks;
 - `ota` with `rdof_hostweb_ota`;
 - `spectrum` when the status says the tool makes one;
-- `crash` with `rdof_hostweb_last_exit`.
+- `crash` with `rdof_hostweb_last_exit`;
+- `trunk` once the tool published a trunked site's view.
 
 ## API (`rdof/hostweb.h`)
 
@@ -92,6 +99,7 @@ without `caps` is firmware with everything. Here:
 | `rdof_hostweb_net_call(role, radio, action, call, duration)` | a call going out ("start" / "end"), for last heard |
 | `rdof_hostweb_spectrum_wanted()` / `rdof_hostweb_spectrum_row(row, bins, center, rate, row_ms)` | the page's spectrum: make rows only while wanted |
 | `rdof_hostweb_spectrum_wanted_sdr(k)` / `rdof_hostweb_spectrum_row_sdr(k, ...)` | the same for the status's SDR k (the calls above are SDR 0's) |
+| `rdof_hostweb_trunk_wanted()` / `rdof_hostweb_trunk(json)` | the Trunked site tab: publish the view (at most `RDOF_HOSTWEB_TRUNK_MAX`, else dropped), often only while wanted |
 | `rdof_hostweb_ota(&o)` | `POST /api/ota`: where the image goes, its size cap, the tool's check and its stop (NULL: none) |
 | `rdof_hostweb_last_exit(path)` | the file a supervisor records the last exit in (format in `rdof/hostweb.h`): `last_exit`, `/api/crash` |
 | `rdof_hostweb_settings(&hooks)` | the settings: `get`, `save`, `resolved`, `restart`, `writable`, `source` |
@@ -109,7 +117,7 @@ without `caps` is firmware with everything. Here:
 `RDOF_HOST_WEB=ON` links `rdof_hostweb` into `rdofradio` and defines `RDOF_HOST_WEB` for it (`sdr/cli/tools.cmake`),
 which turns on `--web [ADDR:]PORT`.
 
-`rdof_hostweb_tests` always builds and runs under ctest. To try the page with no radio:
+`rdof_hostweb_tests` always builds and runs under ctest, as do `rdof_weblang_*_tests` (the language packs). To try the page with no radio:
 
 ```sh
 cmake -S host-tests -B build/web -DRDOF_HOST_WEB=ON && cmake --build build/web

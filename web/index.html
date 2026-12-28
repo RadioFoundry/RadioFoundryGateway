@@ -1,0 +1,1108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RadioFoundry Gateway</title>
+<style>
+:root{--bg:#f4f4f6;--card:#fff;--fg:#1d1d1f;--mute:#6b6b70;--line:#dcdce0;--ok:#1a7f37;--bad:#c62828;--warn:#a85f00;--accent:#0b5cad;--hi:#e6f0fb;--badbg:#fdecec;--warnbg:#fdf3e2;--okbg:#e8f5ec}
+@media (prefers-color-scheme:dark){:root{--bg:#111113;--card:#1b1b1f;--fg:#ececf0;--mute:#9a9aa2;--line:#303036;--ok:#4cc26b;--bad:#ef6b6b;--warn:#e0a040;--accent:#6aa9f0;--hi:#1b2a3d;--badbg:#3a1d1d;--warnbg:#3a2c14;--okbg:#17301f}}
+*{box-sizing:border-box}a{color:var(--accent)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+header{position:sticky;top:0;z-index:2;background:var(--card);border-bottom:1px solid var(--line)}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:10px 16px 4px;max-width:1100px;margin:0 auto}
+h1{font-size:18px;margin:0;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#clock{font-variant-numeric:tabular-nums;color:var(--mute);font-size:13px}
+nav{display:flex;flex-wrap:wrap;gap:0 2px;padding:0 12px;max-width:1100px;margin:0 auto;scrollbar-width:none}
+nav a{padding:8px 10px;color:var(--mute);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap}
+nav a.on{color:var(--fg);border-color:var(--accent)}
+main{max-width:1100px;margin:0 auto;padding:12px 16px 40px}
+section[data-tab]:not(.on){display:none}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0;margin-bottom:12px}
+.cards .card{margin:0}
+h2{font-size:15px;margin:0 0 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h2 small{font-weight:normal;color:var(--mute);font-size:13px}
+h3{font-size:14px;margin:12px 0 6px}
+.kv{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:3px 12px;margin:0}
+.kv dt{color:var(--mute)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.mute{color:var(--mute);font-size:13px}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;white-space:nowrap;text-decoration:none}
+.pill.ok{background:var(--okbg)}.pill.bad{background:var(--badbg)}.pill.warn{background:var(--warnbg)}
+.pill.rf{background:var(--okbg);color:var(--ok)}.pill.net{background:var(--hi);color:var(--accent)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}
+th{color:var(--mute);font-weight:500;font-size:13px}
+tr.live td{background:var(--hi)}td.n,th.n{text-align:right}
+.wrap{overflow-x:auto}
+ul.prob{margin:0 0 8px;padding-left:18px}
+textarea{width:100%;height:380px;font:12px/1.35 ui-monospace,monospace;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+[hidden]{display:none!important}
+button,.btn{display:inline-block;margin:8px 8px 0 0;padding:7px 14px;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;cursor:pointer;text-decoration:none}
+.sec{background:none;color:var(--accent);border:1px solid var(--line)}button.dang{background:var(--bad)}h2 button{margin:0;padding:2px 10px}
+.seg button{margin:0 4px 8px 0;padding:3px 10px;background:none;color:var(--mute);border:1px solid var(--line)}.seg button.on{color:var(--fg);border-color:var(--accent)}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;max-height:420px;font-size:12px;white-space:pre-wrap;margin:8px 0 0;overflow-wrap:anywhere}
+details summary{cursor:pointer;color:var(--mute);font-size:13px;margin-top:8px}
+input[type=file]{max-width:100%;margin-top:8px}
+canvas{display:block;width:100%;background:#0b0b10;border-radius:6px}#spec{height:180px}#wf{height:220px;margin-top:2px;image-rendering:pixelated}
+#spec,#wf{touch-action:pan-y;cursor:crosshair}.zoom{float:right}.zoom button{margin:0 0 0 4px;min-width:34px}.zoom button.on{border-color:var(--accent);color:var(--fg)}
+@media (max-width:640px){.w{display:none}}
+.nocap{display:none!important}
+.flt{margin:0 0 8px 8px;padding:3px 8px;width:9em;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+a.id{text-decoration:none}
+</style>
+</head>
+<body>
+<header>
+<div class="top"><h1 id="title">RadioFoundry Gateway</h1><a id="health" class="pill" href="#overview">...</a><span id="clock"></span></div>
+<nav id="nav"><a href="#overview">Overview</a><a href="#heard">Last heard</a><a href="#radios">Radios</a><a href="#site" data-cap="trunk">Trunked site</a><a href="#network" data-cap="wifi netclock os_clock">Network</a><a href="#settings" data-cap="settings">Settings</a><a href="#maint">Logs &amp; maintenance</a></nav>
+</header>
+<main>
+<section data-tab="overview">
+<div class="card" id="ov_health"></div>
+<div class="cards" id="ov_cards"></div>
+<div class="card"><h2>Last heard <small id="ov_lhn"></small><a class="mute" href="#heard">all calls</a></h2><div class="wrap" id="ov_heard"></div></div>
+</section>
+
+<section data-tab="heard">
+<div class="card">
+<h2>Last heard <small>RF: heard on the air (SDR, radio or repeater). NET: from the network, sent out over RF.</small></h2>
+<div class="seg" id="lh_seg"><button data-f="all" class="on">All</button><button data-f="rf">RF</button><button data-f="net">NET</button><button data-f="live">Active</button></div>
+<div class="wrap" id="lh_t"></div>
+</div>
+</section>
+
+<section data-tab="radios">
+<div id="apps"></div>
+<div id="radios"></div>
+<div id="sdrs"></div>
+<div id="modems"></div>
+<div class="card" id="chanbox" hidden><h2>Channels</h2><div class="wrap" id="chans"></div></div>
+<div class="card" id="specbox" hidden><h2>Spectrum <select id="specsdr" hidden onchange="specPick(+this.value)"></select>
+<span class="zoom"><button class="sec" title="Zoom out (-)" onclick="zoomAt(0.5, 0.5)">&minus;</button><button class="sec"
+title="Zoom in (+)" onclick="zoomAt(0.5, 2)">+</button><button class="sec" title="Zoom to fit: the whole span"
+onclick="specAll()"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"
+style="vertical-align:-2px"><path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9"/></svg></button><button class="sec on" id="speccut" title="Cut out the wide spans with nothing received"
+onclick="specCut()"><svg width="22" height="14" viewBox="0 0 22 14" fill="none" stroke="currentColor"
+stroke-width="1.6" style="vertical-align:-2px"><path d="M0 7h7M15 7h7M6 12l4-10M12 12l4-10"/></svg></button></span></h2>
+<p class="mute">The tuner's span (or, where only channels are received, each channel's own), averaged over each row;
+the bands are the channels. dBFS at the configured gain. Scroll or pinch to zoom, drag to pan, double-click for the whole span; keys - + zoom, [ ] pan.
+Wide spans with nothing received are cut out (torn edges, the width hidden written between; the break button
+turns that off); each channel shows 12 kHz either side,
+dimmed past its filter's cutoff, and channels that close make one strip.
+<span id="specinfo"></span></p>
+<canvas id="spec"></canvas>
+<canvas id="wf"></canvas>
+</div>
+<div class="card" id="noradio" hidden><span class="mute">This board runs no radio or SDR.</span></div>
+</section>
+
+<section data-tab="site">
+<div class="card" id="t3_site"></div>
+<div class="card"><h2>Registered radios <small id="t3_nreg"></small></h2><div class="wrap" id="t3_radios"></div></div>
+<div class="card">
+<h2>Activity <small>Requests the site heard, its answers, registrations and calls, newest first.</small></h2>
+<div class="seg" id="t3_seg"><button data-f="all" class="on">All</button><button data-f="reg">Registration</button><button data-f="call">Calls</button>
+<input id="t3_id" class="flt" inputmode="numeric" placeholder="Radio ID" title="Show one radio's activity (select an ID in either table)"></div>
+<div class="wrap" id="t3_act"></div>
+</div>
+</section>
+
+<section data-tab="network">
+<div class="cards" id="links"></div>
+<div class="card" data-cap="wifi"><h2>Wi-Fi networks</h2><div data-wifilist></div></div>
+<div class="card" data-cap="netclock"><h2>Clock</h2><div data-netclock></div></div>
+<div class="card nocap" data-cap="os_clock" id="osclock"></div>
+</section>
+
+<section data-tab="settings">
+<div class="card">
+<h2>Settings</h2>
+<p class="mute">A box config in JSON, version 3: name, id, callsign, location, defaults, devices, frequencies, apps,
+networks and policies. Every unit it makes runs: a repeater app, an SFR or DCDM frequency, a device that transmits
+on simplex frequencies, an SDR that hears; two units that transmit and one SDR at most. On a modem: type, port
+{uart, tx, rx} or {usb, serial, usb_port} (to tell two on a hub apart), hears and transmits. On the SDR: driver, rx
+{rate, gain_db}, usb {transfers, transfer_kb}, dsp_cores (1 or 2); an RTL-SDR's rate is 288000 or 240000 on a board. At the top:
+oled {sda, scl}; web_hosts, more names this page answers to besides its address and local names ("gw.example.org").
+A modem on USB and an SDR both run: whichever is plugged in runs, unless "usb_hub": true. Comments
+are fine. It's checked before it's saved. The Wi-Fi networks and the NTP servers show as wifi {networks} and ntp
+{servers, poll_s}: passwords never leave the board, so a network without a "password" keeps the one it has (add
+"password" to set one).</p>
+<p id="cfgsrc" class="mute" hidden></p>
+<textarea id="cfg" spellcheck="false"></textarea>
+<div>
+<button type="button" data-cap="settings_edit" onclick="save()">Save and restart</button>
+<a class="btn sec" href="/api/config?download=1">Export</a>
+<button type="button" class="sec" data-cap="settings_edit" onclick="$('imp').click()">Import</button>
+<button type="button" class="sec" onclick="config()">Reload</button>
+<input type="file" id="imp" accept=".json,application/json" hidden>
+</div>
+<p id="cfgmsg"></p>
+</div>
+<div class="card"><h2>As resolved, and the SDR's tuner plan <button type="button" class="sec" onclick="config()">Refresh</button></h2><pre id="resolved"></pre></div>
+</section>
+
+<section data-tab="maint">
+<div class="cards">
+<div class="card" id="m_board"></div>
+<div class="card" data-cap="ota restart"><h2 id="fwh">Firmware update</h2>
+<div data-cap="ota"><p class="mute" id="otahelp">Upload an app image (.bin): the board writes it to the other slot and restarts into it.</p>
+<input type="file" id="fw" accept=".bin"><br><button type="button" onclick="ota()">Upload</button></div>
+<button type="button" class="dang" data-cap="restart" onclick="restart()">Restart</button>
+<button type="button" class="dang" id="pwroff" hidden onclick="powerOff()">Turn off</button>
+<p id="otamsg"></p></div>
+<div class="card" data-cap="coredump crash" id="m_crash"></div>
+<div class="card" data-cap="board_mem sys_mem" id="m_mem"></div>
+<div class="card" id="tests" hidden><h2>SDR tests</h2>
+<p class="mute">The self-test runs a built-in 0.6 s recording through the SDR receiver and checks it against the
+expected output (no dongle needed). The USB spike measures how much of the RTL-SDR's stream Full Speed USB delivers at 288,
+250 and 240 kS/s (the dongle must be in). Both restart the board; the results show here and in the log.</p>
+<button type="button" onclick="post('/api/selftest')">Run the self-test</button>
+<button type="button" onclick="post('/api/spike')">Run the USB spike</button>
+<p id="testmsg"></p>
+<dl class="kv" id="tests_t"></dl></div>
+</div>
+<div class="cards" id="m_more"></div>
+<div class="card"><h2>Log <button type="button" class="sec" onclick="loadLog()">Refresh</button>
+<label class="mute"><input type="checkbox" id="logauto"> every 5 s</label><a class="mute" href="/api/log" target="_blank">as text</a></h2>
+<pre id="log"></pre></div>
+<div class="card" data-cap="tasks"><h2>Tasks <button type="button" class="sec" onclick="tasks()">Load</button></h2>
+<p class="mute">Each task's core, priority and share of a core since the last load.</p><pre id="tasks" hidden></pre></div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const sp = (c, t) => '<span class="' + c + '">' + t + '</span>';
+const yes = v => v ? sp('ok', 'yes') : sp('bad', 'no');
+const up = v => v ? sp('ok', 'up') : sp('bad', 'down');
+const hbUp = r => 'hblink' in r ? up(r.hblink) : sp('mute', 'none');             // a unit with no HBlink peer
+const num = v => v == null ? '-' : Number(v).toLocaleString('en-US');
+const cnt = v => v ? sp('warn', num(v)) : '0';                       // a count of trouble: orange when not 0
+const kb = b => b == null ? '-' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB';
+const mhz = f => f ? (f / 1e6).toFixed(5) + ' MHz' : 'not tuned';
+const pct = v => v == null ? '-' : Math.round(v * 100) + '%';
+const dur = s => { s = Math.max(0, s); if (s < 60) return s.toFixed(s < 10 ? 1 : 0) + ' s';
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m + 'm' : m + 'm ' + Math.floor(s % 60) + 's'; };
+const ago = s => s < 2 ? 'now' : dur(s).replace(/\.\d/, '') + ' ago';
+const kv = r => '<dl class="kv">' + r.filter(Boolean).map(x => '<dt>' + x[0] + '</dt><dd>' + x[1] + '</dd>').join('') + '</dl>';
+const card = (h, body) => '<div class="card"><h2>' + h + '</h2>' + body + '</div>';
+const pill = (c, t) => '<span class="pill ' + c + '">' + t + '</span>';
+const S = {s: null, tab: 'overview', calls: new Map(), seq: 0, max: 50, now: 0, nowAt: 0, statusAt: Date.now(), f: 'all'};
+const radios = s => s.roamers || (s.roamer ? [s.roamer] : []);
+// The SDRs: the board's one, or a host tool's (sdrs); the radios and modems a host tool drives on a port (modems)
+const sdrs = s => s.sdrs || (s.sdr ? [s.sdr] : []);
+const modems = s => s.modems || [];
+const waiting = (s, what) => s.started ? null : [['Waiting', 'for ' + what + ' to be plugged in']];
+
+// ── health: what's wrong, the worst first ─────────────────────────────────
+function problems(s) {
+  const p = [], bad = t => p.push(['bad', t]), warn = t => p.push(['warn', t]);
+  if (has(s, 'settings') && !s.settings_ok) bad('Settings: ' + s.settings_error + ' (running the defaults)');
+  if (s.settings_warning) bad('Settings: ' + s.settings_warning);
+  if (has(s, 'wifi') && !s.wifi) (s.ap_mode ? warn : bad)('Wi-Fi not connected' + (s.ap_mode ? ' (setup access point on)' : ''));
+  if (has(s, 'netclock') && s.clock == 'none') warn('Clock not set');
+  if (has(s, 'os_clock') && s.clock_os && !(s.clock_os.known && s.clock_os.synced)) warn('System clock not synchronized');
+  if (has(s, 'coredump') && s.crash) warn('A core dump is saved (Logs & maintenance)');
+  if (has(s, 'crash') && s.last_exit) warn((s.last_exit.signal ? 'It crashed' : 'It stopped on its own') + ' before this start (Logs & maintenance)');
+  if (/-dirty$/.test(s.version)) warn('Built from uncommitted source');
+  radios(s).forEach((r, i) => {
+    const n = (r.mode == 'roamer' ? 'Roamer ' : 'Repeater ') + r.name + ': ';
+    if (s.usb_either && !i && !r.started) return;
+    if (r.radio_error) bad(n + r.radio_error);
+    else if (!r.radio_ready) bad(n + 'radio not ready');
+    if (r.brandmeister && r.brandmeister.state != 'up') warn(n + 'BrandMeister ' + r.brandmeister.state.replace('_', ' '));
+    else if (has(s, 'links') && r.hblink === false) warn(n + 'HBlink4 down');
+    const cd = (r.channels || []).filter(c => c.hblink === false).length;
+    if (has(s, 'links') && cd) warn(n + cd + ' monitored channel' + (cd > 1 ? 's\' HBlink4 peers' : '\'s HBlink4 peer') + ' down');
+    if (has(s, 'links') && 'mqtt' in r && !r.mqtt) warn(n + 'MQTT down');
+    if (r.queue_dropped || r.dropped) warn(n + num(r.queue_dropped || r.dropped) + ' bursts dropped');
+  });
+  sdrs(s).forEach(d => {
+    if (s.usb_either && !d.started) return;
+    const n = 'SDR ' + d.name + ': ';
+    if (d.rtl_error) bad(n + d.rtl_error);
+    else if (!d.rtl_open && !d.sim) bad(n + 'front end not open');
+    else if (!d.receiving && !d.calibrating) bad(n + 'not receiving');
+    const of = d.overflows != null ? d.overflows : d.ring_overflows, errs = d.read_errors != null ? d.read_errors : d.usb_errors;
+    if (of) warn(n + num(of) + (d.sim ? ' chunks dropped' : d.overflows != null ? ' overflows' : ' ring overflows'));
+    if (errs) warn(n + num(errs) + ' sample errors');
+    if (d.tx_errors) warn(n + num(d.tx_errors) + ' transmit errors');
+    if (d.cpu_load > 0.9) warn(n + 'DSP load ' + pct(d.cpu_load));
+    if ('mqtt' in d && !d.mqtt) warn(n + 'MQTT down');
+    if (d.mqtt_dropped) warn(n + num(d.mqtt_dropped) + ' MQTT posts dropped');
+    if (d.hblink_up < d.hblink_peers) warn(n + d.hblink_up + ' of ' + d.hblink_peers + ' HBlink4 peers up');
+  });
+  const af = s.memory && s.memory.alloc_fails;
+  if (af && af.n) warn('Memory: ' + num(af.n) + ' allocation' + (af.n > 1 ? 's' : '') + ' refused since boot (the last ' + num(af.size) + ' bytes, in ' + (af.task || 'a task') + ')');
+  if (s.safe_mode) bad('Safe mode: the board crashed several times in a row soon after boot, so its radios are off. Fix the settings, then restart.');
+  modems(s).forEach(m => {
+    const n = (m.kind || 'Modem') + ' ' + m.name + ': ';
+    if (m.error) bad(n + m.error);
+    else if (!m.open) bad(n + 'port not open');
+    else if (!m.ready) warn(n + 'not ready yet');
+  });
+  for (const [k, v] of extras(s)) if (v && typeof v == 'object') flat(v).forEach(([f, x]) => {
+    if (tone(f, x) == 'bad') bad(k.replace(/_/g, ' ') + ' ' + f.replace(/_/g, ' ') + ': ' + (typeof x == 'boolean' ? 'no' : x));
+  });
+  return p.sort((a, b) => (a[0] == 'bad' ? 0 : 1) - (b[0] == 'bad' ? 0 : 1));
+}
+
+// ── anything in /api/status this page doesn't know: shown as it comes ─────
+const KNOWN = 'name version idf uptime_s reset crash heap_free psram_free cpu memory settings_ok settings_error settings_warning wifi ap_mode ip clock usb_either build_roamer build_sdr selftest spike roamer roamers sdr sdrs modems cpu_process last_exit caps clock_os settings_source rss rss_peak mem_total mem_avail power apps safe_mode'.split(' ');
+const extras = s => Object.entries(s).filter(([k, v]) => !KNOWN.includes(k) && !(v && typeof v == 'object' && !flat(v).length));
+const flat = (o, pre = '') => Object.entries(o).flatMap(([k, v]) => v && typeof v == 'object' ?
+  (Array.isArray(v) && v.every(x => typeof x != 'object') ? [[pre + k, v.join(', ')]] : flat(v, pre + k + '.')) : [[pre + k, v]]);
+function tone(k, v) {
+  if (typeof v == 'string') return /error|why/.test(k) && v ? 'bad' : '';
+  if (typeof v == 'boolean') return !v && /(^|\.)(up|ok|ready|connected|open|receiving|running|hblink|mqtt|synced)$/.test(k) ? 'bad' : '';
+  return typeof v == 'number' && v > 0 && /(dropped|overflows?|errors|failures|failed|lost|underruns|misses|refused|no_reply|abandoned|rejected)$/.test(k) ? 'warn' : '';
+}
+const fv = (k, v) => { const c = tone(k, v), t = v == null ? '-' : typeof v == 'number' ? num(v) : typeof v == 'boolean' ? (v ? 'yes' : 'no') : esc(v);
+  return c ? sp(c, t) : t; };
+const fields = r => kv(r.map(([k, v]) => [esc(k.replace(/_/g, ' ')), fv(k, v)]));
+// A "More fields" list stays open across redraws: which are open, by key (the radio's or the SDR's name).
+const opened = new Set();
+document.addEventListener('toggle', e => { const k = e.target.dataset && e.target.dataset.k;
+  if (k != null) e.target.open ? opened.add(k) : opened.delete(k); }, true);
+const more = (o, known, key) => { const r = flat(o).filter(([k]) => !known.includes(k.split('.')[0]));
+  return r.length ? '<details data-k="' + esc(key) + '"' + (opened.has(key) ? ' open' : '') + '><summary>More fields (' + r.length +
+    ')</summary>' + fields(r) + '</details>' : ''; };
+
+// ── the board ─────────────────────────────────────────────────────────────
+const clockName = c => c === 'pps' ? sp('ok', 'GNSS PPS') : c === 'ntp' ? sp('ok', 'NTP') : c === 'browser' ? sp('warn', 'from a browser') : sp('bad', 'not set');
+// The system clock (a host): what the OS's NTP client reports.
+const osSync = o => !o || !o.known ? sp('mute', 'sync state not known') : o.synced ? sp('ok', 'synchronized') : sp('warn', 'not synchronized');
+const usText = v => v == null ? '-' : Math.abs(v) >= 1000 ? (v / 1000).toFixed(2) + ' ms' : Number(v).toFixed(0) + ' us';
+const clockRow = s => has(s, 'netclock') ? ['Clock', clockName(s.clock)] : has(s, 'os_clock') ? ['Clock', 'system clock, ' + osSync(s.clock_os)] : null;
+const wifiText = s => yes(s.wifi) + (s.ip ? ' ' + esc(s.ip) : '') + (s.ap_mode ? ' ' + sp('warn', '(setup access point on)') : '');
+// What this server has (caps in /api/status). A board without them is firmware with everything.
+const FW_CAPS = {ota: true, restart: true, wifi: true, tasks: true, coredump: true, board_mem: true, netclock: true, links: true, settings: true, settings_edit: true};
+const caps = s => (s && s.caps) || FW_CAPS;
+const has = (s, c) => !!caps(s)[c];
+const memRow = s => has(s, 'board_mem') ? ['Memory free', kb(s.heap_free) + ' internal, ' + kb(s.psram_free) + ' PSRAM'] :
+  has(s, 'sys_mem') ? ['Process memory', kb(s.rss) + ' resident, ' + kb(s.rss_peak) + ' peak'] : null;
+// Each core's busy share (cpu: one figure per core, with the FreeRTOS run-time stats built in).
+const cpuRow = s => (s.cpu || s.cpu_process != null) && ['CPU', (s.cpu || []).map((v, c) => 'core ' + c + ' ' + sp(v > 0.9 ? 'bad' : v > 0.75 ? 'warn' : '', pct(v))).join(', ') +
+  (s.cpu_process != null ? (s.cpu ? '; ' : '') + 'this program ' + pct(s.cpu_process) : '')];
+// The battery (power: a board with a power key or a battery monitor).
+const battRow = s => s.power && s.power.battery_mv != null && ['Battery', (s.power.battery_pct < 0 ? sp('mute', 'none') :
+  sp(s.power.battery_pct < 15 ? 'bad' : s.power.battery_pct < 30 ? 'warn' : '', s.power.battery_pct + '%')) +
+  ' <span class="mute">(' + (s.power.battery_mv / 1000).toFixed(2) + ' V)</span>'];
+const buildRow = s => ['Build', (/-dirty$/.test(s.version) ? sp('bad', esc(s.version)) : esc(s.version)) + (s.idf ? ' · IDF ' + esc(s.idf) : '')];
+const boardRows = s => [
+  ['Runs', (radios(s).concat(sdrs(s), modems(s)).map(x => x.name).filter(Boolean).map(esc).join(', ') || '-') +
+    (s.usb_either ? ' <span class="mute">(both on USB: whichever is plugged in runs)</span>' : '')],
+  has(s, 'settings') && ['Settings', s.settings_ok ? sp('ok', 'ok') : sp('bad', esc(s.settings_error) + ' (running the defaults)')],
+  has(s, 'wifi') && ['Wi-Fi', wifiText(s)], clockRow(s), memRow(s), cpuRow(s), battRow(s),
+  ['Up', dur(s.uptime_s) + ' <span class="mute">(last ' + (has(s, 'coredump') ? 'reset' : 'start') + ': ' + esc(s.reset) + ')</span>'],
+  has(s, 'coredump') && ['Crash', crashText(s.crash)], has(s, 'crash') && ['Last exit', exitText(s.last_exit)], buildRow(s)];
+// A host's memory: the process's, and the system's.
+const hostMemCard = s => '<h2>Memory</h2>' + kv([['Process', kb(s.rss) + ' resident, ' + kb(s.rss_peak) + ' peak'],
+  s.mem_total != null && ['System', kb(s.mem_avail) + ' available of ' + kb(s.mem_total)]]);
+// The system clock's card (Network): the OS's NTP discipline, read only.
+function osClockCard(s) {
+  const o = s.clock_os || {};
+  return '<h2>Clock ' + (o.known && o.synced ? pill('ok', 'synchronized') : o.known ? pill('warn', 'not synchronized') : '') + '</h2>' +
+    kv([['Source', esc(o.source || 'system clock')], ['State', osSync(o)],
+      o.known && ['Estimated error', usText(o.est_error_us)], o.known && ['Maximum error', usText(o.max_error_us)],
+      o.known && ['Offset', usText(o.offset_us)], o.known && ['Frequency', (o.freq_ppm == null ? '-' : Number(o.freq_ppm).toFixed(3) + ' ppm')]]) +
+    '<p class="mute">The operating system sets this clock (its NTP client); this page only reads it.</p>';
+}
+// The memory plan (docs/spec/fw/memory.md): what each role claimed at boot, and the heap now.
+const freeLargest = (o, label) => o ? kb(o.free) + ' free, ' + kb(o.largest) + ' in one piece' + (label || '') : '-';
+function memCard(m) {
+  if (!m) return '<h2>Memory</h2>' + kv([['Free', '-']]);
+  const i = m.internal, roles = Object.entries(m.roles || {});
+  const state = r => r.state == 'planned' ? (r.why ? sp('warn', 'planned, ' + esc(r.why)) : sp('ok', 'planned')) :
+    sp(r.state == 'refused' ? 'bad' : 'mute', esc(r.state) + (r.why ? ': ' + esc(r.why) : ''));
+  const claims = (name, r) => '<details data-k="mem.' + esc(name) + '"' + (opened.has('mem.' + name) ? ' open' : '') + '><summary>' +
+    esc(name) + ' claims</summary><div class="wrap"><table><tr><th>Claim</th><th class="n">Bytes</th><th>In</th><th>How</th></tr>' +
+    Object.entries(r.claims || {}).map(([k, c]) => '<tr><td>' + esc(k) + '</td><td class="n">' + num(c.bytes) + '</td><td>' + esc(c.in) +
+      '</td><td>' + esc(c.how) + (c.how == 'hold' ? ' (' + c.handed + ' handed over)' : c.how == 'alloc' && !c.taken ? ' <span class="mute">(not taken)</span>' : '') +
+      '</td></tr>').join('') + '</table></div></details>';
+  return '<h2>Memory ' + (!m.planned ? pill('warn', 'not planned') : m.ok ? pill('ok', 'plan fits') : pill('bad', 'plan short')) + '</h2>' +
+    (m.error ? '<p>' + sp('bad', esc(m.error)) + '</p>' : '') +
+    kv([['Internal', freeLargest(i)], ['DMA', freeLargest(m.dma)], ['PSRAM', freeLargest(m.psram)],
+      ['Margin', kb(m.margin) + ' kept for Wi-Fi and lwIP' + (m.strict ? ' (strict)' : '') + ', ' +
+        (m.spare >= 0 ? kb(m.spare) + ' spare' : sp('bad', kb(-m.spare) + ' short'))],
+      i && ['Planned', kb(i.planned) + ' internal held, ' + kb(i.budget) + ' budgeted, ' + kb(m.psram && m.psram.planned) + ' PSRAM'],
+      i && ['Outside the plan', kb(i.outside_plan) + ' <span class="mute">(of ' + kb(i.at_plan) + ' free at the plan: budgets, Wi-Fi, lwIP, the rest)</span>']]) +
+    (roles.length ? '<div class="wrap"><table><tr><th>Role</th><th>State</th><th class="n">Internal</th><th class="n">DMA</th><th class="n">PSRAM</th><th class="n">Budget</th></tr>' +
+      roles.map(([k, r]) => '<tr><td>' + esc(k) + '</td><td style="white-space:normal">' + state(r) + '</td><td class="n">' + kb(r.internal) +
+        '</td><td class="n">' + kb(r.dma) + '</td><td class="n">' + kb(r.psram) + '</td><td class="n">' + kb(r.budget) + '</td></tr>').join('') +
+      '</table></div>' + roles.map(([k, r]) => claims(k, r)).join('') : '');
+}
+// A host tool's last exit, as its supervisor recorded it
+function exitText(x) {
+  if (!x) return 'none recorded';
+  return sp(x.signal ? 'bad' : 'warn', x.signal ? 'killed by ' + esc(x.signal_name || 'signal ' + x.signal) : 'exited with code ' + x.rc) +
+    (x.at ? ', ' + ago(Date.now() / 1000 - x.at) : '') + ' · <a href="/api/crash">its log</a>';
+}
+function crashText(c) {
+  if (!c) return 'none saved';
+  return sp('bad', c.error ? 'core dump, bad: ' + esc(c.error) : esc(c.task) + ' at ' + esc(c.pc) + ', ' + esc(c.cause) +
+    (c.details ? ': ' + esc(c.details) : '') + (c.this_image !== false ? '' : ' (image ' + esc(c.elf) + ')')) +
+    ' · <a href="/api/coredump">core dump</a>';
+}
+
+// ── a roamer or repeater ──────────────────────────────────────────────────
+// with an Apps card for the repeater itself, this card is its radio
+const rname = r => (r.mode === 'roamer' ? 'Roamer ' : S.s && S.s.apps && S.s.apps.some(a => a.name == r.name) ? 'Radio of ' : r.mode === 'sfr repeater' ? 'SFR repeater ' : 'Repeater ') + esc(r.name);
+const rstate = (r, either) => either && !r.started ? pill('warn', 'waiting') : r.radio_error || !r.radio_ready ? pill('bad', 'not ready') :
+  r.keyed || r.sending ? pill('ok', 'on air') : r.heard ? pill('ok', 'hearing') : pill('ok', 'ready');
+const chan = r => mhz(r.frequency) + ' CC' + r.colorCode + (r.state ? ', ' + esc(r.state) : '') +
+  (r.listening ? ', listening' : '') + (r.scanning ? ', scanning' : '') + (r.keyed ? ', ' + sp('ok', 'keyed') : '');
+const radioRow = r => ['Radio', yes(r.radio_ready) + ' ' + esc(r.modem || (r.modem_open ? 'port open, no answer' : 'not connected (' + r.port + ')')) +
+  (r.radio_error ? '<br>' + sp('bad', esc(r.radio_error)) : '')];
+const bmText = b => esc(b.state.replace('_', ' ')) + ' <span class="mute">(' + num(b.logins) + ' logins, ' + cnt(b.refusals) + ' refused' +
+  (b.refused_at ? ' last at ' + esc(b.refused_at) : '') + ', quiet ' + cnt(b.went_quiet) + (b.state == 'up' ? '' : ', retry in up to ' + b.backoff_s + ' s') + ')</span>';
+const hbRow = r => r.brandmeister ? ['BrandMeister', bmText(r.brandmeister) + '<br>' + num(r.hblink_tx) + ' sent, ' + num(r.hblink_rx) + ' received'] :
+  !('hblink' in r) ? ['HBlink4', sp('mute', 'no peer: not on an HBlink network')] :
+  ['HBlink4', up(r.hblink) + ' <span class="mute">(' + num(r.hblink_tx) + ' sent, ' + num(r.hblink_rx) + ' received)</span>' + (r.sctp ?
+  '<br>SCTP ' + esc(r.sctp.state) + ', RTT ' + r.sctp.srtt_ms + ' ms, ' + cnt(r.sctp.retransmits + r.sctp.fast_retransmits) + ' resent, ' +
+  cnt(r.sctp.abandoned) + ' given up, ' + cnt(r.sctp.failures) + ' lost' : '')];
+const R_KNOWN = 'name mode started port split modem_open radio_ready radio_error modem protocol radio requests no_reply refused bursts_heard state listening scanning status_misses queue_dropped keyed busy1 busy2 dropped jitter frequency colorCode hblink hblink_tx hblink_rx brandmeister mqtt heard sending channels'.split(' ');
+function roamerFull(r, either) {
+  const w = either && waiting(r, 'the radio'), j = r.jitter, sl = r.split;
+  return card(rname(r) + ' ' + rstate(r, either), kv(w || [
+    radioRow(r),
+    ['Kind / protocol', esc(r.radio || '-') + ' / ' + r.protocol],
+    ['Channel', chan(r)],
+    ['Heard / sending', esc(r.heard || '-') + ' / ' + esc(r.sending || '-')],
+    ['Modem requests', num(r.requests) + ' (' + cnt(r.no_reply) + ' without a reply, ' + cnt(r.refused) + ' refused)'],
+    ['Bursts heard', num(r.bursts_heard)],
+    r.status_misses != null && ['Transceiver', cnt(r.status_misses) + ' status polls missed, ' + cnt(r.queue_dropped) + ' network bursts dropped'],
+    r.keyed != null && !S.s.apps && ['Repeater', 'slot 1 ' + (r.busy1 ? sp('ok', 'busy') : 'idle') + ', slot 2 ' + (r.busy2 ? sp('ok', 'busy') : 'idle') + ', ' + cnt(r.dropped) + ' bursts dropped'],
+    j && ['Jitter buffer', esc(j.mode) + ', target ' + j.target_ms + ' ms, jitter ' + j.jitter_ms + ' ms, late ' + j.late_ms + ' ms' +
+      (j.min_ms != null ? ' (' + j.min_ms + ' to ' + j.max_ms + ' ms)' : '') + '<br>' + num(j.streams) + ' streams, ' + cnt(j.underruns) +
+      ' underruns, ' + num(j.grown) + ' grown, ' + num(j.shrunk) + ' shrunk'],
+    sl && ['Split', yes(sl.ready) + ' epoch ' + sl.epoch + ', ' + num(sl.tx) + ' sent, ' + num(sl.rx) + ' received, ' + cnt(sl.dropped) + ' dropped, ' + cnt(sl.failed) + ' failed'],
+    has(S.s, 'links') && hbRow(r),
+    has(S.s, 'links') && 'mqtt' in r && ['MQTT', up(r.mqtt)],
+    r.channels && ['Monitoring', r.channels.map(c => esc(c.id) + ' ' + (c.freq / 1e6).toFixed(5) + ' MHz, ' + num(c.bursts) + ' bursts' +
+      (c.rssi ? ', ' + c.rssi + ' dBm' : '') + ('hblink' in c ? ', HBlink4 ' + up(c.hblink) : '')).join('<br>')],
+  ]) + more(r, R_KNOWN, 'r:' + r.name));
+}
+const roamerBrief = (r, either) => card(rname(r) + ' ' + rstate(r, either), kv((either && waiting(r, 'the radio')) ||
+  [radioRow(r), ['Channel', chan(r)], ['Heard', esc(r.heard || '-')], ['Sending', esc(r.sending || '-')], has(S.s, 'links') && ('mqtt' in r ? ['HBlink4 / MQTT', hbUp(r) + ' / ' + up(r.mqtt)] : ['HBlink4', hbUp(r)])]));
+
+// ── the apps: every repeater, parrot and IP gateway the settings have, each with what it's doing ──
+const APP_KIND = {repeater: 'Repeater', parrot: 'Parrot', ipgw: 'IP gateway', trunk: 'Trunked site'};
+const A_KNOWN = 'name type in out cc net slots id group keyed heard bursts_heard bursts_sent dropped state replayed ignored cut src dst'.split(' ');
+const callText = h => h.src + ' to ' + (h.group ? 'TG ' : '') + h.dst;
+function appSlot(a, sl) {
+  const h = (a.heard || []).find(x => x.slot == sl.slot);
+  return ['Slot ' + sl.slot, (h ? sp('ok', 'hearing') + ' ' + callText(h) : sl.sending ? sp('ok', 'sending') + ' a call from the network' : 'idle') +
+    ' <span class="mute">(' + esc(sl.path) + (sl.peer != null ? ', peer ' + sl.peer : '') + ')</span>'];
+}
+function appState(a) {
+  if (a.type == 'repeater') return a.keyed ? pill('ok', 'on air') : (a.heard || []).length ? pill('ok', 'hearing') : 'keyed' in a ? pill('ok', 'ready') : '';
+  return a.state ? pill(a.state == 'idle' ? 'ok' : 'warn', esc(a.state)) : '';
+}
+function appRows(a) {
+  if (a.type == 'repeater') return [
+    ['Frequencies', 'in ' + mhz(a.in) + ', out ' + mhz(a.out) + (a.cc != null ? ', CC' + a.cc : '')],
+    ['Network', a.net ? esc(a.net) : sp('mute', 'none: local only')],
+    ...(a.slots || []).map(sl => appSlot(a, sl)),
+    a.bursts_heard != null && ['Bursts', num(a.bursts_heard) + ' heard' + (a.bursts_sent != null ? ', ' + num(a.bursts_sent) + ' sent, ' + cnt(a.dropped) + ' dropped' : '')],
+  ];
+  return [
+    a.id != null && ['Answers', (a.group ? 'TG ' : 'ID ') + a.id],
+    a.state && a.src && ['Call', callText({src: a.src, dst: a.dst, group: a.group})],
+    a.replayed != null && ['Calls', num(a.replayed) + ' replayed, ' + cnt(a.ignored) + ' ignored, ' + cnt(a.cut) + ' cut short'],
+  ];
+}
+const appCard = a => card(esc(APP_KIND[a.type] || a.type) + ' ' + esc(a.name) + ' ' + appState(a), kv(appRows(a)) + more(a, A_KNOWN, 'a:' + a.name));
+
+// ── the SDR ───────────────────────────────────────────────────────────────
+// What warming up is waiting on: each reading not yet 10 min long, or moving more than it may
+function settleWait(p) {
+  const w = [];
+  if (p.die_c != null) w.push('die ' + p.die_c.toFixed(1) + ' C, ' + (p.die_spread == null ? 'under 10 min of readings' :
+    'moved ' + p.die_spread.toFixed(1) + ' C' + (p.die_spread > p.die_tol ? ' (more than ' + p.die_tol + ' C)' : ', held')));
+  const c = p.clock;
+  if (c) w.push('sample rate ' + (c.spread == null ? 'timed for ' + Math.round(c.span_s / 60) + ' min' +
+    (c.steps ? ' (fit started over ' + c.steps + ' times)' : '') :
+    'moved ' + c.spread.toFixed(2) + ' ppm' + (c.spread > c.spread_tol ? ' (more than ' + c.spread_tol + ')' : ', held')));
+  return w.length ? '(' + w.join('; ') + ')' : '';
+}
+function ppm(p) {
+  if (!p) return '-';
+  const f = (v, n) => v == null ? '-' : (v > 0 ? '+' : '') + v.toFixed(n);
+  let t = 'set to ' + p.rtl + (p.learned == null ? (p.learning ? ', learning' : ', learning off') :
+    ', learned ' + f(p.learned, 2) + ' (' + (p.by == 'clock' ? 'sample clock' : p.channels + ' channels\' AFC') + ')') +
+    (p.saved == null ? '' : ', saved ' + f(p.saved, 2)) + (p.sim == null ? '' : ', simulated ' + f(p.sim, 2)) +
+    (p.table && p.table.length ? '<br>Learned at: ' + p.table.map(e => e.c + ' C ' + f(e.ppm, 2) +
+      (e.n > 1 ? ' (' + e.n + ')' : '')).join(', ') +
+      (p.expected == null ? '' : '; expects ' + f(p.expected, 2) + (p.die_c == null ? '' : ' at ' + p.die_c.toFixed(1) + ' C')) : '') +
+    (p.settled ? '' : '<br><span class="warn">Warming up</span>: nothing saved until the die' +
+      (p.clock ? ' and the sample rate hold' : ' holds') + ' for 10 min. ' + settleWait(p));
+  const c = p.clock;
+  if (c) t += '<br>Sample clock: ' + (c.board == null ? 'waiting for the board\'s clock rate' :
+    c.ppm == null ? 'timing (' + Math.round(c.span_s) + ' s)' :
+    f(c.ppm, 2) + ' &plusmn; ' + c.err.toFixed(2) + ' over ' + Math.round(c.span_s / 60) + ' min' +
+    (c.trusted ? '' : ' <span class="warn">(not yet trusted)</span>')) +
+    (c.steps ? ', ' + c.steps + ' restarts for lost samples' : '');
+  return t;
+}
+/* UTC slot timing: the gate's state and source, how far off, holdover's age, the modem's last slot against the grid */
+function slotTiming(t) {
+  const cls = {aligned: 'ok', holdover: 'warn', free: 'warn', stopped: 'bad'}[t.state];
+  let v = '<span class="' + cls + '">' + esc(t.state) + '</span> on ' + esc(t.source || 'no clock') +
+    (t.err_us == null ? '' : ', within ' + Math.round(t.err_us) + ' us');
+  if (t.state == 'holdover') v += ', for ' + Math.round(t.holdover_s) + ' s';
+  if (t.phase_us != null) v += '; the last slot ' + t.phase_us.toFixed(1) + ' us off before steering (' + t.slips + ' samples slipped or inserted)';
+  if (t.why) v += '<br>' + esc(t.why);
+  return v;
+}
+// A board's front end by its kind; a host tool's device by its name
+const feRow = d => [{lr2021: 'LR2021', sx1255: 'SX1255', host: 'Device'}[d.frontend] || 'RTL-SDR', (d.sim ? '<span class="warn">none</span> ' : yes(d.rtl_open) + ' ') +
+  esc(d.rtl || 'not plugged in') + (d.rtl_error ? '<br>' + sp('bad', esc(d.rtl_error)) : '')];
+const rxRow = d => ['Receiving', yes(d.receiving) + (d.calibrating ? ' ' + sp('warn', 'calibrating (tuned to the TX LO)') :
+  d.center_hz ? ' at ' + (d.center_hz / 1e6).toFixed(5) + ' MHz' : '') + ', ' + d.sample_rate / 1000 + ' kS/s, gain ' +
+  (d.gain_db == null ? 'tuner AGC' : d.gain_db + ' dB' + (d.agc ? ' (AGC)' : ''))];
+function usbRow(d) {
+  if (d.samples_expected_per_s != null) { // a host tool: samples a second against the rate, what the device dropped
+    const r = d.samples_per_s == null ? null : d.samples_per_s / d.samples_expected_per_s;
+    return ['Samples', (r == null ? 'not yet measured' : (d.samples_per_s / 1000).toFixed(1) + ' of ' + d.samples_expected_per_s / 1000 + ' kS/s (' +
+      sp(r < 0.99 ? 'warn' : '', (100 * r).toFixed(1) + '%') + ')') + ', ' + cnt(d.read_errors) + ' errors, ' + cnt(d.overflows) + ' overflows' +
+      (d.lost_ms ? ', ' + sp('warn', d.lost_ms.toFixed(1) + ' ms lost') : '')];
+  }
+  const r = d.usb_bytes_per_s == null ? null : d.usb_bytes_per_s / d.usb_expected_per_s;
+  const u = r == null ? '-' : Math.round(d.usb_bytes_per_s / 1000) + ' of ' + Math.round(d.usb_expected_per_s / 1000) + ' KB/s (' +
+    sp(r < 0.99 ? 'warn' : '', (100 * r).toFixed(1) + '%') + ')';
+  return [d.sim ? 'Samples (simulated)' : d.frontend == 'lr2021' ? 'SPI samples' : 'USB samples', u + ', ' + cnt(d.usb_errors) + ' errors, ' +
+    cnt(d.ring_overflows) + (d.sim ? ' chunks dropped (late)' : ' ring overflows')];
+}
+const STAGE = {input: 'input', channelize: 'channelizer', demod: 'demods', track: 'trackers'};
+const loadRow = d => d.cpu_load != null && ['DSP load', sp(d.cpu_load > 0.9 ? 'bad' : d.cpu_load > 0.75 ? 'warn' : '', pct(d.cpu_load)) +
+  (d.load_of ? ' of ' + esc(d.load_of) : ' of core 1 (esp-dsp FFT ' + (d.esp_dsp_fft ? 'on' : 'off') + ', FIR ' + (d.esp_dsp_fir ? 'on' : 'off') + ')') +
+  (d.cpu_stages ? '<br><span class="mute">' + Object.entries(d.cpu_stages).map(([k, v]) => esc(STAGE[k] || k.replace(/_/g, ' ')) + ' ' + pct(v)).join(', ') +
+  '</span>' : '')];
+// A host tool's SDR that transmits too: its channel and LO, the gain, keyed or not
+const txRow = d => d.tx_hz != null && ['Transmitting', (d.tx_on ? sp('ok', 'keyed') : 'idle') + ' on ' + mhz(d.tx_hz) + ' (LO ' + mhz(d.tx_lo_hz) +
+  '), gain ' + d.tx_gain_db + ' dB, ' + cnt(d.tx_errors) + ' write errors'];
+const sstate = (d, either) => either && !d.started ? pill('warn', 'waiting') : d.rtl_error ? pill('bad', 'not receiving') :
+  d.calibrating ? pill('warn', 'calibrating') : !d.receiving ? pill('bad', 'not receiving') : d.tx_on ? pill('ok', 'transmitting') : pill('ok', 'receiving');
+const S_KNOWN = ('name started rtl_open sim frontend rtl rtl_error receiving sample_rate center_hz gain_db cpu_load cpu_stages usb_bytes_per_s ' +
+  'usb_expected_per_s usb_errors ring_overflows ppm mqtt mqtt_dropped hblink_peers hblink_up esp_dsp_fft esp_dsp_fir channels slot_timing ' +
+  'calibrating agc samples_per_s samples_expected_per_s read_errors overflows lost_ms load_of tx_hz tx_lo_hz tx_gain_db tx_on tx_errors').split(' ');
+const busy = (radio, ch) => [...S.calls.values()].some(c => c.active && c.radio == radio && c.channel == ch);
+const mqttRow = d => 'mqtt' in d && ['MQTT', up(d.mqtt) + ', ' + cnt(d.mqtt_dropped) + ' posts dropped'];
+const peersRow = d => d.hblink_peers > 0 && ['HBlink4', sp(d.hblink_up < d.hblink_peers ? 'warn' : '', d.hblink_up + ' of ' + d.hblink_peers) + ' peers registered'];
+const sdrFull = (d, either) => card('SDR ' + esc(d.name) + ' ' + sstate(d, either), kv((either && waiting(d, 'an RTL-SDR')) || [
+    feRow(d), rxRow(d), usbRow(d), txRow(d),
+    d.ppm && ['Tuner ppm', ppm(d.ppm)],
+    loadRow(d),
+    d.slot_timing && d.slot_timing.mode == 'utc' && ['Slot timing', slotTiming(d.slot_timing)],
+    mqttRow(d), peersRow(d),
+  ]) + more(d, S_KNOWN, 's:' + d.name));
+// Each SDR's channels: one table, or a table each under its name
+function chanTables(list) {
+  $('chans').innerHTML = list.map(d => (list.length > 1 ? '<h3>SDR ' + esc(d.name) + '</h3>' : '') + chanTable(d.name, d.channels || [])).join('');
+}
+const chanTable = (radio, chans) => '<table><tr><th>Id</th><th>Name</th><th class="n">MHz</th><th>In window</th><th class="n">Bursts</th><th class="n">RSSI</th>' +
+    '<th class="n w">AFC Hz</th><th class="n w">Idle</th></tr>' + chans.map(c => '<tr' + (busy(radio, c.id) ? ' class="live"' : '') + '><td>' +
+      esc(c.id) + '</td><td>' + esc(c.name) + '</td><td class="n">' + (c.freq / 1e6).toFixed(5) + '</td><td>' + yes(c.in) + '</td><td class="n">' +
+      num(c.bursts) + '</td><td class="n">' + (c.rssi ? c.rssi + ' dBm' : '-') + '</td><td class="n w">' + c.afc + '</td><td class="n w">' +
+      (c.idle == null ? '-' : c.idle + '%') + '</td></tr>').join('') + '</table>';
+const sdrBrief = (d, either) => card('SDR ' + esc(d.name) + ' ' + sstate(d, either), kv((either && waiting(d, 'an RTL-SDR')) ||
+  [feRow(d), rxRow(d), usbRow(d), txRow(d), loadRow(d), d.channels && ['Channels', d.channels.filter(c => c.in).length + ' of ' + d.channels.length + ' in the window'],
+   ('mqtt' in d || d.hblink_peers > 0) && ['MQTT / HBlink4', ('mqtt' in d ? up(d.mqtt) : '-') + ' / ' + (d.hblink_peers > 0 ? d.hblink_up + ' of ' + d.hblink_peers + ' peers' : '-')]]));
+
+// ── a radio or modem a host tool drives on a port (a RadioFoundry radio's hotspot, an MMDVM) ──
+const M_KNOWN = 'name kind role port open ready version state error'.split(' ');
+const mstate = m => m.error ? pill('bad', 'failed') : !m.open ? pill('bad', 'not open') : !m.ready ? pill('warn', 'starting') : pill('ok', 'ready');
+const mrows = m => [['Port', yes(m.open) + ' ' + esc(m.port || '-') + (m.error ? '<br>' + sp('bad', esc(m.error)) : '')],
+  m.role && ['Role', esc(m.role)], ['Answers', esc(m.version || '-')], m.state && ['State', esc(m.state)]];
+const modemFull = m => card(esc(m.kind || 'Modem') + ' ' + esc(m.name) + ' ' + mstate(m), kv(mrows(m)) +
+  fields(flat(m).filter(([k]) => !M_KNOWN.includes(k.split('.')[0]))));
+const modemBrief = m => card(esc(m.kind || 'Modem') + ' ' + esc(m.name) + ' ' + mstate(m), kv(mrows(m)));
+
+// ── each tab, from the last status ────────────────────────────────────────
+function render() {
+  const s = S.s;
+  if (!s) return;
+  const p = problems(s), nb = p.filter(x => x[0] == 'bad').length, h = $('health');
+  h.className = 'pill ' + (nb ? 'bad' : p.length ? 'warn' : 'ok');
+  h.textContent = nb ? nb + (nb > 1 ? ' problems' : ' problem') : p.length ? p.length + (p.length > 1 ? ' warnings' : ' warning') : 'All good';
+  const t = S.tab, rs = radios(s), ds = sdrs(s);
+  if (t == 'overview') {
+    $('ov_health').innerHTML = '<h2>' + (has(s, 'coredump') ? 'Board ' : 'Program ') + (p.length ? '' : pill('ok', 'all good')) + '</h2>' + (p.length ? '<ul class="prob">' +
+      p.map(x => '<li class="' + x[0] + '">' + esc(x[1]) + '</li>').join('') + '</ul>' : '') + kv(boardRows(s));
+    $('ov_cards').innerHTML = rs.map((r, i) => roamerBrief(r, s.usb_either && !i)).join('') + ds.map(d => sdrBrief(d, s.usb_either)).join('') +
+      modems(s).map(modemBrief).join('');
+  } else if (t == 'radios') {
+    $('apps').innerHTML = (s.apps || []).map(appCard).join('');
+    $('radios').innerHTML = rs.map((r, i) => roamerFull(r, s.usb_either && !i)).join('');
+    $('sdrs').innerHTML = ds.map(d => sdrFull(d, s.usb_either)).join('');
+    $('modems').innerHTML = modems(s).map(modemFull).join('');
+    $('specbox').hidden = !(s.sdr || has(s, 'spectrum'));
+    const cs = ds.filter(d => d.channels);
+    $('chanbox').hidden = !cs.length;
+    if (cs.length) chanTables(cs);
+    if (s.sdr) spec.chans = s.sdr.channels;
+    const many = has(s, 'spectrum') && ds.length > 1, names = ds.map(d => d.name).join('\n'), pick = $('specsdr');
+    pick.hidden = !many;
+    if (many && pick.dataset.names != names) {                         // a host tool's SDRs: one spectrum at a time
+      pick.dataset.names = names;
+      pick.innerHTML = ds.map((d, i) => '<option value="' + i + '">' + esc(d.name) + '</option>').join('');
+      if (spec.sdr >= ds.length) specPick(0);
+      pick.value = spec.sdr;
+    }
+    $('noradio').hidden = !!(rs.length || ds.length || modems(s).length);
+  } else if (t == 'network') {
+    $('links').innerHTML = has(s, 'wifi') || has(s, 'links') ? card('Links', kv([has(s, 'wifi') && ['Wi-Fi', wifiText(s)], clockRow(s),
+      ...(has(s, 'links') ? rs.map(r => [esc(r.name), 'HBlink4 ' + hbUp(r) + ', MQTT ' + up(r.mqtt) + (r.sctp ? ', SCTP ' + esc(r.sctp.state) + ' (RTT ' + r.sctp.srtt_ms + ' ms)' : '')]) : []),
+      ...(has(s, 'links') ? ds.filter(d => 'mqtt' in d || d.hblink_peers > 0).map(d => [esc(d.name), ('mqtt' in d ? 'MQTT ' + up(d.mqtt) : '') +
+        ('mqtt' in d && d.hblink_peers > 0 ? ', ' : '') + (d.hblink_peers > 0 ? 'HBlink4 ' + d.hblink_up + ' of ' + d.hblink_peers + ' peers' : '')]) : [])])) : '';
+    if (has(s, 'os_clock')) $('osclock').innerHTML = osClockCard(s);
+  } else if (t == 'maint') {
+    $('m_board').innerHTML = '<h2>' + (has(s, 'coredump') ? 'Board' : 'Program') + '</h2>' + kv([buildRow(s), ['Up', dur(s.uptime_s)],
+      [has(s, 'coredump') ? 'Last reset' : 'Last start', esc(s.reset)], memRow(s), cpuRow(s), battRow(s),
+      has(s, 'coredump') && ['Built with', [s.build_roamer && 'roamer', s.build_sdr && 'SDR'].filter(Boolean).join(', ') || '-']]);
+    $('pwroff').hidden = !(s.power && s.power.key);
+    $('m_more').innerHTML = extras(s).map(([k, v]) => card(esc(k.replace(/_/g, ' ')), v && typeof v == 'object' ? fields(flat(v)) : fv(k, v))).join('');
+    const c = s.crash, x = s.last_exit;
+    if (has(s, 'crash')) $('m_crash').innerHTML = '<h2>Last exit ' + (x ? pill(x.signal ? 'bad' : 'warn', x.signal ? 'crashed' : 'stopped') : pill('ok', 'none')) +
+      '</h2>' + kv([['Last', exitText(x)], x && x.last_line && ['Its last line', '<code>' + esc(x.last_line) + '</code>']]) +
+      (x ? '<button type="button" class="sec" onclick="eraseExit()">Erase the record</button>' : '');
+    else $('m_crash').innerHTML = '<h2>Crash ' + (c ? pill('bad', 'core dump saved') : pill('ok', 'none')) + '</h2>' + kv([['Last', crashText(c)],
+      c && c.exccause != null && ['Cause', esc(c.cause) + ' (' + c.exccause + '), address ' + esc(c.excvaddr)],
+      c && c.backtrace && ['Backtrace', '<code>' + esc(c.backtrace) + '</code>' + (c.backtrace_corrupted ? ' ' + sp('warn', '(corrupted)') : '')],
+      c && ['Size', kb(c.size)]]) + (c ? '<button type="button" class="sec" onclick="eraseDump()">Erase the core dump</button>' : '');
+    $('m_mem').innerHTML = has(s, 'board_mem') ? memCard(s.memory) : hostMemCard(s);
+    $('tests').hidden = !s.build_sdr;
+    if (s.build_sdr) $('tests_t').innerHTML = '<dt>Self-test</dt><dd>' + esc(s.selftest || 'not run') + '</dd><dt>USB spike</dt><dd>' + esc(s.spike || 'not run') + '</dd>';
+  }
+  if (t == 'overview' || t == 'heard') renderHeard();
+}
+
+// ── last heard ────────────────────────────────────────────────────────────
+function callRow(c, now, brief) {
+  const a = (now - c.t0) / 1000, d = c.active ? a : c.duration;
+  const sig = [c.rssi != null && c.rssi + ' dBm', c.ber != null && c.ber.toFixed(1) + '% BER'].filter(Boolean).join(' · ');
+  const info = [c.kind == 'data' && 'data' + (c.frames != null ? ', ' + c.frames + ' blocks' : ''), c.kind == 'csbk' && esc(c.desc || 'CSBK'),
+    c.late && 'late entry', c.emergency && sp('bad', 'emergency'), c.encrypted && sp('warn', 'encrypted'),
+    c.end == 'lost' && sp('warn', 'lost')].filter(Boolean).join(', ');
+  const tt = c.start_ms ? new Date(c.start_ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '';
+  return '<tr' + (c.active ? ' class="live"' : '') + '><td title="' + tt + '">' + (c.active ? sp('ok', '&#9679; live') : ago(a)) + '</td><td>' +
+    pill(c.dir, c.dir.toUpperCase()) + '</td><td class="n">' + c.src + '</td><td>' + (c.group ? 'TG ' : '') + c.dst + '</td>' +
+    (brief ? '' : '<td class="n">' + c.slot + '</td>') + '<td>' + esc(c.radio) + (c.channel ? ' / ' + esc(c.channel) : '') +
+    (brief ? ' <span class="mute">TS' + c.slot + (c.freq ? ' ' + (c.freq / 1e6).toFixed(4) : '') + '</span>' : '') + '</td>' +
+    (brief ? '' : '<td class="w">' + (c.freq ? (c.freq / 1e6).toFixed(5) : '') + (c.cc != null ? ' CC' + c.cc : '') + '</td>') +
+    '<td class="n">' + (c.kind == 'csbk' ? '' : dur(d)) + '</td>' + (brief ? '' : '<td class="w">' + sig + '</td><td>' + info + '</td>') + '</tr>';
+}
+function renderHeard() {
+  const now = Date.now(), all = [...S.calls.values()].sort((a, b) => b.id - a.id);
+  const head = brief => '<table><tr><th>When</th><th></th><th class="n">From</th><th>To</th>' + (brief ? '' : '<th class="n">Slot</th>') +
+    '<th>Radio</th>' + (brief ? '' : '<th class="w">MHz</th>') + '<th class="n">Length</th>' + (brief ? '' : '<th class="w">Signal</th><th></th>') + '</tr>';
+  const none = '<p class="mute">No calls yet.</p>';
+  if (S.tab == 'overview') {
+    const act = all.filter(c => c.active), rest = all.filter(c => !c.active).slice(0, Math.max(0, 6 - act.length));
+    $('ov_lhn').textContent = act.length ? act.length + ' active' : '';
+    $('ov_heard').innerHTML = all.length ? head(true) + act.concat(rest).map(c => callRow(c, now, true)).join('') + '</table>' : none;
+  } else {
+    const f = S.f, l = all.filter(c => f == 'all' || (f == 'live' ? c.active : c.dir == f));
+    $('lh_t').innerHTML = l.length ? head(false) + l.map(c => callRow(c, now, false)).join('') + '</table>' : none;
+  }
+}
+async function heard() {
+  try {
+    let d = await (await fetch('/api/lastheard?since=' + S.seq)).json();
+    if (d.seq < S.seq) { S.calls.clear(); d = await (await fetch('/api/lastheard')).json(); }   // the board restarted
+    const now = Date.now();
+    for (const c of d.calls) { c.t0 = now - c.age_s * 1000; S.calls.set(c.id, c); }
+    S.seq = d.seq; S.max = d.max || 50; S.now = d.now_ms; S.nowAt = now;
+    for (const id of [...S.calls.keys()].sort((a, b) => b - a).slice(S.max)) S.calls.delete(id);
+  } catch (e) {}
+}
+$('lh_seg').onclick = e => { const f = e.target.dataset.f; if (!f) return; S.f = f;
+  for (const b of $('lh_seg').children) b.classList.toggle('on', b == e.target); renderHeard(); };
+
+// ── a trunked site (GET /api/trunk): its registered radios, and what it heard and answered ──
+const L = s => window.rdofT ? window.rdofT(s) : s;
+const T3 = {d: null, at: 0, id: '', f: 'all'};
+async function trunk() {
+  try { const r = await fetch('/api/trunk'); if (r.ok) { T3.d = await r.json(); T3.at = Date.now(); } } catch (e) {}
+}
+// The answers' reasons (ETSI TS 102 361-4 table 7.62), by the number in the activity
+const T3_REASON = {0x60: 'Accepted', 0x61: 'Stored for forwarding', 0x62: 'Registration accepted', 0x63: 'Accepted for polling',
+  0x64: 'Authentication response', 0x65: 'Registered, talkgroup refused', 0x44: 'Accepted by the radio', 0x45: 'Call back',
+  0x46: 'Radio alerting', 0x47: 'Accepted by the radio', 0x20: 'Not supported', 0x21: 'Not allowed', 0x22: 'Refused for now',
+  0x23: 'Refused by the system', 0x24: 'Radio not registered', 0x25: 'Radio not reachable', 0x26: 'Diversion failed',
+  0x27: 'System busy', 0x29: 'Cancel refused', 0x2A: 'Registration refused', 0x2B: 'Registration denied',
+  0x2C: 'IP connection failed', 0x2D: 'Not registered', 0x2E: 'Called radio busy', 0x2F: 'Talkgroup not allowed',
+  0x30: 'Upload damaged', 0x13: 'Radio busy', 0x14: 'Refused by the radio', 0x16: 'Duplex not supported', 0xA0: 'Queued',
+  0xA1: 'Queued, called radio busy', 0xE0: 'Wait'};
+const t3Reason = r => r == null ? '' : T3_REASON[r] ? esc(L(T3_REASON[r])) : 'reason 0x' + r.toString(16).toUpperCase().padStart(2, '0');
+const T3_SERVICE = {registration: 'Registration request', deregistration: 'Deregistration request', group_voice: 'Group call request',
+  private_voice: 'Private call request', private_data: 'Data call request', group_data: 'Group data call request',
+  private_udt: 'Short data', group_udt: 'Group short data', udt_poll: 'Short data poll', status: 'Status message',
+  divert: 'Call diversion request', call_answer: 'Call answer', duplex: 'Duplex call request',
+  supplementary: 'Supplementary service request', cancel: 'Cancel request'};
+const T3_REG = {register: 'Registered', deregister: 'Deregistered', expire: 'Registration expired', deny: 'Registration denied',
+  refuse: 'Registration refused', auth_ok: 'Authenticated', auth_fail: 'Authentication failed', auth_none: 'No authentication answer'};
+const T3_PDU = {C_ACKD: 'Acknowledged', C_NACKD: 'Refused', C_QACKD: 'Queued', C_WACKD: 'Wait', C_AHOY: 'Radio check',
+  grant: 'Channel grant', C_MOVE: 'Move to another channel'};
+const T3_END = {hang: 'hang time over', timer: 'call time limit', disconnect: 'ended by the radio', command: 'cleared by a command',
+  withdrawn: 'site off the air', preempted: 'pre-empted by an emergency call', interrupted: 'interrupted'};
+const T3_QUEUE = {queued: 'Call queued', dequeued: 'Left the queue', dropped: 'Dropped from the queue'};
+const t3Who = (id, group) => (group ? 'TG ' : '') + id;
+const t3Where = x => x.carrier ? ' <span class="mute">· ' + L('carrier') + ' ' + x.carrier + ', ' + L('slot') + ' ' + x.slot + '</span>' : '';
+const t3Id = id => '<a href="#site" class="id" data-id="' + id + '">' + id + '</a>';
+const t3Age = ms => { const d = T3.d; return ago((d.now - ms) / 1000 + (Date.now() - T3.at) / 1000); };
+const t3Time = ms => '<span title="' + new Date(ms).toISOString().replace('T', ' ').slice(0, 23) + ' UTC">' + new Date(ms).toISOString().slice(11, 19) + '</span>';
+function t3State(r) {
+  const st = {idle: ['ok', 'Control channel'], talking: ['ok', 'Talking'], call: ['ok', 'In a call'], group: ['net', 'Listening'],
+    setup: ['warn', 'Setting up a call']}[r.state] || ['', r.state];
+  return pill(st[0], esc(L(st[1]))) + (r.carrier ? ' ' + t3Who(r.peer, r.group) + t3Where(r) : '') +
+    (r.demanded ? ' ' + pill('warn', esc(L('Asked to register again'))) : '');
+}
+// An activity entry: [its tone, what happened, the detail], and which filter it belongs to (reg, call)
+function t3Event(a) {
+  if (a.what == 'heard') {
+    const reg = a.service == 'registration' || a.service == 'deregistration';
+    const to = reg ? (a.tg ? 'TG ' + a.tg : a.tg_list ? esc(L('talkgroup list')) : a.no_tg ? esc(L('no talkgroup')) : '') :
+      a.to != null ? t3Who(a.to, /^group/.test(a.service)) : '';
+    const ans = a.answer == 'none' ? sp(a.note ? 'bad' : 'warn', esc(L(a.note == 'other_system' ? 'No answer: registration for another system' : 'No answer'))) :
+      a.answer == 'own_slot' ? esc(L('Granted the control channel slot')) : '';
+    return [a.answer == 'none' ? 'warn' : '', esc(L(T3_SERVICE[a.service] || 'Request')) + (a.kind != null ? ' (' + a.kind + ')' : ''),
+      [to, ans].filter(Boolean).join(', '), reg ? 'reg' : 'call'];
+  }
+  if (a.what == 'answer') {
+    const nack = a.pdu == 'C_NACKD', what = a.reason != null ? t3Reason(a.reason) : esc(L(T3_PDU[a.pdu] || 'Answer'));
+    return [nack ? 'bad' : '', esc(L('Answer sent')), sp(nack ? 'bad' : '', what) + ' <span class="mute">+' + a.after_ms + ' ms</span>',
+      [0x62, 0x65, 0x2A, 0x2B].includes(a.reason) ? 'reg' : 'call'];
+  }
+  if (T3_REG[a.what]) {
+    const bad = /deny|refuse|fail/.test(a.what), warn = a.what == 'expire' || a.what == 'auth_none';
+    return [bad ? 'bad' : warn ? 'warn' : a.what == 'register' ? 'ok' : '', esc(L(T3_REG[a.what])),
+      [a.tg ? 'TG ' + a.tg : '', a.reason != null && ![0x62, 0x2A, 0x2B].includes(a.reason) ? t3Reason(a.reason) : ''].filter(Boolean).join(', '), 'reg'];
+  }
+  if (a.what == 'grant')
+    return ['ok', esc(L('Call granted')), t3Who(a.to, a.group) + t3Where(a) + (a.late ? ' ' + esc(L('(late entry)')) : '') +
+      (a.net ? ' ' + esc(L('(from the network)')) : ''), 'call'];
+  if (T3_QUEUE[a.what])
+    return [a.what == 'dropped' ? 'warn' : '', esc(L(T3_QUEUE[a.what])), t3Who(a.to, a.group) + (a.reason != null ? ', ' + t3Reason(a.reason) : ''), 'call'];
+  if (a.what == 'refuse') return ['bad', esc(L('Request refused')), t3Reason(a.reason), 'call'];
+  if (a.what == 'end')
+    return ['', esc(L('Call ended')), t3Who(a.to, a.group) + t3Where(a) + (T3_END[a.why] ? ', ' + esc(L(T3_END[a.why])) : ''), 'call'];
+  return ['', esc(a.what), '', 'call'];
+}
+function renderTrunk() {
+  const d = T3.d;
+  if (!d) { $('t3_site').innerHTML = '<h2>' + esc(L('Trunked site')) + '</h2><p class="mute">' + esc(L('Waiting for the site')) + '</p>'; return; }
+  const car = (d.carriers || []).map((c, i) => [esc(L('Carrier')) + ' ' + (i + 1), 'out ' + mhz(c.out) + ', in ' + mhz(c.in) +
+    (c.tscc ? ' <span class="mute">(' + esc(L('control channel')) + ')</span>' : '') + (c.enabled ? '' : ' ' + sp('warn', esc(L('Disabled'))))]);
+  $('t3_site').innerHTML = '<h2>' + esc(L('Trunked site')) + '</h2>' + kv([[esc(L('Registered radios')), num(d.regs)],
+    [esc(L('Requests heard')), num(d.rand) + ' <span class="mute">(' + cnt(d.collisions) + ' ' + esc(L('collided')) + ')</span>'],
+    [esc(L('Calls granted')), num(d.grants) + ' <span class="mute">(' + num(d.queue) + ' ' + esc(L('in the queue')) + ')</span>'],
+    [esc(L('Refused')), cnt(d.refused)], ...car]);
+  const id = T3.id.trim(), mine = x => !id || String(x.id) == id;
+  const rs = d.radios.filter(mine);
+  $('t3_nreg').textContent = d.radios_left_out ? d.radios.length + ' ' + L('most recently heard of') + ' ' + d.regs : '';
+  $('t3_radios').innerHTML = rs.length ? '<table><tr><th class="n">' + esc(L('Radio')) + '</th><th>' + esc(L('Talkgroups')) + '</th><th>' +
+    esc(L('Registered')) + '</th><th>' + esc(L('Last heard')) + '</th><th>' + esc(L('State')) + '</th></tr>' + rs.map(r =>
+      '<tr' + (r.carrier ? ' class="live"' : '') + '><td class="n">' + t3Id(r.id) + '</td><td>' + (r.tgs.length ? r.tgs.join(', ') : '-') +
+      '</td><td>' + t3Age(r.registered) + (r.how == 'call' ? ' <span class="mute">(' + esc(L('from a call')) + ')</span>' :
+        r.how == 'loaded' ? ' <span class="mute">(' + esc(L('restored')) + ')</span>' : '') + '</td><td>' + t3Age(r.heard) +
+      '</td><td>' + t3State(r) + '</td></tr>').join('') + '</table>' :
+    '<p class="mute">' + esc(L(id ? 'This radio isn\'t registered here.' : 'No radios registered.')) + '</p>';
+  const acts = d.activity.filter(mine).map(a => [a, t3Event(a)]).filter(([, e]) => T3.f == 'all' || e[3] == T3.f);
+  $('t3_act').innerHTML = acts.length ? '<table><tr><th>' + esc(L('Time (UTC)')) + '</th><th class="n">' + esc(L('Radio')) + '</th><th>' +
+    esc(L('Event')) + '</th><th>' + esc(L('Details')) + '</th></tr>' + acts.map(([a, e]) =>
+      '<tr><td>' + t3Time(a.t) + '</td><td class="n">' + t3Id(a.id) + '</td><td>' + (e[0] ? sp(e[0], e[1]) : e[1]) +
+      '</td><td style="white-space:normal">' + e[2] + '</td></tr>').join('') + '</table>' :
+    '<p class="mute">' + esc(L('Nothing yet.')) + '</p>';
+}
+$('t3_seg').onclick = e => { const f = e.target.dataset.f; if (!f) return; T3.f = f;
+  for (const b of $('t3_seg').querySelectorAll('button')) b.classList.toggle('on', b == e.target); renderTrunk(); };
+$('t3_id').oninput = () => { T3.id = $('t3_id').value; renderTrunk(); };
+for (const k of ['t3_radios', 't3_act']) $(k).onclick = e => { const a = e.target.closest('a[data-id]'); if (!a) return;
+  e.preventDefault(); T3.id = T3.id == a.dataset.id ? '' : a.dataset.id; $('t3_id').value = T3.id; renderTrunk(); };
+
+// ── polling: only what the open tab shows, nothing while the page is hidden ──
+async function status() {
+  try {
+    const s = await (await fetch('/api/status')).json();
+    // the board restarted: its last heard numbering starts again, so the page's must too (heard() can't always tell)
+    if (S.s && s.uptime_s < S.s.uptime_s) { S.calls.clear(); S.seq = 0; }
+    S.s = s;
+    S.statusAt = Date.now();
+    applyCaps(s);
+    $('title').textContent = 'RadioFoundry ' + S.s.name;
+    document.title = S.s.name + ' · RadioFoundry';
+  } catch (e) { $('health').className = 'pill bad'; $('health').textContent = 'no answer'; return; }
+  render();
+}
+function clock() {
+  const s = S.s, ms = S.now ? S.now + Date.now() - S.nowAt : 0;
+  $('clock').innerHTML = [ms ? new Date(ms).toISOString().slice(11, 19) + ' UTC' : S.nowAt ? sp('warn', 'clock not set') : '',
+    s ? 'up ' + dur(s.uptime_s + (Date.now() - S.statusAt) / 1000).replace(/\.\d/, '') : ''].filter(Boolean).join(' · ');
+}
+let n = 0;
+async function tick() {
+  if (document.hidden) return;
+  const t = S.tab, k = n++;
+  if (k % 2 == 0) await status();
+  if ((t == 'overview' || t == 'heard' || t == 'radios') ? k % 2 == 1 : k % 15 == 1) await heard();
+  if (t == 'overview' || t == 'heard') renderHeard();
+  if (t == 'maint' && $('logauto').checked && k % 5 == 0) loadLog();
+  if (t == 'site' && has(S.s, 'trunk')) { await trunk(); renderTrunk(); }
+  clock();
+}
+function show() {
+  const t = (location.hash || '#overview').slice(1);
+  S.tab = document.querySelector('section[data-tab="' + t + '"]') ? t : 'overview';
+  for (const x of document.querySelectorAll('section[data-tab]')) x.classList.toggle('on', x.dataset.tab == S.tab);
+  for (const a of $('nav').children) a.classList.toggle('on', a.hash == '#' + S.tab);
+  if (S.tab == 'settings' && !$('cfg').value) config();
+  if (S.tab == 'maint' && !$('log').textContent) loadLog();
+  if (S.tab == 'site') { renderTrunk(); if (has(S.s, 'trunk')) trunk().then(renderTrunk); }
+  render();
+}
+window.onhashchange = show;
+// Show what this server has (data-cap: any of the caps named), load the cards' scripts it has, and leave a tab it
+// doesn't.
+const loaded = {};
+function applyCaps(s) {
+  const c = caps(s), key = JSON.stringify(c);
+  if (key == S.capsKey) return;
+  S.capsKey = key;
+  for (const el of document.querySelectorAll('[data-cap]')) el.classList.toggle('nocap', !el.dataset.cap.split(' ').some(k => c[k]));
+  for (const [k, src] of [['wifi', '/wifilist.js'], ['netclock', '/netclock.js']])
+    if (c[k] && !loaded[k]) { loaded[k] = true; const e = document.createElement('script'); e.src = src; document.body.appendChild(e); }
+  $('fwh').textContent = c.ota ? 'Firmware update' : 'Restart';
+  if (c.ota && !c.coredump) { /* a host program (rdofradio): its supervisor puts the new one in place */
+    $('fw').accept = '';
+    $('otahelp').textContent = 'Upload a new program (the bundle\'s rdofradio.gz, or rdofradio): it stops, and its supervisor puts the new one in place and starts it.';
+  }
+  $('cfg').readOnly = !c.settings_edit;
+  $('cfgsrc').hidden = !s.settings_source && c.settings_edit;
+  $('cfgsrc').textContent = (c.settings_edit ? 'From ' : 'Read only here: ') + (s.settings_source || 'this program\'s command line');
+  if (!c.ota && !c.coredump && !S.hostSeen) { S.hostSeen = true; $('logauto').checked = true; }
+  const a = [...$('nav').children].find(x => x.hash == '#' + S.tab);
+  if (a && a.classList.contains('nocap')) { history.replaceState(null, '', '#overview'); show(); }
+  if (window.rdofApplyLang) window.rdofApplyLang();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { n = 0; tick(); } });
+
+// ── settings, log, maintenance ────────────────────────────────────────────
+async function config() {
+  const r = await fetch('/api/config'), d = await fetch('/api/resolved');
+  $('cfg').value = r.ok ? await r.text() : '';
+  $('resolved').textContent = d.ok ? await d.text() : '';
+}
+async function post(url) { $('testmsg').textContent = await (await fetch(url, {method: 'POST'})).text(); }
+async function save() {
+  const r = await fetch('/api/config', {method: 'POST', body: $('cfg').value});
+  $('cfgmsg').innerHTML = r.ok ? sp('ok', esc(await r.text())) : sp('bad', esc(await r.text()));
+}
+$('imp').onchange = async () => { const f = $('imp').files[0]; if (f) $('cfg').value = await f.text(); };
+async function loadLog() {
+  const l = $('log'), end = l.scrollTop + l.clientHeight >= l.scrollHeight - 20;
+  l.textContent = await (await fetch('/api/log')).text();
+  if (end) l.scrollTop = 1e9;
+}
+async function tasks() {
+  const r = await fetch('/api/tasks');
+  $('tasks').hidden = false;
+  $('tasks').textContent = r.ok || r.status == 409 ? await r.text() : 'Not in this build (FreeRTOS run-time stats are off).';
+}
+async function powerOff() { if (confirm('Turn the board off? Only its power key turns it on again.')) $('otamsg').textContent = await (await fetch('/api/power_off', {method: 'POST'})).text(); }
+async function restart() { if (confirm(has(S.s, 'coredump') ? 'Restart the board?' : 'Restart the program?')) $('otamsg').textContent = await (await fetch('/api/restart', {method: 'POST'})).text(); }
+async function eraseExit() { if (confirm('Erase the record of the last exit?')) { await fetch('/api/crash', {method: 'DELETE'}); status(); } }
+async function eraseDump() { if (confirm('Erase the saved core dump?')) { await fetch('/api/coredump', {method: 'DELETE'}); status(); } }
+async function ota() {
+  const f = $('fw').files[0];
+  if (!f) return;
+  $('otamsg').textContent = 'uploading ' + f.name + ' (' + kb(f.size) + ')...';
+  const r = await fetch('/api/ota', {method: 'POST', body: f});
+  $('otamsg').innerHTML = r.ok ? sp('ok', esc(await r.text())) : sp('bad', esc(await r.text()));
+}
+// ── spectrum and waterfall ───────────────────────────────────────────────────
+const spec = {sdr: 0, seq: 0, last: null, lo: -110, hi: -30, chans: [], center: 0, rate: 0, busy: false, hover: null,
+  v0: -0.03, v1: 1.03, wf: document.createElement('canvas'),                 // v0..v1: the part of the axis in view
+  pieces: [], cut: true, map: null, key: '', units: 0};               // the row's pieces; the axis, wide gaps cut
+spec.wf.width = 512; spec.wf.height = 220;
+const turbo = [[0,0,0],[20,20,90],[0,90,200],[0,190,200],[120,230,60],[250,220,0],[250,90,0],[255,255,255]];
+const lut = Array.from({length: 256}, (_, i) => {
+  const x = i / 255 * (turbo.length - 1), k = Math.min(Math.floor(x), turbo.length - 2), f = x - k;
+  return turbo[k].map((c, j) => Math.round(c + (turbo[k + 1][j] - c) * f));
+});
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+function specRange(row) {
+  const db = Array.from(row).filter(b => b != 255).map(b => -b / 2).sort((a, b) => a - b);   // 255: nothing there
+  if (!db.length) return;
+  const floor = db[Math.floor(db.length * 0.2)], peak = db[db.length - 1];
+  spec.lo += ((floor - 8) - spec.lo) * 0.2;                       // eased, so it doesn't jump row to row
+  spec.hi += (Math.max(peak + 5, floor + 40) - spec.hi) * 0.2;
+}
+// The row is in pieces: piece k is n bins of bw Hz from f0, at offset off in the row (a wideband row: one piece, the
+// span). The axis is in Hz: the pieces' spans at their width, and a gap between them that's wide (more than three
+// breaks' width) cut to a break (breakMark); a narrower one is shown as it is. u (0..1) is the place on the axis.
+// Pieces that overlap (channels closer than a piece's width) each shown to the midpoint between their centers, so
+// channels 25 kHz apart make one strip; sorted by frequency
+function clipPieces(ps) {
+  ps.sort((a, b) => a.f0 - b.f0);
+  ps.forEach((p, k) => {
+    p.mid = p.f0 + p.n * p.bw / 2; p.lo = p.f0; p.hi = p.f0 + p.n * p.bw;
+    const q = ps[k - 1];
+    if (q && q.hi > p.lo) { const m = (q.mid + p.mid) / 2; q.hi = Math.min(q.hi, m); p.lo = Math.max(p.lo, m); }
+  });
+}
+function buildMap() {
+  const iv = spec.pieces.map(p => [p.lo, p.hi]), segs = [];
+  for (const [a, b] of iv) { const l = segs[segs.length - 1]; if (l && a <= l.f1) l.f1 = Math.max(l.f1, b); else segs.push({f0: a, f1: b, gap: false}); }
+  const data = segs.reduce((t, sg) => t + sg.f1 - sg.f0, 0), brk = data * 0.04;
+  for (let k = segs.length - 1; k > 0; k--) {
+    const a = segs[k - 1].f1, b = segs[k].f0;
+    if (spec.cut && b - a > 3 * brk) segs.splice(k, 0, {f0: a, f1: b, gap: true});
+    else { segs[k - 1].f1 = segs[k].f1; segs.splice(k, 1); }               // shown as it is: one segment
+  }
+  const key = segs.map(sg => sg.f0 + (sg.gap ? '~' : '-') + sg.f1).join();
+  if (key == spec.key) return;
+  const all = spec.whole !== false, fa = spec.map ? uToF(spec.v0) : 0, fb = spec.map ? uToF(spec.v1) : 0;
+  let u = 0;
+  for (const sg of segs) { sg.u0 = u; u += sg.gap ? brk : sg.f1 - sg.f0; sg.u1 = u; }
+  for (const sg of segs) { sg.u0 /= u; sg.u1 /= u; }
+  spec.map = segs; spec.key = key; spec.units = u;
+  if (all || !segs.length) specAll(); else setView(fToU(fa), fToU(fb));  // the same frequencies stay in view
+}
+function segAt(f) { const m = spec.map; for (const sg of m) if (f < sg.f1) return sg; return m[m.length - 1]; }
+function fToU(f) {
+  if (!spec.map || !spec.map.length) return 0;
+  const sg = segAt(f); return sg.u0 + (Math.min(Math.max(f, sg.f0), sg.f1) - sg.f0) / (sg.f1 - sg.f0) * (sg.u1 - sg.u0);
+}
+function uToF(u) {
+  const m = spec.map; if (!m || !m.length) return 0;
+  let sg = m[m.length - 1]; for (const x of m) if (u < x.u1) { sg = x; break; }
+  return sg.f0 + (Math.min(Math.max(u, sg.u0), sg.u1) - sg.u0) / (sg.u1 - sg.u0) * (sg.f1 - sg.f0);
+}
+function specCut() { spec.cut = !spec.cut; $('speccut').classList.toggle('on', spec.cut); spec.key = ''; buildMap(); }
+const spanText = hz => hz >= 1e6 ? (hz / 1e6).toFixed(hz >= 1e7 ? 1 : 2) + ' MHz' : (hz / 1e3).toFixed(0) + ' kHz';
+function breakMark(g, a, b, h, dpr, hidden) {                          // a torn seam either side of a cut
+  g.fillStyle = 'rgba(0,0,0,.4)'; g.fillRect(a, 0, b - a, h);
+  const zz = x => {                                                  // a zigzag down the edge
+    const amp = 2 * dpr, step = 4 * dpr;
+    g.moveTo(x, 0);
+    for (let y = step, k = 1; y <= h + step; y += step, k++) g.lineTo(x + (k % 2 ? amp : -amp), y);
+  };
+  g.strokeStyle = 'rgba(255,255,255,.32)'; g.lineWidth = dpr; g.beginPath(); zz(a); zz(b); g.stroke();
+  if (!hidden) return;
+  const tw = g.measureText(hidden).width, m = (a + b) / 2;
+  g.fillStyle = 'rgba(255,255,255,.45)'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  if (tw < b - a - 8 * dpr) g.fillText(hidden, m, h / 2);
+  else if (b - a > 14 * dpr && tw < h - 8 * dpr) {                    // narrow: written up the cut
+    g.save(); g.translate(m, h / 2); g.rotate(-Math.PI / 2); g.fillText(hidden, 0, 0); g.restore();
+  }
+  g.textAlign = 'left'; g.textBaseline = 'top';
+}
+function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))), m = x / p; return (m < 2 ? 2 : m < 5 ? 5 : 10) * p; }
+function drawSpec() {
+  const c = $('spec'), g = c.getContext('2d'), dpr = window.devicePixelRatio || 1;
+  const w = c.width = Math.round(c.clientWidth * dpr), h = c.height = Math.round(c.clientHeight * dpr);
+  g.font = (11 * dpr) + 'px system-ui'; g.textBaseline = 'top';
+  const vw = spec.v1 - spec.v0, px = u => (u - spec.v0) / vw * w, xf = f => px(fToU(f)), segs = spec.map || [];
+  const seen = sg => !sg.gap && sg.u1 > spec.v0 && sg.u0 < spec.v1;
+  const y = d => h - (d - spec.lo) / (spec.hi - spec.lo) * h;
+  g.strokeStyle = 'rgba(255,255,255,.12)'; g.fillStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1;
+  for (let d = Math.ceil(spec.lo / 10) * 10; d < spec.hi; d += 10) {
+    g.beginPath(); g.moveTo(0, y(d)); g.lineTo(w, y(d)); g.stroke(); g.fillText(d + ' dB', 4 * dpr, y(d) + 2 * dpr);
+  }
+  if (spec.units) {                                                   // a line every 1, 2 or 5 x 10^k Hz, ~90 px apart
+    const step = niceStep(90 * vw * spec.units / c.clientWidth), dp = Math.max(2, Math.min(5, Math.ceil(6 - Math.log10(step))));
+    let free = 52 * dpr;                                              // clear of the dB labels
+    for (const sg of segs.filter(seen))
+      for (let f = Math.ceil(sg.f0 / step) * step; f < sg.f1; f += step) {
+        const x = xf(f); if (x < 0 || x > w) continue;
+        g.strokeStyle = 'rgba(255,255,255,.12)'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke();
+        if (x >= free) {
+          const t = (f / 1e6).toFixed(dp); g.fillStyle = 'rgba(255,255,255,.5)'; g.fillText(t, x + 3 * dpr, h - 14 * dpr);
+          free = x + g.measureText(t).width + 10 * dpr;
+        }
+      }
+  }
+  let free = -1e9;                                                    // labels only where the last one left room
+  for (const ch of [...spec.chans].sort((p, q) => p.freq - q.freq)) {
+    const a = xf(ch.freq - 6250), b = xf(ch.freq + 6250);
+    if (b < 0 || a > w) continue;
+    g.fillStyle = ch.in ? 'rgba(106,169,240,.18)' : 'rgba(255,255,255,.06)';
+    g.fillRect(a, 0, Math.max(b - a, dpr), h);
+    if (a >= free) {
+      g.fillStyle = 'rgba(160,200,255,.9)'; g.fillText(ch.id, a + 2 * dpr, 4 * dpr);
+      free = a + g.measureText(ch.id).width + 8 * dpr;
+    }
+  }
+  if (spec.last) {                                                    // pieces that touch are one line; past a
+    const pts = [];                                                   // channel filter's cutoff, dimmed (attenuated)
+    let end = null;
+    for (const p of spec.pieces) {
+      if (end == null || p.lo > end + p.bw) pts.push(null);           // a bin's slack: 25 kHz apart is one line
+      for (let i = 0; i < p.n; i++) {
+        const f = p.f0 + (i + 0.5) * p.bw;
+        if (f < p.lo || f >= p.hi) continue;
+        pts.push({x: xf(f), y: y(-spec.last[p.off + i] / 2), in: !p.pass || Math.abs(f - p.mid) <= p.pass});
+      }
+      end = p.hi;
+    }
+    const line = (style, keep) => {
+      g.strokeStyle = style; g.lineWidth = 1.2 * dpr; g.beginPath();
+      let on = false;
+      pts.forEach((q, k) => {
+        const nx = pts[k + 1];
+        if (!q || !keep(q, pts[k - 1], nx)) { on = false; return; }
+        on ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y); on = true;
+      });
+      g.stroke();
+    };
+    line('rgba(255,208,64,.35)', () => true);
+    line('#ffd040', q => q.in);
+  }
+  for (const sg of segs)
+    if (sg.gap && sg.u1 > spec.v0 && sg.u0 < spec.v1) breakMark(g, px(sg.u0), px(sg.u1), h, dpr, spanText(sg.f1 - sg.f0));
+  if (spec.hover != null && spec.last && segs.length) {
+    const f = uToF(spec.v0 + spec.hover * vw), sg = segAt(f), right = spec.hover > 0.7;
+    const p = spec.pieces.find(p => f >= p.lo && f < p.hi);
+    const t = sg.gap ? 'cut: ' + (sg.f0 / 1e6).toFixed(4) + ' - ' + (sg.f1 / 1e6).toFixed(4) + ' MHz, nothing received'
+      : (f / 1e6).toFixed(4) + ' MHz' + (p ? '  ' + (-spec.last[p.off + Math.floor((f - p.f0) / p.bw)] / 2).toFixed(1) + ' dBFS' +
+        (p.pass && Math.abs(f - p.mid) > p.pass ? ' (past the channel filter)' : '') : '');
+    g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 1; g.beginPath(); g.moveTo(spec.hover * w, 0); g.lineTo(spec.hover * w, h); g.stroke();
+    g.fillStyle = '#fff'; g.textAlign = right ? 'right' : 'left';
+    g.fillText(t, spec.hover * w + (right ? -6 : 6) * dpr, 20 * dpr);
+    g.textAlign = 'left';
+  }
+}
+function drawWf() {                                                   // the part in view of the rows kept off screen
+  const c = $('wf'), g = c.getContext('2d'), dpr = window.devicePixelRatio || 1, src = spec.wf;
+  const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr), vw = spec.v1 - spec.v0;
+  const px = u => (u - spec.v0) / vw * w, xf = f => px(fToU(f));
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  g.imageSmoothingEnabled = false;
+  g.clearRect(0, 0, w, h);
+  for (const p of spec.pieces) {
+    const a = xf(p.lo), b = xf(p.hi);
+    if (b < 0 || a > w) continue;
+    g.drawImage(src, p.off + (p.lo - p.f0) / p.bw, 0, (p.hi - p.lo) / p.bw, src.height, a, 0, b - a, h);
+    if (p.pass) {                                                     // past the filter's cutoff: dimmed
+      g.fillStyle = 'rgba(0,0,0,.45)';
+      const l = xf(Math.max(p.lo, p.mid - p.pass)), r = xf(Math.min(p.hi, p.mid + p.pass));
+      if (l > a) g.fillRect(a, 0, l - a, h);
+      if (b > r) g.fillRect(r, 0, b - r, h);
+    }
+  }
+  for (const sg of spec.map || [])
+    if (sg.gap && sg.u1 > spec.v0 && sg.u0 < spec.v1) breakMark(g, px(sg.u0), px(sg.u1), h, dpr, '');
+}
+// ── zoom: wheel, pinch, drag, buttons, keys ──
+const MARGIN = 0.03;                                                  // the whole view's border either side
+function setView(a, b, whole) {
+  spec.whole = !!whole;
+  const bw = spec.pieces.length ? Math.min(...spec.pieces.map(p => p.bw)) : 1, most = 1 + 2 * MARGIN;
+  const w = Math.min(most, Math.max(spec.units ? 4 * bw / spec.units : 0.01, b - a));   // at most 4 bins across
+  a = Math.max(-MARGIN, Math.min(1 + MARGIN - w, a));
+  spec.v0 = a; spec.v1 = a + w;
+  $('specinfo').dataset.zoom = w < 1 ? ' Zoom ' + (1 / w).toFixed(1) + 'x.' : '';
+  drawSpec(); drawWf();
+}
+function specAll() { setView(-MARGIN, 1 + MARGIN, true); }
+function zoomAt(fx, k) {                                              // fx: where on the canvas (0..1) stays put
+  const vw = spec.v1 - spec.v0, at = spec.v0 + fx * vw, w = Math.min(1, Math.max(spec.units ? 4 * Math.min(...spec.pieces.map(p => p.bw)) / spec.units : 0.01, vw / k));
+  setView(at - fx * w, at - fx * w + w);
+}
+function panBy(dx) { const vw = spec.v1 - spec.v0; setView(spec.v0 - dx * vw, spec.v1 - dx * vw); }
+for (const id of ['spec', 'wf']) {
+  const c = $(id), pts = new Map();
+  let pinch = null;
+  const fx = e => { const r = c.getBoundingClientRect(); return (e.clientX - r.left) / r.width; };
+  c.addEventListener('wheel', e => {
+    e.preventDefault();
+    const d = e.deltaMode ? e.deltaY * 30 : e.deltaY, dx = e.deltaMode ? e.deltaX * 30 : e.deltaX;
+    if (Math.abs(dx) > Math.abs(d)) panBy(-dx / c.clientWidth);         // a trackpad's sideways swipe
+    else zoomAt(fx(e), Math.exp(-d * (e.ctrlKey ? 0.01 : 0.002)));      // ctrlKey: a trackpad pinch
+  }, {passive: false});
+  const startPinch = () => {
+    const [p, q] = [...pts.values()];
+    pinch = {d: Math.abs(p - q) || 1, mid: (p + q) / 2, v0: spec.v0, v1: spec.v1};
+  };
+  c.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    try { c.setPointerCapture(e.pointerId); } catch (x) {}
+    pts.set(e.pointerId, fx(e));
+    if (pts.size == 2) startPinch();
+  });
+  c.addEventListener('pointermove', e => {
+    const x = fx(e);
+    if (id == 'spec' && e.pointerType == 'mouse') spec.hover = x;
+    if (!pts.has(e.pointerId)) { if (id == 'spec') drawSpec(); return; }
+    const last = pts.get(e.pointerId); pts.set(e.pointerId, x);
+    if (pts.size == 1) { panBy(x - last); return; }
+    if (pts.size != 2 || !pinch) return;
+    const [p, q] = [...pts.values()], vw = pinch.v1 - pinch.v0;
+    const at = pinch.v0 + pinch.mid * vw, w = Math.min(1, Math.max(spec.units ? 4 * Math.min(...spec.pieces.map(p => p.bw)) / spec.units : 0.01, vw * pinch.d / (Math.abs(p - q) || 1e-3)));
+    const mid = (p + q) / 2;                                          // the point under the fingers stays under them
+    setView(at - mid * w, at - mid * w + w);
+  });
+  const up = e => { pts.delete(e.pointerId); pinch = null; if (pts.size == 2) startPinch(); };
+  c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+  c.addEventListener('dblclick', specAll);
+}
+$('spec').addEventListener('pointerleave', () => { spec.hover = null; drawSpec(); });
+document.addEventListener('keydown', e => {
+  if (S.tab != 'radios' || $('specbox').hidden || e.ctrlKey || e.metaKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  const k = {'+': () => zoomAt(0.5, 2), '=': () => zoomAt(0.5, 2), '-': () => zoomAt(0.5, 0.5),
+             '[': () => panBy(0.25), ']': () => panBy(-0.25)}[e.key];
+  if (k) { k(); e.preventDefault(); }
+});
+window.addEventListener('resize', () => { drawSpec(); drawWf(); });
+function wfRow(row) {
+  const c = spec.wf, g = c.getContext('2d'), n = row.length;
+  if (c.width !== n) c.width = n;
+  g.drawImage(c, 0, 0, n, c.height - 1, 0, 1, n, c.height - 1);   // everything down a line
+  const img = g.createImageData(n, 1);
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, Math.min(255, Math.round((-row[i] / 2 - spec.lo) / (spec.hi - spec.lo) * 255)));
+    img.data.set(lut[v], i * 4); img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+}
+function specPick(i) {
+  spec.sdr = i; spec.seq = 0; spec.last = null; spec.chans = []; spec.map = null; spec.key = ''; spec.units = 0; spec.pieces = [];
+  spec.wf.getContext('2d').clearRect(0, 0, spec.wf.width, spec.wf.height);
+  specAll();
+}
+async function spectrum() {
+  if (spec.busy || document.hidden || S.tab != 'radios' || $('specbox').hidden) return;
+  spec.busy = true;
+  try {
+    const d = await (await fetch('/api/spectrum?since=' + spec.seq + (spec.sdr ? '&sdr=' + spec.sdr : ''))).json();
+    if ((d.sdr || 0) != spec.sdr) throw 0;                           // picked another meanwhile
+    if (d.seq < spec.seq) spec.seq = 0;                               // the board restarted
+    spec.center = d.center; spec.rate = d.rate;
+    if (d.channels) spec.chans = d.channels;                         // a host tool: its radio's and monitored channels
+    let off = 0;                                                      // the row's pieces: a wideband row is one
+    const pieces = (d.pieces || [{f0: d.center - d.rate / 2, n: d.bins, bw: d.rate / d.bins}]).map(p => (p = {...p, off}, off += p.n, p));
+    clipPieces(pieces);
+    if (JSON.stringify(pieces) != JSON.stringify(spec.pieces)) {
+      spec.pieces = pieces; spec.last = null; spec.wf.getContext('2d').clearRect(0, 0, spec.wf.width, spec.wf.height);
+    }
+    buildMap();
+    for (const r of d.rows) { const row = unb64(r); specRange(row); wfRow(row); spec.last = row; }
+    if (d.rows.length) drawWf();
+    spec.seq = d.seq;
+    $('specinfo').textContent = d.row_ms ? 'A row every ' + d.row_ms + ' ms, ' + (d.rate / d.bins).toFixed(0) +
+      ' Hz a bin.' + ($('specinfo').dataset.zoom || '') : 'Starting...';
+    if (d.pieces && d.row_ms) $('specinfo').textContent = 'A row every ' + d.row_ms + ' ms; each channel\'s own, ' +
+      d.pieces[0].bw.toFixed(0) + ' Hz a bin.' + ($('specinfo').dataset.zoom || '');
+    drawSpec();
+  } catch (e) {}
+  spec.busy = false;
+}
+setInterval(spectrum, 400);
+show(); tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

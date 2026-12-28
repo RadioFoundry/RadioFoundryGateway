@@ -105,8 +105,8 @@ What runs:
 | `rdof_tests`, `rdof_tests_min`, `rdof_tests_c` | `common/` with every feature on, with every `RDOF_FEATURE_*` off, and on the C: FEC, layer 2, PDUs, AMBE, MMDVM, HBlink4 and the OLED frame against golden vectors; the tracker, the roaming transceiver and the repeater (duplex, SFR, DCDM) against golden scenarios; split duplex; the jitter buffer; settings; two radios a board |
 | `rdof_site_tests`, `rdof_plan_tests`, `rdof_schema_tests`, `rdof_combos_tests` | settings version 3: the parser, router and pool; the plan and its units; the JSON schema (Node) over `fixtures/config/v3/` and `config/examples/`; which hardware mixes the board and rdofradio take |
 | `rdof_bm_tests`, `rdof_rdofnet_tests`, `rdof_mqttnet_tests` | the BrandMeister login against a fake master; rdofradio's HBlink4 peer on the loopback; the MQTT network's messages |
-| `rdof_t3rf_tests`, `rdof_t3spec_rf_tests`, `rdof_t3_tests`, `rdof_t3unit_tests`, `rdof_t3_cargo_tests`, `rdof_t3split_tests`, `rdof_t3split2_tests`, `rdof_t3split3_tests` | the Tier III site ([tier3.md](spec/fw/tier3.md) 12): the radio layer, its coding against a reference encoder written from the standard, the controller, the joined-up site with simulated MSs, the Rust's own tests, the split layouts. Built with `RDOF_TIER3` |
-| `rdofradio_e2e_t3_*` | no RF, rdofradio running a site (`host-tests/e2e_t3_*`): simulated MSs (`airms`), two sites on `fakebm` (`bm`, `bm_mqtt`), two and four carriers out of one SDR (`car2`, `car4`), a stock duplex modem (`hat`, `hat_bm`), the IP gateway (`ipgw`), late entry (`late`), emergency pre-emption (`preempt`), split halves (`split`, `radios`), a standby pair (`standby`) |
+| `rdof_t3rf_tests`, `rdof_t3soft_tests`, `rdof_t3spec_rf_tests`, `rdof_t3_tests`, `rdof_t3unit_tests`, `rdof_t3_cargo_tests`, `rdof_t3split_tests`, `rdof_t3split2_tests`, `rdof_t3split3_tests` | the Tier III site ([tier3.md](spec/fw/tier3.md) 12): the radio layer, its coding against a reference encoder written from the standard, the controller, the joined-up site with simulated MSs, the Rust's own tests, the split layouts. Built with `RDOF_TIER3` |
+| `rdofradio_e2e_t3_*` | no RF, rdofradio running a site (`host-tests/e2e_t3_*`): simulated MSs (`airms`), two sites on `fakebm` (`bm`, `bm_mqtt`), two and four carriers out of one SDR (`car2`, `car4`), a duplex MMDVM modem (`hat`; alone: `hat_alone`, `hat_bm`; its offsets: `hat_offset`), the IP gateway (`ipgw`), late entry (`late`), emergency pre-emption (`preempt`), split halves (`split`, `radios`), a standby pair (`standby`), a broker whose name is slow to look up (`lookup`) |
 | `rdofradio_e2e_brandmeister`, `rdofradio_e2e_homebrew` | no RF, three processes (`host-tests/e2e_login.sh`): rdofradio on `fakemodem` logs in to `fakebm`, a radio's private call goes up, the parrot's echo goes out on air, RPTCL at exit |
 | `rdofradio_e2e_ipgw` | no RF, no network (`host-tests/e2e_ipgw.sh`): `config/examples`' standalone MMDVM settings, simplex then duplex: a radio's confirmed UDP text goes out through the IP gateway to a listener, its ACK and the listener's reply go out on air |
 | `rdofradio_e2e_examples` | each file in `config/examples` as written, on simulated hardware, with its clock, bench and network (`host-tests/test_examples.py`) |
@@ -134,6 +134,7 @@ What runs:
 | `rdof_radio_utc_tests`, `pluto_bundle`, `pluto_usb_serial_tests` | rdofradio's UTC slot timing; the Pluto bundle's `run.sh` and `install.sh` (needs `xz`); `run.sh` giving a USB radio to the generic usb-serial driver |
 | `rdof_memplan_tests`, `rdof_parrot_tests`, `rdof_mssim_tests`, `rdof_lastheard_tests`, `rdof_pffft_tests` | the memory plan, the parrot, the confirmed-data responder, Last heard, pffft against the built-in FFT |
 | `js_netclock`, `js_wifilist` | the page scripts parse (Node) |
+| `rdof_i18n_tests`, `rdof_weblang_js_tests`, `rdof_weblang_packs_tests`, `rdof_weblang_en_tests` | the page's languages: `tools/i18n.py` on good and bad catalogs and the repo's own (Python); the picker and the packs' script as built (Node); a server with packs, and one in English only |
 | `netclock`, `netclock_posix`, `wifilist`, `gnss`, `tinysctp_*`, `lr2021*` | the components' own ([components/](../components/)) |
 
 With libiio, three more check rdofradio's refusals before it opens a device (`rdofradio_listen_refuses_tx`,
@@ -247,6 +248,7 @@ Flashing each board for the first time: [esp32-boards.md](esp32-boards.md). Each
 | `sdr/` | `rdof_sdr`: the SDR receive and transmit path on top of `common/`, and the host tools in `cli/` |
 | `rtlsdr/` | the RTL2832U + R820T / R828D driver: portable register logic, and `esp/rtl_usb.c`, the ESP-IDF USB host glue |
 | `hostweb/` | the firmware's web page served from a host tool ([hostweb/README.md](../hostweb/README.md)) |
+| `web/` | the web page, for the firmware and the host tools: `index.html`, the small `mini.html` (`CONFIG_RDOF_WEB_FULL=n`), and `lang/`, its translations ([translating.md](translating.md)) |
 | `components/` | ESP-IDF components with nothing of the gateway in them, each with its own README and its logic in plain C the host tests build: [netclock](../components/netclock/README.md) (a disciplined UTC clock), [wifilist](../components/wifilist/README.md) (a prioritized Wi-Fi list with a setup access point), [tinysctp](../components/tinysctp/README.md) (SCTP over UDP), [lr2021](../components/lr2021/README.md) (the Semtech LR2021), [gnss](../components/gnss/README.md) (NMEA) |
 | `esp_idf/` | the ESP-IDF project (`radiofoundry_gateway`) |
 | `host-tests/` | the host build of `common/`, `sdr/`, `rtlsdr/` and the components' portable parts, the tests, the golden fixtures, the fake radios (`fake_radio.c`) |
@@ -370,6 +372,7 @@ transmitter). One image, one settings document, one page.
 | `CONFIG_RDOF_MQTT`, `_RAW`, `_TLS` | y, y, n (y in `16mb`) | esp-mqtt; raw bursts on `.../raw`; TLS with the CA bundle |
 | `CONFIG_MQTT_PROTOCOL_5` (esp-mqtt's) | y | MQTT 5 and topic aliases, falling back to 3.1.1 |
 | `CONFIG_RDOF_WEB_FULL` | y | the full page; off: a settings form only. Both carry the Wi-Fi and clock sections |
+| `CONFIG_RDOF_WEB_LANGS` | `all` | the page's languages besides English: `all`, `none` or codes (`"zh es"`), from the catalogs in `web/lang` ([translating.md](translating.md)). Each is a gzipped pack in flash, no RAM |
 | `CONFIG_RDOF_OTA` | y | image upload from the page; needs two OTA slots |
 | `CONFIG_RDOF_SOFTAP` | y | the setup access point |
 | `CONFIG_RDOF_GNSS_EN_GPIO`, `_LEVEL` | -1 (48, 0 in `w12`) | a GNSS receiver's power switch; its PPS goes to netclock (`CONFIG_NETCLOCK_PPS_GPIO`, 41 in `w12`) |
@@ -407,7 +410,7 @@ internal RAM (DIRAM and IRAM, statically) goes over the profile's budget in `too
 
 | Build | Date | App image | Free in its slot | DIRAM used (of 334 KB) |
 |---|---|---|---|---|
-| `16mb` + `w12` (the Rust modules) | 2026-12-08 | 2587 KB | 1.5 MB of 4 MB | 186 KB |
+| `16mb` + `w12` (the Rust modules) | 2026-12-26 | 2603 KB | 1.5 MB of 4 MB | 186 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-26 | 2555 KB | 1.5 MB of 4 MB | 185 KB |
 | `16mb` + `w12` + `lab` | 2026-11-26 | 2574 KB | 1.5 MB of 4 MB | 187 KB |
 | `16mb` + `w12` (the Rust modules) | 2026-11-25 | 2571 KB | 1.5 MB of 4 MB | 188 KB |
@@ -911,11 +914,13 @@ transmitter ([transmitters.md](spec/fw/transmitters.md)).
   tuned channel hears goes up as DMR_DATA2 (idle bursts don't). A heard burst within half a slot of one it sent is
   its own and is dropped; the AFC and the ppm learning skip those too (`rdof_sdr_rx_t.muted`). DMR_LOST2 half a
   second after a call stops without a terminator.
-- **Full duplex:** DMR_START keys a continuous BS downlink, slot 1 first: each slot a CACH and the slot's queued
-  burst or an idle burst. The CACH carries the short LC (Null until DMR_SHORTLC; a new one starts on a slot counter
-  that's a multiple of 4) and its AT bit is the other channel's busy state. Heard bursts go up as DMR_DATA1 or 2 by
-  their slot (aligned timing: a burst under outbound TSx is TSx). Needs `RDOF_FE_FULL_DUPLEX`: `sim` on a board, a
-  Pluto or another I/Q device in `rdofradio`.
+- **Full duplex:** DMR_START keys a continuous BS downlink, slot 1 first (but a quick re-key goes on with the next
+  slot): each slot a CACH and the slot's queued burst or an idle burst. The CACH carries the short LC (Null until
+  DMR_SHORTLC; a new one starts on a slot counter that's a multiple of 4) and its AT bit is the other channel's busy
+  state. Heard bursts go up as DMR_DATA1 or 2 by their slot (aligned timing: a burst under outbound TSx is TSx). For
+  1 s after an unkey, and through a call begun then, bursts are still labeled that way
+  ([repeater.md](spec/repeater.md) R2.6). Needs `RDOF_FE_FULL_DUPLEX`: `sim` on a board, a Pluto or another I/Q
+  device in `rdofradio`.
 - **Dual capacity direct mode** (SET_CONFIG simplex with 0x40; [repeater.md](spec/repeater.md) §13,
   [radio.md](spec/fw/radio.md) 1.6): two simplex calls on one frequency, one a slot. DMR_DATA1 and DMR_DATA2 queue
   TS1 and TS2, each burst ramped on its own, TS2 30 ms after TS1. The slot timing follows the TS1 / TS2 bursts it
@@ -1355,7 +1360,13 @@ rdofradio --soapy driver=plutosdr -r 2400000 --allow-tx --config example.json --
 on the mqtt network as the gateway's node, the provisioning cached in `--state-dir DIR`'s `cfg-cache.json`. It needs
 `RDOF_TIER3` (on by default; needs cargo: the controller is the Rust `t3` feature, linked alone, for
 `RDOF_RUST_TARGET` when cross building); without it such a file is refused with the reason. Limits: four carriers,
-64 simulated MSs, 256 script actions, 20 talkgroups subscribed one by one (more: `tg/+/+`, filtered).
+64 simulated MSs, 256 script actions, 20 talkgroups subscribed one by one (more: `tg/+/+`, filtered). A build with
+`RDOF_T3_ALONE` off (on by default) refuses a site on an MMDVM modem that no SDR hears.
+
+With `--web`, the page's Trunked site tab shows the registered radios (talkgroups, when registered and last heard,
+on the control channel or in a call on which carrier and slot) and the last 128 activity entries: the requests the
+site heard, the answers it sent and why, registrations, grants, the queue and calls ended (`GET /api/trunk`,
+[interfaces-http.md](spec/fw/interfaces-http.md) §7b).
 
 Where the carriers go out:
 
@@ -1371,14 +1382,16 @@ Where the carriers go out:
   each RX-half burst's slot comes from its RX_META slot number or its label's parity. No web page or bench port in
   this mode yet.
 - **A stock duplex MMDVM modem** (one carrier): `--mmdvm PORT --config HOST.json --tier3 SITE.json
-  [--hat-lead IDLE_MS,BUSY_MS]`, an SDR receiver beside it hearing its out and in ([tier3-hat.md](spec/fw/tier3-hat.md),
-  `rdof/t3hat.h`). Each burst is written a lead before its slot on the modem's own slot clock as the receiver hears
-  it: by default 132 ms where the CACH's AT should say idle, 161 ms busy (the middles of the measured windows). The
-  modem is keyed once by a write and held by `GET_STATUS` every 250 ms. A report every 10 s has a line per timeslot.
+  [--hat-lead IDLE_MS,BUSY_MS]` ([tier3-hat.md](spec/fw/tier3-hat.md), `rdof/t3hat.h`). Each burst is written a lead
+  before its slot on the modem's own slot clock: by default 132 ms where the CACH's AT should say idle, 161 ms busy
+  (the middles of the measured windows). With an SDR in the site's settings and open, the receiver hears the carrier's
+  out (the slot clock) and in, and `GET_STATUS` every 250 ms holds the key. Without one the modem's own `GET_STATUS`,
+  polled up to every 2.5 ms, gives the slot clock, and its own reports the inbound. A report every 10 s has a
+  line per timeslot.
   `--hat-sweep` and `--hat-mark` measure the windows; `--mmdvm sim-hat` simulates the modem.
 
-One and two carriers out of the SDR have run on a Pluto, and one carrier on a duplex MMDVM modem. Three and four
-carriers, the all-split site and the site on radios have run only in the host tests.
+One and two carriers out of the SDR have run on a Pluto, and one carrier on a duplex MMDVM modem, alone and with an SDR
+beside it. Three and four carriers, the all-split site and the site on radios have run only in the host tests.
 
 **Simulated MSs.** `--sim-air N` needs no device: N simulated MSs (IDs from `--sim-id`, default 1000001) register
 with `--sim-tg` (default 9) and run through the full burst path on a wall-clock slot clock. `--sim-talk S` makes one
@@ -1543,9 +1556,9 @@ build/linux/rdofradio --soapy driver=rtlsdr -r 2.4e6 --gain 30 --ppm PPM --allow
 - `--setting KEY=VALUE` (repeated) is the SoapySDR driver's own, written when the device opens: an RTL-SDR's bias tee
   for an active antenna is `--setting biastee=true`. A setting the driver refuses stops the start.
 - `--bench-tx` is every frequency and band a job may key on; without it, no transmit job runs. `--allow-tx` is
-  required. With `--config`, the settings' `bench.tx` adds its frequencies and bands, caps each key-up at its
-  `max_key_s` (10 s unless set; 120 s without `bench.tx`) and the power at its `rf_level` or `max_dbm` (config-v3.md
-  §4.6); the files in `config/examples/` take every US amateur band from 6 m to 13 cm.
+  required. With `--config`, the settings' `bench.tx` adds its frequencies and bands, refuses a job whose key-up is
+  longer than its `max_key_s` (10 s unless set; 120 s without `bench.tx`) and caps the power at its `rf_level` or
+  `max_dbm` (config-v3.md §4.6); the files in `config/examples/` take every US amateur band from 6 m to 13 cm.
 - With no SDR (`--mmdvm` and `--config` alone), the bench runs transmit jobs on the modem and receives nothing.
 - `--ppm` is the RTL-SDR's crystal error, measured elsewhere: rdofradio doesn't measure it, and the bench's reports
   are off by it otherwise. `--ppm-tol` says how well it is known.
@@ -1586,17 +1599,17 @@ network is left off and `/api/status` `settings_warning` (the page's banner) say
 
 ### Host web page
 
-`hostweb/` serves the firmware's page (embedded from `esp_idf/main/web/index.html` and the components' scripts) from
+`hostweb/` serves the firmware's page (embedded from `web/index.html` and the components' scripts) from
 a host tool ([hostweb/README.md](../hostweb/README.md)). Build with `-DRDOF_HOST_WEB=ON`, run with `--web
 [ADDR:]PORT` (127.0.0.1 unless ADDR is given).
 
-- The page's Chinese layer works there too: the choice is the browser's `localStorage.rdof_lang`, so the tool needs
-  nothing for it.
 - The tool publishes a status snapshot, log lines and calls (`rdof/hostweb.h`), and may give settings hooks.
   Publishing never waits on the server.
 - The API is the firmware's code (`rdof/webapi.h`): `/api/status`, `/api/lastheard`, `/api/log`, with the hooks
   `/api/config`, `/api/resolved`, `/api/restart` and `/api/ota`; `501 not on this platform` for the rest.
 - The status's `caps` say what the server has, and the page hides the rest.
+- `-DRDOF_WEB_LANGS=` picks the page's languages besides English: `all` (the default), `none` or codes
+  ([translating.md](translating.md)). A build with one needs Python 3.
 - A POST (or any method but GET, HEAD and OPTIONS) whose `Origin` isn't the server's own host answers 403, as on
   the board; requests without an `Origin` are unchanged.
 
@@ -1614,9 +1627,11 @@ installer, below; each GitHub release has it too). It fails when `rdofradio.xz` 
 installer puts in the Pluto's settings flash: `run.sh` wants 80 KB left after the program, since jffs2 refuses writes
 once less than an erase block (64 KB) is free past them (2026-11-29: an image that left 68 KB failed half-installed).
 A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make room, the Pluto build leaves out the
-no-RF test simulators (`--sim-sdr`, `--sim-ext`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them) and the bench's
-measure op (`RDOF_PLUTO_MEAS`). It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
-(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
+no-RF test simulators (`--sim-sdr`, `--sim-ext`, `--mmdvm sim-hat`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them),
+the trunked site on an MMDVM modem with no SDR (CMake `RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE=ON` keeps it) and the
+bench's measure op (`RDOF_PLUTO_MEAS`). A site on a modem with the Pluto's receiver hearing its carrier runs. It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
+(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off. The page is in English only:
+`RDOF_PLUTO_LANGS="zh"` adds a language ([translating.md](translating.md)).
 
 **Run** from `/tmp` (RAM):
 

@@ -4,9 +4,12 @@
 # No RF: two one-carrier Tier III sites on file devices, each with two simulated MSs (--air-ms) and its own login to
 # fakebm (a simulated BrandMeister master), no MQTT network (tier3.md 5.11). The sites key TG 91 when their MSs
 # register to it, then: a group call from site A heard at site B, a private call to the parrot (9990) played back,
-# a call from B heard at A, a private call from an MS at A to one at B. Then A's MSs move to TG 92 (pinned to slot 2):
-# A keys it there and, unlink_s after the last call on 91, keys TG 4000 on slot 1; B's next call on 91 doesn't come
-# to A. B has TG 91 static on both slots at the master, which sends each call down twice: B plays it once.
+# a call from B heard at A, a private call from an MS at A to one at B. Then A's MSs move to TG 92 (pinned to slot 2,
+# its static there at the master: A never keys it) and, unlink_s after the last call on 91, A keys TG 4000 on slot 1;
+# B's next call on 91 doesn't come
+# to A. B has TG 91 static on both slots at the master, which sends each call down twice: B plays it once. B keys
+# TG 91 on slot 1, hears it down on slot 2 too (a static there), unlinks slot 1 and sends its calls on 91 up on 2.
+# A has TG 92 static on slot 1 as well: B's call on 92 comes down there too, and A drops slot 1 (92 is pinned to 2).
 # A key-up is never played to the other site's MSs. A's rules keep TG 2 (MQTT only, and A has none) and TG 9
 # off the master: its calls on them stay on the site (A's announcements on TG 9 still go).
 #
@@ -32,8 +35,8 @@ site a 1 999012101 438.25 433.25 ', "unlink_s": 5, "ts2_tg": [92]' \
 site b 2 999012201 438.75 433.75 '' ''
 printf '8 1000001 group 91 2000\n14 1000001 private 9990 2000\n30 1000002 private 2000002 1500\n36 1000001 register 92\n37 1000002 register 92\n44 1000001 group 2 1500\n53 1000002 group 9 1000\n' \
     > "$D/script-a"
-printf '25 2000002 group 91 1000\n50 2000001 group 91 1000\n' > "$D/script-b"
-"$BIN/fakebm" --port $PORT --password passw0rd --static 999012201:1:91 --static 999012201:2:91 > "$D/fakebm" 2>&1 &
+printf '25 2000002 group 91 1000\n50 2000001 group 91 1000\n52 2000002 group 92 1000\n' > "$D/script-b"
+"$BIN/fakebm" --port $PORT --password passw0rd --static 999012201:1:91 --static 999012201:2:91 --static 999012101:1:92 --static 999012101:2:92 > "$D/fakebm" 2>&1 &
 FB=$!
 sleep 0.3
 for s in a b; do
@@ -64,18 +67,24 @@ check b "air MS 2000001: payload, registered on ch 1; .* heard 1000001 -> 91$" "
 check b "air MS 2000002: payload, registered on ch 1; .* heard 1000001 -> 91$" "B's other MS hears it"
 check fakebm "relay TG 91 from peer 999012101 s1 to peer 999012201 s2" "the master sends it down on both of B's slots"
 check b "brandmeister: 1000001 -> TG 91: also down on slot 2, played once" "B plays it once"
+check b "brandmeister: TG 91 is static on slot 2 at the master: dropping the site's dynamic on slot 1" "B sees the static"
+check b "brandmeister: TG 4000 on slot 1" "B unlinks its dynamic on slot 1"
+check fakebm "unlink: peer 999012201 s1: 1 dynamic TGs dropped" "the master drops B's dynamic TG 91"
+check fakebm "DMRD peer 999012201 2000002 -> 91 TG s2" "B's call on 91 goes up on the static's slot"
 check fakebm "parrot: back to peer 999012101: 9990 -> 1000001 PC" "the parrot plays A's call back"
 check a "air MS 1000001: payload, registered on ch 1; .* heard 9990 -> 1000001$" "A's MS hears the parrot"
 check a "air MS 1000001: payload, registered on ch 1; .* heard 2000002 -> 91$" "A's MS hears B's group call"
-check fakebm "relay PC 1000002 -> 2000002 from peer 999012101 s[12] to peer 999012201 s1" "the private call goes to B"
+check fakebm "relay PC 1000002 -> 2000002 from peer 999012101 s[12] to peer 999012201 s[12]" "the private call goes to B"
 check b "air MS 2000002: payload, registered on ch 1; .* heard 1000002 -> 2000002$" "B's MS takes the private call"
 check a "air MS 1000002: idle, registered on ch 0; calls 1 done" "A's private call ends done"
-check a "brandmeister: keying TG 92 on slot 2" "A keys TG 92 on its pinned slot"
-check fakebm "dynamic: TG 92 on peer 999012101 s2" "the master has TG 92 on A's slot 2"
+none a "brandmeister: keying TG 92" "A never keys TG 92, its static on the pinned slot"
+none fakebm "dynamic: TG 92 on peer 999012101" "the master gets no key-up for TG 92 from A"
 check a "brandmeister: TG 4000 on slot 1" "A unlinks slot 1 once no MS wants TG 91"
 check fakebm "unlink: peer 999012101 s1: 1 dynamic TGs dropped" "the master drops TG 91 from A"
+check a "brandmeister: TG 92 is pinned to slot 2: dropping the dynamic on slot 1" "A sees TG 92 down on slot 1 too"
+[ "$(grep -c "brandmeister: TG 4000 on slot 1" "$D/a")" -ge 2 ] || { echo "FAIL: A drops slot 1 for TG 92"; fail=1; }
 check fakebm "DMRD peer 999012201 2000001 -> 91" "B calls TG 91 after the unlink"
-sed -n '/unlink: peer 999012101/,$p' "$D/fakebm" | grep -q "relay TG 91 from peer 999012201 s1 to peer 999012101" &&
+sed -n '/unlink: peer 999012101/,$p' "$D/fakebm" | grep -q "relay TG 91 from peer 999012201 s[12] to peer 999012101" &&
     { echo "FAIL: TG 91 still goes to A after the unlink"; fail=1; }
 none fakebm "DMRD peer 999012101 [0-9]* -> 2 TG" "A's rules keep TG 2 off the master"
 # a key-up on TG 9 from 1000002 at the master is an announcement of it; one more would be its call

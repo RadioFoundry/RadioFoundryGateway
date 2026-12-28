@@ -63,6 +63,7 @@ typedef struct {
         char rx_port[64];
         long rx_baud;
     } car[RDOF_T3_CARRIERS];
+    char mmdvm_dev[RDOF_SITE_NAME]; /* a carrier's modem with an "mmdvm" block in this file, "" none */
     char host[64], user[32], pass[64], root[32];
     int port;
     bool tls;
