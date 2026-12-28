@@ -852,6 +852,39 @@ fn brandmeister_group_on_composite_tscc() {
     }
 }
 
+/// Nor does a call from the BrandMeister login join a call on its talkgroup already on the TSCC's slot (one from the
+/// air, lent the slot with the payload channel busy): its over is dropped, unless composite_brandmeister allows it.
+#[test]
+fn brandmeister_group_joins_tscc_slot_call_only_when_allowed() {
+    for allow in [false, true] {
+        let mut s = site_with(|c| {
+            c.composite = 1;
+            c.composite_bm = allow as u8;
+        });
+        let mut p = Policy::default_open();
+        p.wide_tg = IdSet::of(&[(TG, TG)]);
+        s.policy_set(&p);
+        s.set_link(true);
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001, &[8], &[1]), ms(1002, &[TG], &[1])], T0);
+        register_all(&mut air, &mut log);
+        reg_tg(&mut air, &mut log, 1, TG);
+        let now = air.now();
+        air.ms[0].act(t3ms::DO_GROUP, 8, 20_000, 0, now);
+        assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD && a.ms[0].status().ch == 1));
+        let now = air.now();
+        air.ms[1].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+        assert!(air.until(5000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD && a.ms[1].status().ch == 0));
+        air.until(1300, &mut log.f(), |_| false); // its over ends: the slot in hang
+        assert!(air.site.tscc_payload(), "the TSCC's slot still lent");
+        let now = air.now();
+        air.site.net_group_in(78, 5555, TG, F_FROM_BM, now);
+        air.until(300, &mut log.f(), |_| false);
+        let joined = log.of(EV_CH_STREAM).iter().any(|e| e.stream == 78);
+        assert_eq!(joined, allow, "the master's over joins the TSCC slot's call only when allowed");
+    }
+}
+
 /// A network group call with no channel free waits `net_queue_s` (2 s) in the queue, then is dropped (congestion,
 /// SYSbusy in the queue event); with net_queue_s 0 it's dropped at once. A static talkgroup is carried with no member
 /// here (tier3.md 3.14); one nobody wants isn't.
