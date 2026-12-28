@@ -3219,6 +3219,11 @@ impl Site {
         self.regs.get(i).filter(|r| r.used).map(|r| r.rec)
     }
 
+    /// When ms registered here, or its record was made; None when it has no record.
+    pub fn reg_ms(&self, ms: u32) -> Option<i64> {
+        self.reg_index(ms).map(|i| self.regs[i].reg_ms)
+    }
+
     /// When registration slot i's MS was last heard; None when the slot is free.
     pub fn reg_heard(&self, i: usize) -> Option<i64> {
         self.regs.get(i).filter(|r| r.used).map(|r| r.rec.at_ms)
@@ -3256,7 +3261,9 @@ impl Site {
         Some(v)
     }
 
-    pub fn load_record(&mut self, r: &Record) -> bool {
+    /// A record from the network or the records file. reg_ms: when it registered, from the record (0: not given;
+    /// then when it was made here, or when it was last heard while the site's clock isn't set, at the start).
+    pub fn load_record(&mut self, r: &Record, reg_ms: i64) -> bool {
         if r.id == 0 || r.exp_ms <= self.now {
             return false;
         }
@@ -3264,6 +3271,11 @@ impl Site {
         let mut rec = *r;
         rec.ntg = rec.ntg.min(REG_TGS as u8);
         self.regs[i].rec = rec;
+        if reg_ms > 0 {
+            self.regs[i].reg_ms = reg_ms;
+        } else if self.regs[i].reg_ms <= 0 {
+            self.regs[i].reg_ms = r.at_ms;
+        }
         self.regs[i].written_ms = self.now;
         self.subs_dirty = true;
         self.check_subs();
@@ -3655,7 +3667,7 @@ pub unsafe extern "C" fn rdof_t3_ms_policy(s: *mut Site, ms: u32, p: *const MsPo
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3_load_record(s: *mut Site, r: *const Record) -> bool {
-    (*s).load_record(&*r)
+    (*s).load_record(&*r, 0)
 }
 
 #[no_mangle]

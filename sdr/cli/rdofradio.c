@@ -1286,6 +1286,14 @@ static void on_tx(void *ctx, const char *action, const rdof_tx_call_info_t *c, d
     rdof_hostweb_net_call(R.full ? "repeater" : "roamer", rcfg.name, action, c, d); /* last heard: NET */
 #endif
 }
+void rdofradio_net_heard(const char *action, const rdof_tx_call_info_t *c, double d)
+{
+#ifdef RDOF_HOST_WEB
+    rdof_hostweb_net_call(R.full ? "repeater" : "roamer", rcfg.name, action, c, d); /* last heard: NET */
+#else
+    (void)action, (void)c, (void)d;
+#endif
+}
 static void on_key(void *ctx, bool keyed)
 {
     R.keyed = keyed;

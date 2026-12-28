@@ -75,6 +75,8 @@ typedef struct {
     void (*data)(void *ctx, int ch, int dt, const uint8_t burst[RDOF_BURST_BYTES], uint32_t src, uint32_t dst);
     /* A DMRD packet (HBlink's 55 bytes) for the site's BrandMeister login (rdof_t3unit_bm). NULL: none. */
     void (*dmrd)(void *ctx, const uint8_t *pkt, size_t len);
+    /* A network call the site airs on channel ch starts (start) or ends, for last heard. NULL: none. */
+    void (*net_call)(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group);
 } rdof_t3unit_io_t;
 
 /* counters */
