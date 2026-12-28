@@ -65,6 +65,9 @@ check peer "vocoder: probe [1-9][0-9]*, config [1-9]" "the vocoder probed, its r
 check peer "vocoder: .*encode [1-9][0-9][0-9]*," "the line's voice coded"
 check peer "vocoder: .*decode [1-9][0-9][0-9]*," "the MS's voice decoded"
 check peer "vocoder: .*bad 0$" "every vocoder packet well formed"
+check log "phone: call audio: .* [1-9][0-9]* decoded, [1-9][0-9]* RTP out" "the MS's call: its audio counted to the line"
+check log "phone: call audio: line to MS: [1-9][0-9]* RTP in from 127.0.0.1:[0-9]* .* [1-9][0-9]* over the VOX, [1-9][0-9]* coded, [1-9][0-9]* sent" \
+    "the line's call: its audio counted to the MS, with the far end's address"
 [ $fail = 0 ] && echo "phone calls: all passed" && exit 0
 cat "$D/peer"
 grep "phone\|air MS\|tier3" "$D/log" | head -60
