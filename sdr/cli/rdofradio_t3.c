@@ -183,7 +183,9 @@ static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t ds
              ch / 2 + 1, ch % 2 + 1, src, group ? "TG " : "", dst, now - began[ch], x->net_bursts - w->net_bursts,
              x->net_filled - w->net_filled, x->net_late - w->net_late, x->net_trimmed - w->net_trimmed,
              x->overflows - w->overflows, x->net_dropped - w->net_dropped, x->tx_idle - w->tx_idle);
-    rdofradio_net_heard(start ? "start" : "end", &c, start ? 0 : now - began[ch]);
+    /* a site of several carriers: a row per carrier and slot (last heard keys a NET row by radio and slot) */
+    const int carrier = rdof_t3unit_cfg(T.u)->ncarriers > 1 ? ch / 2 + 1 : 0;
+    rdofradio_net_heard(start ? "start" : "end", &c, start ? 0 : now - began[ch], carrier);
 }
 
 static void bm_packet(void *ctx, const uint8_t *d, size_t n)
