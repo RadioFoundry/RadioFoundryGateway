@@ -163,6 +163,21 @@ static void io_dmrd(void *ctx, const uint8_t *pkt, size_t len)
         rdofnet_peer_send(&T.bm, pkt, len);
 }
 
+/* A network call the site airs (BrandMeister's, the network's): last heard's NET rows */
+static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group)
+{
+    static double began[RDOF_T3RF_CHANNELS];
+    const double now = mono_ms() / 1000.0;
+    rdof_tx_call_info_t c = {.src = src, .dst = dst, .group = group, .slot = ch % 2 + 1, .frames = -1};
+    if (ch < 0 || ch >= RDOF_T3RF_CHANNELS)
+        return;
+    if (start)
+        began[ch] = now;
+    tsay("network call %s: carrier %d slot %d %u -> %s%u (%.2f s)", start ? "start" : "end", ch / 2 + 1, ch % 2 + 1,
+         src, group ? "TG " : "", dst, start ? 0 : now - began[ch]);
+    rdofradio_net_heard(start ? "start" : "end", &c, start ? 0 : now - began[ch]);
+}
+
 static void bm_packet(void *ctx, const uint8_t *d, size_t n)
 {
     if (n >= 4 && !memcmp(d, "DMRD", 4))
@@ -417,7 +432,8 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
         snprintf(err, cap, "no memory");
         return false;
     }
-    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log, io_cache, io_rand, NULL, io_data, io_dmrd};
+    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log,  io_cache,
+                                 io_rand,    NULL,         io_data, io_dmrd, io_net_call};
     if (!rdof_t3unit_init(T.u, T.site_mem, &t->cfg, &t->pol, &io, T.net ? (mq ? t->root : "DMR") : NULL,
                              T.net ? T.node : NULL, t->path, "rdofradio " RDOF_VERSION, err, cap))
         return false;

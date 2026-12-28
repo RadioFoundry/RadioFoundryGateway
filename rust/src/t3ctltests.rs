@@ -822,7 +822,7 @@ fn power_save_group_call_waits_for_the_wake_frame() {
         let r = air.site.record(1002).expect("a record");
         assert_eq!((r.ps_rq, r.ps_off), (rq, off), "the record holds the grant");
         let mut s2 = site_with(|c| c.power_save = 3);
-        assert!(s2.load_record(&r));
+        assert!(s2.load_record(&r, 0));
         assert_eq!(s2.power_save_of(1002), (rq, off), "and a site that loads it");
     }
 }

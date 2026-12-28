@@ -138,6 +138,9 @@ pub struct Io {
         Option<unsafe extern "C" fn(ctx: *mut c_void, ch: c_int, dt: c_int, burst: *const u8, src: u32, dst: u32)>,
     /// A DMRD packet (HBlink's 55 bytes) for the site's BrandMeister login (rdof_t3unit_bm). NULL: none.
     pub dmrd: Option<unsafe extern "C" fn(ctx: *mut c_void, pkt: *const u8, len: usize)>,
+    /// A network call the site airs on channel ch starts (start) or ends, for last heard. NULL: none.
+    pub net_call:
+        Option<unsafe extern "C" fn(ctx: *mut c_void, start: bool, ch: c_int, src: u32, dst: u32, group: bool)>,
 }
 
 /// rdof_t3unit_counts_t
@@ -207,6 +210,7 @@ pub struct MnRecord {
     pub area: c_int,
     pub ps_rq: c_int,
     pub ps_off: c_int,
+    pub reg_ms: i64,
 }
 
 /// rdof_mn_where_t
@@ -637,6 +641,7 @@ pub struct Unit {
     ring: [Held; RING],
     k_next: i64,              // the next slot for the controller; -1 before the first
     ch_flags: [u8; CHANNELS], // t3::F_* of the call on each channel (0: none)
+    net_talker: [(u32, u32, bool); CHANNELS], // the network call each channel airs, for io.net_call; src 0: none
     st: [Stream; STREAMS],
     tgs: [u32; TGS],
     ntgs: usize,
@@ -958,14 +963,15 @@ unsafe fn record_out(u: *mut Unit, id: u32, del: bool) {
         (*u).n.records_out += 1;
         return;
     }
-    if record_json(&r, &mut j) != 0 {
+    let reg = (*(*u).site).reg_ms(id).unwrap_or(0);
+    if record_json(&r, reg, &mut j) != 0 {
         publish_str(u, cp(&t), cp(&j), 1, true);
         (*u).n.records_out += 1;
     }
 }
 
 /// A record as the network's JSON (mqtt-net.md), NUL terminated: its length, 0 when it doesn't fit.
-unsafe fn record_json(r: &Record, j: &mut [u8]) -> usize {
+unsafe fn record_json(r: &Record, reg_ms: i64, j: &mut [u8]) -> usize {
     let ntg = usize::from(r.ntg).min(MN_REC_TG);
     let mut m = MnRecord {
         id: r.id,
@@ -978,6 +984,7 @@ unsafe fn record_json(r: &Record, j: &mut [u8]) -> usize {
         area: c_int::from(r.area),
         ps_rq: c_int::from(r.ps_rq),
         ps_off: c_int::from(r.ps_off),
+        reg_ms,
     };
     m.tg[..ntg].copy_from_slice(&r.tg[..ntg]);
     rdof_mn_record_json(&m, cpm(j), j.len())
@@ -1265,6 +1272,27 @@ unsafe fn stream_end(u: *mut Unit, i: usize, term: bool) {
 
 // ── the controller's events ────────────────────────────────────────────────────
 
+/// A network call on channel ch for io.net_call (last heard): a new talker or destination ends the one before; a
+/// grant repeated for the same call (late entry) is the same call. None: the channel's call ended.
+unsafe fn net_call(u: *mut Unit, ch: usize, call: Option<(u32, u32, bool)>) {
+    let Some(f) = (*u).io.net_call else { return };
+    if ch >= CHANNELS {
+        return;
+    }
+    let had = (*u).net_talker[ch];
+    if call == Some(had) {
+        return;
+    }
+    if had.0 != 0 {
+        f((*u).io.ctx, false, ch as c_int, had.0, had.1, had.2);
+        (*u).net_talker[ch] = (0, 0, false);
+    }
+    if let Some((src, dst, group)) = call {
+        (*u).net_talker[ch] = (src, dst, group);
+        f((*u).io.ctx, true, ch as c_int, src, dst, group);
+    }
+}
+
 unsafe fn drain(u: *mut Unit) {
     let mut e = Event::default();
     let mut subs = false;
@@ -1287,6 +1315,7 @@ unsafe fn drain(u: *mut Unit) {
             }
             t3::EV_CH_CLOSE => {
                 (*u).watch.add((*u).now_ms, &e);
+                net_call(u, usize::from(e.ch), None);
                 let ch = c_int::from(e.ch);
                 rdof_t3rf_rc(rf(u), ch ^ 1, -1); // an RC for its talker not sent yet
                 if usize::from(e.ch) < CHANNELS {
@@ -1344,6 +1373,9 @@ unsafe fn drain(u: *mut Unit) {
                 let c = rdof_t3rf_channel(rf(u), c_int::from(e.ch));
                 if e.kind == t3::ACT_GRANT && !c.is_null() && (*c).open {
                     (*c).so = e.svc; // a grant again: an emergency request may have made it an emergency call
+                }
+                if e.kind == t3::ACT_GRANT && e.flags & t3::F_NET != 0 {
+                    net_call(u, usize::from(e.ch), Some((e.src, e.dst, e.flags & t3::F_GROUP != 0)));
                 }
                 activity_out(u, &e)
             }
@@ -2744,7 +2776,7 @@ unsafe fn record_load(u: *mut Unit, what: &[u8], text: *const c_char, len: usize
     if t3::rdof_t3_record((*u).site, m.id, &mut have) && have.at_ms >= m.at_ms {
         return false; // ours is as new: this is the one we published
     }
-    t3::rdof_t3_load_record((*u).site, &r)
+    (*(*u).site).load_record(&r, m.reg_ms)
 }
 
 /// Moves each time a record changes: the records file is due to be written again.
@@ -2764,7 +2796,7 @@ pub unsafe extern "C" fn rdof_t3unit_records(
     let mut n = 0;
     for i in 0..t3::REGS {
         if let Some(r) = (*(*u).site).record_at(i) {
-            let len = record_json(&r, &mut j);
+            let len = record_json(&r, (*(*u).site).reg_ms(r.id).unwrap_or(0), &mut j);
             if len != 0 {
                 line(ctx, cp(&j), len);
                 n += 1;

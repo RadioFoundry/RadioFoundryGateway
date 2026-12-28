@@ -1078,7 +1078,7 @@ fn records_reload() {
     };
     // a restarted site loads it: the MS calls without registering again
     let mut s2 = site_with(|_| {});
-    assert!(s2.load_record(&rec));
+    assert!(s2.load_record(&rec, 0));
     let mut subs = [0u32; 4];
     let n = s2.subs(&mut subs);
     assert_eq!(&subs[..n], &[TG]);
@@ -1087,14 +1087,14 @@ fn records_reload() {
     air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now + 300);
     assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
     // an expired record isn't loaded
-    assert!(!air.site.load_record(&Record { id: 1002, exp_ms: T0 - 1, ..rec }));
+    assert!(!air.site.load_record(&Record { id: 1002, exp_ms: T0 - 1, ..rec }, 0));
     // resend_records writes every record again
     let mut l2 = Log::default();
     assert!(air.site.command("resend_records", 0, 0));
     assert!(l2.take(&mut air).of(EV_RECORD).iter().any(|e| e.src == 1001));
     // records expire
     let mut s3 = site_with(|c| c.reg_hold_s = 60);
-    assert!(s3.load_record(&Record { exp_ms: T0 + 60_000, ..rec }));
+    assert!(s3.load_record(&Record { exp_ms: T0 + 60_000, ..rec }, 0));
     let mut air = Air::new(&mut s3, [], T0);
     air.run(65_000, &mut log.f());
     assert!(air.site.record(1001).is_some(), "kept while a registration is demanded of it (6.4.5.0)");
@@ -1270,7 +1270,7 @@ fn an_expiring_record_demands_a_registration() {
     assert!(air.until(5000, &mut log.f(), |a| a.site.record(1001).is_some()));
     let rec = air.site.record(1001).unwrap();
     assert_eq!(rec.tgs(), &[TG][..]);
-    assert!(air.site.load_record(&Record { id: 1002, ..rec }));
+    assert!(air.site.load_record(&Record { id: 1002, ..rec }, 0));
     air.run(rec.exp_ms - air.now() + 3000, &mut log.f());
     assert_eq!(air.ms[0].mass_regs(), 1, "the demand reached 1001");
     let r = air.site.record(1001).unwrap();

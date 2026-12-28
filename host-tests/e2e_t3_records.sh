@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 # No RF, no network: a trunked site with --state-dir keeps its registrations through a restart (tier3.md 6.2). Two
 # simulated MSs register and the site writes records.json; the site restarts with a third MS and reads the two back,
-# leaving out a record that has expired and a line that isn't one.
+# with their registration times, leaving out a record that has expired and a line that isn't one.
 #
 #   sh host-tests/e2e_t3_records.sh <dir with rdofradio>
 set -u
@@ -26,15 +26,23 @@ fail=0
 [ -e "$S/records.json.new" ] && { echo "FAIL: the temporary file left"; fail=1; }
 echo '{"id":1000009,"at":"2020-01-01T00:00:00.000Z","exp":"2020-01-01T04:00:00.000Z","how":"register","tg":[9],"sub":9}' \
     >> "$S/records.json"
+echo '{"id":1000008,"at":"2026-01-02T03:04:05.000Z","exp":"2099-01-01T00:00:00.000Z","how":"register","tg":[9],"sub":9}' \
+    >> "$S/records.json"
 echo 'not a record' >> "$S/records.json"
+reg1=$(grep '"id":1000001,' "$S/records.json" | sed -n 's/.*"reg":"\([^"]*\)".*/\1/p')
+case $reg1 in 20[2-9]*) ;; *) echo "FAIL: no registration time written: '$reg1'"; fail=1 ;; esac
 "$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000001 --state-dir "$S" --seconds 4 > "$D/b.log" 2>&1
-grep -q "tier3: 2 registrations from $S/records.json" "$D/b.log" ||
-    { echo "FAIL: the records not read back (two, the expired one left out)"; fail=1; }
+grep -q "tier3: 3 registrations from $S/records.json" "$D/b.log" ||
+    { echo "FAIL: the records not read back (three, the expired one left out)"; fail=1; }
 grep -q "tier3: records file: " "$D/b.log" || { echo "FAIL: the bad line not said"; fail=1; }
 for id in 1000001 1000002 3000001; do
     grep -q "\"id\":$id," "$S/records.json" || { echo "FAIL: $id not kept"; fail=1; }
 done
 grep -q '"id":1000009,' "$S/records.json" && { echo "FAIL: the expired record kept"; fail=1; }
+grep -q "\"id\":1000001,.*\"reg\":\"$reg1\"" "$S/records.json" ||
+    { echo "FAIL: 1000001's registration time not kept through the restart ($reg1)"; fail=1; }
+grep -q '"id":1000008,.*"reg":"2026-01-02T03:04:05.000Z"' "$S/records.json" ||
+    { echo "FAIL: a record with no registration time: not its last heard"; fail=1; }
 grep -q "mass re-registration" "$D/b.log" && { echo "FAIL: a mass re-registration for a record read back"; fail=1; }
 [ $fail = 0 ] && echo "a site's registrations through a restart: all passed" ||
     { cat "$D/a.log" "$D/b.log"; exit 1; }

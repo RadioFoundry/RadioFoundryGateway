@@ -38,6 +38,7 @@
 #include <stdint.h>
 
 #include "rdof/layer2.h"
+#include "rdof/netcalls.h"
 #include "rdof/sdr/demod.h"
 #include "rdofradio_cfg.h"
 
@@ -175,5 +176,7 @@ void rdofradio_t3_air_voice(const uint8_t *frames, size_t n);
 /* The air MSs as a JSON array (each one's id, state, registration, channel and calls); 0 when it doesn't fit. */
 size_t rdofradio_t3_air_json(char *out, size_t cap);
 void rdofradio_t3_stop(void);
+/* From rdofradio.c: a network call the site airs starts or ends ("start", "end"; d its seconds), for last heard. */
+void rdofradio_net_heard(const char *action, const rdof_tx_call_info_t *c, double d);
 
 #endif

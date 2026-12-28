@@ -1160,6 +1160,14 @@ static void test_records(void)
     const size_t pn = rdof_mn_record_json(&ps, j, sizeof j);
     CHECK(pn > 0 && strstr(j, "\"ps_rq\":2,\"ps_off\":3}") && rdof_mn_record_parse(j, pn, &b, err, sizeof err) &&
           !memcmp(&b, &ps, sizeof ps));
+    /* when it registered: kept, so a restarted site shows it (not the start of its clock) */
+    rdof_mn_record_t rg = r;
+    rg.reg_ms = 1793911000000LL;
+    const size_t rn = rdof_mn_record_json(&rg, j, sizeof j);
+    CHECK(rn > 0 && strstr(j, "\"exp\":\"2026-11-06T01:04:11.000Z\",\"reg\":\"2026-11-05T20:36:40.000Z\",") &&
+          rdof_mn_record_parse(j, rn, &b, err, sizeof err) && !memcmp(&b, &rg, sizeof rg));
+    static const char badreg[] = "{\"id\":7,\"at\":\"2026-11-05T21:04:11Z\",\"exp\":\"2026-11-05T22:04:11Z\",\"reg\":5}";
+    CHECK(!rdof_mn_record_parse(badreg, sizeof badreg - 1, &b, err, sizeof err) && strstr(err, "reg"));
     static const char badoff[] = "{\"id\":7,\"at\":\"2026-11-05T21:04:11Z\",\"exp\":\"2026-11-05T22:04:11Z\","
                                  "\"ps_rq\":1,\"ps_off\":2}";
     CHECK(rdof_mn_record_parse(badoff, sizeof badoff - 1, &b, err, sizeof err) && b.ps_rq == 0 && b.ps_off == 0);
