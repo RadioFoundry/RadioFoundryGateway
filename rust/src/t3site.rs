@@ -96,6 +96,10 @@ pub const MS_POLICIES: usize = 256;
 pub const TG_POLICIES: usize = 64;
 pub const IDSET_RANGES: usize = 16;
 const EVENTS: usize = 64;
+/// A talkgroup a registered MS called stays carried on the network this long after its last call: the master's own
+/// timer for a dynamic talkgroup. Its subscription and lists last as long as its registration.
+pub const CALLED_MS: i64 = 900_000;
+const CALLED: usize = 32;
 const RESP: usize = 32;
 const SUBS_MAX: usize = 512;
 
@@ -797,6 +801,7 @@ pub struct Site {
     nneighbors: usize,
     subs_dirty: bool,
     subs_sum: u64,
+    called: [(u32, i64); CALLED], // talkgroups called lately and when (CALLED_MS); (0, 0) free
     // out
     events: [Event; EVENTS],
     ev_head: usize,
@@ -2131,9 +2136,9 @@ impl Site {
             if !is_allcall(dst) {
                 if let Some(i) = self.reg_index(ms) {
                     if self.regs[i].rec.touch_tg(dst) {
-                        self.subs_dirty = true;
                         self.write_record(i);
                     }
+                    self.called_now(dst);
                 }
             }
             let svc = r.service_options;
@@ -2937,8 +2942,11 @@ impl Site {
             }
         };
         for r in self.regs.iter().filter(|r| r.used) {
+            // the record's talkgroups: its subscription, the others while called lately
             for &tg in r.rec.tgs() {
-                add(tg, out);
+                if tg == r.rec.sub_tg || self.called.iter().any(|c| c.0 == tg) {
+                    add(tg, out);
+                }
             }
             for &tg in self.ms_policy(r.rec.id).tgs() {
                 add(tg, out);
@@ -2950,7 +2958,26 @@ impl Site {
         n
     }
 
+    /// A group call from a registered MS to tg: carried for CALLED_MS from now.
+    fn called_now(&mut self, tg: u32) {
+        let i = match self.called.iter().position(|c| c.0 == tg) {
+            Some(i) => i,
+            None => {
+                self.subs_dirty = true;
+                // a full table drops the oldest
+                (0..CALLED).min_by_key(|&i| if self.called[i].0 == 0 { i64::MIN } else { self.called[i].1 }).unwrap_or(0)
+            }
+        };
+        self.called[i] = (tg, self.now);
+    }
+
     fn check_subs(&mut self) {
+        for c in self.called.iter_mut() {
+            if c.0 != 0 && self.now - c.1 >= CALLED_MS {
+                *c = (0, 0);
+                self.subs_dirty = true;
+            }
+        }
         if !self.subs_dirty {
             return;
         }

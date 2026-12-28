@@ -316,6 +316,33 @@ fn group_call_hang_and_clear() {
 }
 
 #[test]
+fn called_talkgroups_leave_the_network() {
+    // a talkgroup a radio called stays carried for CALLED_MS after the call; its subscription as long as it lasts
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG + 1], &[1])], T0);
+    register_all(&mut air, &mut log);
+    reg_tg(&mut air, &mut log, 0, TG);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG + 1, 1000, 0, now);
+    assert!(air.until(8000, &mut log.f(), all_payload));
+    assert!(air.until(10_000, &mut log.f(), all_idle));
+    let subs = |a: &Air<2>| {
+        let mut t = [0u32; 8];
+        let n = a.site.subs(&mut t);
+        let mut v = t[..n].to_vec();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(subs(&air), [TG, TG + 1]);
+    assert_eq!(air.site.record(1001).unwrap().tgs(), &[TG + 1, TG]);
+    air.run(CALLED_MS + 1000, &mut log.f());
+    assert_eq!(subs(&air), [TG]);
+    // the record still has it (a roaming radio's talkgroups), only the network no longer carries it
+    assert_eq!(air.site.record(1001).unwrap().tgs(), &[TG + 1, TG]);
+}
+
+#[test]
 fn group_queue_and_grant_on_release() {
     let mut s = site_with(|_| {});
     let mut log = Log::default();
