@@ -224,7 +224,7 @@ static void io_cache(void *ctx)
     char path[512], tmp[520];
     cache_path(path, sizeof path);
     snprintf(tmp, sizeof tmp, "%s.new", path);
-    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600); /* it holds the MSs' authentication keys */
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600); /* it holds the MSs' keys */
     FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
     if (!f) {
         if (fd >= 0)
@@ -245,8 +245,11 @@ static void records_save(void)
     char path[512], tmp[520];
     records_path(path, sizeof path);
     snprintf(tmp, sizeof tmp, "%s.new", path);
-    FILE *f = fopen(tmp, "w");
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
     if (!f) {
+        if (fd >= 0)
+            close(fd);
         tsay("%s: %s", tmp, strerror(errno));
         return;
     }
@@ -269,17 +272,39 @@ static void records_tick(int64_t now_ms, bool now)
     }
 }
 
+/* --state-dir made, or one already there taken only when it's ours alone: a directory, not a link, owned by this
+   user, writable by no one else (else another user of the host could plant a link to a file of ours, or the
+   records the site reads back); otherwise none is kept */
+static void state_dir_check(void)
+{
+    struct stat st;
+    if (mkdir(T.o.state_dir, 0700) && errno != EEXIST)
+        tsay("--state-dir %s: %s", T.o.state_dir, strerror(errno));
+    if (lstat(T.o.state_dir, &st)) {
+        tsay("--state-dir %s: %s; nothing kept", T.o.state_dir, strerror(errno));
+        T.o.state_dir = NULL;
+    } else if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 022)) {
+        tsay("--state-dir %s: not a directory of this user's alone (0700); nothing kept", T.o.state_dir);
+        T.o.state_dir = NULL;
+    }
+}
+
 static void records_load(void)
 {
     if (!T.o.state_dir)
         return;
-    if (mkdir(T.o.state_dir, 0700) && errno != EEXIST)
-        tsay("--state-dir %s: %s", T.o.state_dir, strerror(errno));
+    state_dir_check();
+    if (!T.o.state_dir)
+        return;
     char path[512];
     records_path(path, sizeof path);
-    FILE *f = fopen(path, "r");
-    if (!f)
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
+    if (!f) {
+        if (fd >= 0)
+            close(fd);
         return;
+    }
     static char line[1024];
     int n = 0;
     while (fgets(line, sizeof line, f)) {
@@ -300,9 +325,13 @@ static void cache_load(void)
         return;
     char path[512];
     cache_path(path, sizeof path);
-    FILE *f = fopen(path, "r");
-    if (!f)
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
+    if (!f) {
+        if (fd >= 0)
+            close(fd);
         return;
+    }
     static char line[16384];
     int n = 0;
     while (fgets(line, sizeof line, f)) {

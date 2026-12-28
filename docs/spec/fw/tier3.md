@@ -1305,7 +1305,9 @@ records and `cmd/res`) and nothing under another node.
 - With `--state-dir DIR`, rdofradio also keeps them in `DIR/records.json`: the same JSON, one record a line, rewritten
   (a temporary file, then renamed) a second after a record changes and when the site stops. At start the site reads
   them back, leaving out the expired ones, before the broker's. So a site with no network keeps its registrations
-  through a restart; a directory on a RAM file system (`/tmp`) keeps them until the host reboots. A record keeps
+  through a restart; a directory on a RAM file system (`/tmp`) keeps them until the host reboots. The directory must
+  be the service user's alone: one that's a link, another user's, or writable by group or others isn't used (nothing
+  kept), and the files in it are opened without following links. A record keeps
   when its MS registered (`reg`); one without it shows its last heard time instead.
 
 The router treats a record as a sighting with `source: "reg"`, at the record's time, that doesn't expire before
