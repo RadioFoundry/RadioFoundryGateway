@@ -143,7 +143,8 @@ static const char *const HBLINK_KEYS[] = {"name", "type", "host", "port", "trans
                                           "sctp_heartbeat_ms", "sctp_max_retransmit", "sctp_ttl_ms", "identity",
                                           "peer_ids", "roaming", NULL};
 static const char *const BM_KEYS[] = {"name", "type", "host", "port", "password", "peer_ids", "location",
-                                      "description", "url", "activate", "renew_s", "unlink_s", "announce", "ts1_tg", "ts2_tg", NULL};
+                                      "description", "url", "activate", "renew_s", "unlink_s", "announce", "ts1_tg", "ts2_tg",
+                                      "statics_h", NULL};
 static const char *const MQTT_KEYS[] = {"name", "type", "host", "port", "username", "password", "root", "tls",
                                         "report", "calls", "format", "bundle", "raw_tx", "transport", NULL};
 
@@ -672,6 +673,9 @@ static bool parse_nets(ctx_t *c, rdof_site_t *s)
             ai = get(c, e, "unlink_s");
             if (ai >= 0 && (!num_of(c, ai, &rv) || rv < 0 || rv > 3600))
                 return fail(c, "%s.unlink_s: seconds, 0 to 3600", path);
+            ai = get(c, e, "statics_h");
+            if (ai >= 0 && (!num_of(c, ai, &rv) || rv < 0 || rv > 168))
+                return fail(c, "%s.statics_h: hours, 0 (never) to 168", path);
             for (int sl = 1; sl <= 2; sl++) { /* talkgroups pinned to a slot of the login */
                 ai = get(c, e, sl == 1 ? "ts1_tg" : "ts2_tg");
                 if (ai < 0)

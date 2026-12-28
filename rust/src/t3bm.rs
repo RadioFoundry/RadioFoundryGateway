@@ -135,6 +135,7 @@ pub struct Bm {
     ups: [UpSlot; 2],
     downs: [DownSlot; 2],
     pins: [(u32, u8); BM_PINS], // (talkgroup, slot) from the settings: statics at the master, never keyed
+    statics: [(u32, u8); BM_PINS], // (talkgroup, slot): the login's statics as the master's API lists them (the same)
     twins: [u32; 4],            // streams dropped as another network's copy of a call
     heads: [[RdofNetBurst; HEADS]; 2], // per slot: a new stream's headers, held until its voice comes
     nheads: [usize; 2],
@@ -207,12 +208,17 @@ fn tg_entry(b: &mut Bm, tg: u32) -> usize {
     i
 }
 
-/// A talkgroup's slot at the master: pinned in the settings, else the one it was last on (keyed or heard). 0: none.
+/// tg's slot as a static of the login at the master: pinned in the settings, else listed by its API. 0: not one.
+fn pin_of(b: &Bm, tg: u32) -> u8 {
+    b.pins.iter().chain(b.statics.iter()).find(|p| p.0 == tg && tg != 0).map_or(0, |p| p.1)
+}
+
+/// A talkgroup's slot at the master: a static's, else the one it was last on (keyed or heard). 0: none.
 fn tg_slot(b: &Bm, tg: u32) -> u8 {
-    if let Some(p) = b.pins.iter().find(|p| p.0 == tg && tg != 0) {
-        return p.1;
+    match pin_of(b, tg) {
+        0 => tg_find(b, tg).map_or(0, |i| b.tgs[i].slot),
+        s => s,
     }
-    tg_find(b, tg).map_or(0, |i| b.tgs[i].slot)
 }
 
 /// The slot for something new up on tg. A talkgroup keeps its slot (the master carries it there, and a talkgroup on
@@ -224,7 +230,9 @@ fn slot_for(b: &Bm, tg: Option<u32>, now: i64) -> u8 {
         return if busy(b, usize::from(own - 1), now) { 0 } else { own };
     }
     let load = |s: u8| {
-        b.tgs.iter().filter(|t| t.tg != 0 && t.slot == s).count() + b.pins.iter().filter(|p| p.1 == s).count()
+        b.tgs.iter().filter(|t| t.tg != 0 && t.slot == s).count()
+            + b.pins.iter().filter(|p| p.1 == s).count()
+            + b.statics.iter().filter(|p| p.1 == s && !b.pins.iter().any(|q| q.0 == p.0)).count()
     };
     let mut best = 0u8;
     for s in 1..=2u8 {
@@ -348,7 +356,7 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
     b.downs[k] = DownSlot { stream: if x.terminator { 0 } else { id }, last_ms: now };
     if x.group {
         let i = tg_entry(b, x.dst);
-        let pin = b.pins.iter().find(|p| p.0 == x.dst).map_or(0, |p| p.1);
+        let pin = pin_of(b, x.dst);
         let t = &mut b.tgs[i];
         let s = x.slot as u8;
         if pin != 0 && s != pin && t.stray_done != s && t.stray == 0 {
@@ -700,7 +708,7 @@ unsafe fn tg_tick(u: *mut Unit) {
     }
     // a wanted talkgroup not on the login (never keyed, or past renew_s with nothing heard)
     for &g in want {
-        if b.pins.iter().any(|p| p.0 == g) {
+        if pin_of(b, g) != 0 {
             continue; // static on its slot at the master: a key-up would only air on the network
         }
         let i = tg_find(b, g);
@@ -864,6 +872,71 @@ pub unsafe fn bm_tick(u: *mut Unit) {
         tg_tick(u);
         key_pump(u);
     }
+}
+
+/// The login's static talkgroups from the master's API: the device profile's staticSubscriptions, each
+/// {"talkgroup": "3113", "slot": "1", ...} (numbers or strings). They replace the last ones. The number taken, or -1
+/// when the text isn't a profile (the last ones stay).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_bm_statics(u: *mut Unit, text: *const c_char, len: usize) -> c_int {
+    let t = core::slice::from_raw_parts(text.cast::<u8>(), len);
+    let Some(list) = statics_of(t) else { return -1 };
+    let b = &mut *bm(u);
+    if list == b.statics {
+        return list.iter().filter(|p| p.0 != 0).count() as c_int;
+    }
+    b.statics = list;
+    let n = list.iter().filter(|p| p.0 != 0).count();
+    log(u, |o| {
+        o.bytes(b"tier3: brandmeister: the master lists ");
+        o.int(n as i64, 0);
+        o.bytes(if n == 1 { b" static" } else { b" statics" });
+        for s in 1..=2u8 {
+            let mut first = true;
+            for p in list.iter().filter(|p| p.0 != 0 && p.1 == s) {
+                o.bytes(if first { if s == 1 { b": TS1 " } else { b"; TS2 " } } else { b", " });
+                first = false;
+                o.int(i64::from(p.0), 0);
+            }
+        }
+        o.bytes(b" (never keyed)");
+    });
+    n as c_int
+}
+
+/// The staticSubscriptions of a device profile: (talkgroup, slot), slots 1 and 2 only. None: no such array.
+fn statics_of(t: &[u8]) -> Option<[(u32, u8); BM_PINS]> {
+    const KEY: &[u8] = b"\"staticSubscriptions\"";
+    let at = t.windows(KEY.len()).position(|w| w == KEY)? + KEY.len();
+    let open = at + t[at..].iter().position(|&c| c == b'[')?;
+    if t[at..open].iter().any(|&c| !(c == b':' || c.is_ascii_whitespace())) {
+        return None;
+    }
+    let close = open + t[open..].iter().position(|&c| c == b']')?;
+    let mut out = [(0u32, 0u8); BM_PINS];
+    let mut n = 0;
+    for obj in t[open + 1..close].split(|&c| c == b'}') {
+        let (Some(tg), Some(slot)) = (field_num(obj, b"\"talkgroup\""), field_num(obj, b"\"slot\"")) else { continue };
+        if tg == 0 || tg > u64::from(u32::MAX) || !(1..=2).contains(&slot) || n == BM_PINS {
+            continue;
+        }
+        out[n] = (tg as u32, slot as u8);
+        n += 1;
+    }
+    Some(out)
+}
+
+/// The number after key in an object's text: "key": 12 or "key": "12".
+fn field_num(obj: &[u8], key: &[u8]) -> Option<u64> {
+    let at = obj.windows(key.len()).position(|w| w == key)? + key.len();
+    let v = obj[at..].iter().skip_while(|&&c| c == b':' || c == b'"' || c.is_ascii_whitespace());
+    let mut x = 0u64;
+    let mut any = false;
+    for &c in v.take_while(|c| c.is_ascii_digit()) {
+        x = x.checked_mul(10)?.checked_add(u64::from(c - b'0'))?;
+        any = true;
+    }
+    any.then_some(x)
 }
 
 /// Talkgroup tg always goes on slot (1, 2) of the login; 0 unpins it. False: no room.

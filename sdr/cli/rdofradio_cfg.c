@@ -218,6 +218,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         t->bm_announce = ni < 0 || rdof_jnode(d, ni)->b;
         const int ui = m >= 0 ? rdof_jget(d, m, "unlink_s") : -1;
         t->bm_unlink_s = ui >= 0 && rdof_jnode(d, ui)->type == RDOF_JNUM ? rdof_jnode(d, ui)->num : 120;
+        const int hi = m >= 0 ? rdof_jget(d, m, "statics_h") : -1;
+        t->bm_statics_h = !t->bm_dl5di ? 0 : hi >= 0 && rdof_jnode(d, hi)->type == RDOF_JNUM ? rdof_jnode(d, hi)->num : 4;
         t->bm_npin = 0;
         for (int sl = 1; sl <= 2 && m >= 0; sl++) {
             const int ai = rdof_jget(d, m, sl == 1 ? "ts1_tg" : "ts2_tg");
