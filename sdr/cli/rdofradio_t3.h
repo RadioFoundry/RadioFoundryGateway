@@ -164,6 +164,9 @@ void rdofradio_t3_carrier2(char *out, size_t cap, uint32_t *sent, uint32_t *hear
 /* The web page's view of the site (rdof_t3unit_web_json: registrations and recent activity); 0 when none runs or it
  * doesn't fit. */
 size_t rdofradio_t3_web_json(char *out, size_t cap);
+/* The site's BrandMeister login for the status page (rdof_hb_peer_login_status into out), whether it's up and what
+ * crossed it; false when the site has none. */
+bool rdofradio_t3_bm(char *out, size_t cap, bool *up, unsigned *tx, unsigned *rx);
 /* The bench's site op (bench-api.md 14.13): a line for the air MSs (--air-ms), as a script line without its time or
  * as one on ROOT/node/NODE/air-ms; false with err the reason (no site, a bad line, an ID not among them). */
 bool rdofradio_t3_air_line(const char *line, char *err, size_t cap);

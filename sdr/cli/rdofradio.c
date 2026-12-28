@@ -6264,7 +6264,12 @@ static void web_mmdvm(rdof_hostweb_modem_t *m)
 {
     snprintf(m->name, sizeof m->name, "%s", R.full ? "repeater" : "transceiver");
     snprintf(m->kind, sizeof m->kind, "%s", rdof_radio_kind_name(R.radio.kind));
-    snprintf(m->role, sizeof m->role, "%s", R.full ? "receives and transmits (full duplex)" : "half duplex");
+    const char *role = R.full ? "receives and transmits (full duplex)" : "half duplex";
+#ifdef RDOF_TIER3
+    if (hat_on)
+        role = "the trunked site's carrier (full duplex)";
+#endif
+    snprintf(m->role, sizeof m->role, "%s", role);
     snprintf(m->port, sizeof m->port, "%s", P.path ? P.path : "");
     snprintf(m->version, sizeof m->version, "%s", R.client.version);
     snprintf(m->state, sizeof m->state, "%s", R.keyed ? "keyed" : "idle");
@@ -6404,6 +6409,14 @@ static void web_publish(double rx, double tx, int cc)
     w.hblink_tx = NET.peer.tx, w.hblink_rx = NET.peer.rx;
     if (net_on)
         rdof_hb_peer_login_status(&NET.peer, w.brandmeister, sizeof w.brandmeister);
+#ifdef RDOF_TIER3
+    if (hat_on) /* the modem is the site's carrier, and the BrandMeister login the site's */
+        w.role = RDOF_HOSTWEB_SITE;
+    bool bm_up;
+    unsigned bm_tx, bm_rx;
+    if (!net_on && rdofradio_t3_bm(w.brandmeister, sizeof w.brandmeister, &bm_up, &bm_tx, &bm_rx))
+        w.has_hblink = true, w.hblink = bm_up, w.hblink_tx = bm_tx, w.hblink_rx = bm_rx;
+#endif
     for (int i = 0; i < nchn && w.nchan < 16; i++) {
         const chan_t *m = &CHN[i];
         const int r = R.rx.rssi[m->c];
