@@ -182,6 +182,10 @@ static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t ds
     rdof_tx_call_info_t c = {.src = src, .dst = dst, .group = group, .slot = ch % 2 + 1, .frames = -1};
     if (ch < 0 || ch >= RDOF_T3RF_CHANNELS)
         return;
+    /* aired on its carrier's outbound, on the site's color code */
+    const rdof_t3_cfg_t *cfg = rdof_t3unit_cfg(T.u);
+    c.freq = ch / 2 < cfg->ncarriers ? cfg->carriers[ch / 2].tx_hz : 0;
+    c.cc = cfg->cc;
     const rdof_t3rf_ch_t *x = &rdof_t3unit_rf(T.u)->ch[ch], *w = &was[ch];
     if (start) {
         began[ch] = now;
