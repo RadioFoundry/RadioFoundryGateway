@@ -167,14 +167,22 @@ static void io_dmrd(void *ctx, const uint8_t *pkt, size_t len)
 static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group)
 {
     static double began[RDOF_T3RF_CHANNELS];
+    static rdof_t3rf_ch_t was[RDOF_T3RF_CHANNELS]; /* its counters at the start */
     const double now = mono_ms() / 1000.0;
     rdof_tx_call_info_t c = {.src = src, .dst = dst, .group = group, .slot = ch % 2 + 1, .frames = -1};
     if (ch < 0 || ch >= RDOF_T3RF_CHANNELS)
         return;
-    if (start)
+    const rdof_t3rf_ch_t *x = &rdof_t3unit_rf(T.u)->ch[ch], *w = &was[ch];
+    if (start) {
         began[ch] = now;
-    tsay("network call %s: carrier %d slot %d %u -> %s%u (%.2f s)", start ? "start" : "end", ch / 2 + 1, ch % 2 + 1,
-         src, group ? "TG " : "", dst, start ? 0 : now - began[ch]);
+        was[ch] = *x;
+        tsay("network call start: carrier %d slot %d %u -> %s%u", ch / 2 + 1, ch % 2 + 1, src, group ? "TG " : "", dst);
+    } else /* what it took: a gap on air shows as fills (lost, late), trims, overflows or idle bursts */
+        tsay("network call end: carrier %d slot %d %u -> %s%u (%.2f s; %u bursts in, %u filled, %u late, %u trimmed, "
+             "%u overflowed, %u dropped, %u idle out)",
+             ch / 2 + 1, ch % 2 + 1, src, group ? "TG " : "", dst, now - began[ch], x->net_bursts - w->net_bursts,
+             x->net_filled - w->net_filled, x->net_late - w->net_late, x->net_trimmed - w->net_trimmed,
+             x->overflows - w->overflows, x->net_dropped - w->net_dropped, x->tx_idle - w->tx_idle);
     rdofradio_net_heard(start ? "start" : "end", &c, start ? 0 : now - began[ch]);
 }
 
