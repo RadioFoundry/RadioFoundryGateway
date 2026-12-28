@@ -18,6 +18,7 @@
 
 #include "rdof/ambe.h"
 #include "rdof/fec.h"
+#include "rdof/hblink.h"
 #include "rdof/ipgw.h"
 #include "rdof/pdu.h"
 #include "rdof/t3cfg.h"
@@ -970,8 +971,176 @@ static void test_web(void)
     CHECK(m > 0 && m < 540 && strstr(j, "\"radios_left_out\":1,") && !strcmp(j + m - 2, "]}"), "cut: %s", j);
 }
 
+/* ── the BrandMeister login's talkgroups (tier3.md 5.11) ── */
+
+static struct {
+    int n;
+    uint32_t src[256], dst[256], sid[256];
+    int slot[256];
+} DM; /* each key-up (a stream's first DMRD) the site sends the master */
+
+static void dm_out(void *ctx, const uint8_t *pkt, size_t len)
+{
+    rdof_net_burst_t x;
+    if (!rdof_parse_dmrd(pkt, len, &x) || DM.n == 256)
+        return;
+    const uint32_t sid = (uint32_t)x.stream_id[0] << 24 | x.stream_id[1] << 16 | x.stream_id[2] << 8 | x.stream_id[3];
+    for (int i = 0; i < DM.n; i++)
+        if (DM.sid[i] == sid)
+            return;
+    DM.src[DM.n] = x.src, DM.dst[DM.n] = x.dst, DM.slot[DM.n] = x.slot, DM.sid[DM.n] = sid, DM.n++;
+}
+
+static void dm_log(void *ctx, const char *text)
+{
+    if (getenv("RDOF_TEST_VERBOSE"))
+        printf("[bm] %s\n", text);
+}
+
+static int dm_keyed(uint32_t tg, uint32_t *src) /* key-ups on tg; src: the last one's source */
+{
+    int n = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == tg) {
+            n++;
+            if (src)
+                *src = DM.src[i];
+        }
+    return n;
+}
+
+/* a call down from the master on tg, slot: its header, then its terminator */
+static void dm_down(rdof_t3unit_t *u, uint32_t sid, uint32_t tg, int slot)
+{
+    uint8_t burst[RDOF_BURST_BYTES] = {0}, pkt[RDOF_DMRD_LEN];
+    rdof_dmrd_packet(0, 3199999, tg, 0, slot, true, 1, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+    rdof_dmrd_packet(1, 3199999, tg, 0, slot, true, 2, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+}
+
+/* A site of two MSs on a login (peer 999013101, owner 9990131), MS 0 registered to tg0, MS 1 to tg1. */
+static rdof_t3unit_t *bm_site(void **mem, rdof_t3ms_t *ms[2], rdof_t3sim_t *sim, uint32_t tg0, uint32_t tg1,
+                              bool announce, bool wait_statics)
+{
+    rdof_t3_cfg_t cfg;
+    rdof_t3_policy_t pol;
+    rdof_t3cfg_default(&cfg, &pol);
+    pol.wide_tg.all = 1;
+    const rdof_t3unit_io_t io = {.publish = quiet_publish, .log = dm_log, .dmrd = dm_out};
+    rdof_t3unit_t *u = calloc(1, rdof_t3unit_size());
+    *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
+    char err[120] = "";
+    CHECK(rdof_t3unit_init(u, *mem, &cfg, &pol, &io, NULL, NULL, -1, NULL, err, sizeof err), "init: %s", err);
+    rdof_t3unit_bm(u, 999013101, false, true, 6, 900, announce);
+    static uint32_t id[2];
+    const uint32_t tgs[2] = {tg0, tg1};
+    const uint16_t chans[1] = {1};
+    for (int i = 0; i < 2; i++) {
+        id[i] = 3100500 + (uint32_t)i;
+        ms[i] = malloc(rdof_t3ms_size());
+        rdof_t3ms_init(ms[i], id[i], &tgs[i], 1, chans, 1, 120 + (uint32_t)i);
+        rdof_t3ms_do(ms[i], RDOF_T3MS_DO_REGISTER, tgs[i], 0, 0, T0 + 300 + 250 * i);
+    }
+    rdof_t3sim_init(sim, u, 2, ms, id);
+    rdof_t3unit_run(u, 0, T0);
+    rdof_t3unit_bm_link(u, true);
+    if (wait_statics)
+        rdof_t3unit_bm_statics_wait(u);
+    DM.n = 0;
+    return u;
+}
+
+static void bm_run(rdof_t3unit_t *u, rdof_t3sim_t *sim, int64_t *k, int ms)
+{
+    for (int64_t end = *k + ms / 30; *k < end; (*k)++) {
+        rdof_t3sim_slot(sim, *k, T0 + *k * 30);
+        if (*k % 10 == 0)
+            rdof_t3unit_tick(u, T0 + *k * 30);
+    }
+}
+
+static void bm_close(rdof_t3unit_t *u, void *mem, rdof_t3ms_t *ms[2])
+{
+    for (int i = 0; i < 2; i++)
+        free(ms[i]);
+    free(mem);
+    free(u);
+}
+
+static void test_bm_statics(void)
+{
+    void *mem;
+    rdof_t3ms_t *ms[2];
+    static rdof_t3sim_t sim;
+    int64_t k = 0;
+    uint32_t src = 0;
+    /* a login whose statics are being read: no talkgroup keyed meanwhile, even with radios registered to them; the
+       answer lists 93: 94 is keyed, 93 never (renew_s 6 s, so a renewal would show) */
+    rdof_t3unit_t *u = bm_site(&mem, ms, &sim, 93, 94, true, true);
+    bm_run(u, &sim, &k, 4000);
+    for (int i = 0; i < 2; i++) {
+        rdof_t3ms_status_t st;
+        rdof_t3ms_status(ms[i], &st);
+        CHECK(st.registered, "BM: MS %d registered", i);
+    }
+    CHECK(!dm_keyed(93, NULL) && !dm_keyed(94, NULL), "BM: nothing keyed while the statics are read (93 %d, 94 %d)",
+          dm_keyed(93, NULL), dm_keyed(94, NULL));
+    const char *prof = "{\"staticSubscriptions\":[{\"talkgroup\":\"93\",\"slot\":\"1\"}]}";
+    CHECK(rdof_t3unit_bm_statics(u, prof, strlen(prof)) == 1, "BM: one static read");
+    bm_run(u, &sim, &k, 10000);
+    CHECK(dm_keyed(94, &src) >= 1 && src == 3100501, "BM: 94 keyed from its radio (%d, from %u)", dm_keyed(94, NULL),
+          src);
+    CHECK(!dm_keyed(93, NULL), "BM: 93, a static, never keyed (%d)", dm_keyed(93, NULL));
+    bm_close(u, mem, ms);
+
+    /* a read that fails ends the wait too */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 93, 94, true, true);
+    bm_run(u, &sim, &k, 3000);
+    CHECK(!dm_keyed(93, NULL), "BM: still waiting for the read");
+    CHECK(rdof_t3unit_bm_statics(u, NULL, 0) == -1, "BM: a failed read");
+    bm_run(u, &sim, &k, 3000);
+    CHECK(dm_keyed(93, NULL) && dm_keyed(94, NULL), "BM: keyed once the read failed");
+    /* more statics than the site keeps: 64 taken, the rest said */
+    static char big[4096];
+    int n = snprintf(big, sizeof big, "{\"staticSubscriptions\":[");
+    for (int i = 0; i < 70; i++)
+        n += snprintf(big + n, sizeof big - (size_t)n, "%s{\"talkgroup\":%d,\"slot\":%d}", i ? "," : "", 1000 + i, 1 + i % 2);
+    snprintf(big + n, sizeof big - (size_t)n, "]}");
+    CHECK(rdof_t3unit_bm_statics(u, big, strlen(big)) == 64, "BM: 64 of 70 statics kept");
+    bm_close(u, mem, ms);
+
+    /* no list read (statics_h 0, a Homebrew login): 95, keyed on its slot, comes down on the other (static there at
+       the master): it's renewed no more while it's heard; with announce off, key-ups come from the login's owner */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 95, 96, false, false);
+    bm_run(u, &sim, &k, 4000);
+    int s95 = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 95)
+            s95 = DM.slot[i];
+    CHECK(s95 && dm_keyed(95, &src) == 1 && src == 9990131, "BM: 95 keyed once, from the owner (slot %d, from %u)", s95,
+          src);
+    CHECK(dm_keyed(96, &src) && src == 9990131, "BM: 96 from the owner too (%u)", src);
+    for (int i = 0; i < 6; i++) { /* the master's static on the other slot, a call every 2 s */
+        dm_down(u, 0x5150000u + (uint32_t)i, 95, 3 - s95);
+        bm_run(u, &sim, &k, 2000);
+    }
+    const int n95 = dm_keyed(95, NULL);
+    for (int i = 6; i < 12; i++) {
+        dm_down(u, 0x5150000u + (uint32_t)i, 95, 3 - s95);
+        bm_run(u, &sim, &k, 2000);
+    }
+    CHECK(dm_keyed(95, NULL) == n95, "BM: 95, static on slot %d, not renewed while heard (%d key-ups, then %d)",
+          3 - s95, n95, dm_keyed(95, NULL));
+    CHECK(dm_keyed(96, NULL) >= 2, "BM: 96, a dynamic, renewed (%d)", dm_keyed(96, NULL));
+    bm_close(u, mem, ms);
+}
+
 int main(void)
 {
+    test_bm_statics();
     test_sim_embedded();
     test_layouts();
     test_sim_layouts();

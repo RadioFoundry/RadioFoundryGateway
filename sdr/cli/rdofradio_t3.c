@@ -233,7 +233,7 @@ static void bm_statics_tick(int64_t now_ms)
     pthread_mutex_lock(&BS.mu);
     if (BS.done) {
         BS.done = false;
-        const int n = BS.len > 0 ? rdof_t3unit_bm_statics(T.u, BS.text, (size_t)BS.len) : -1;
+        const int n = rdof_t3unit_bm_statics(T.u, BS.len > 0 ? BS.text : NULL, BS.len > 0 ? (size_t)BS.len : 0);
         if (n < 0) {
             tsay("brandmeister: its API didn't give the login's statics; asking again in 10 min");
             T.bm_statics_next = now_ms + 600000;
@@ -253,6 +253,7 @@ static void bm_statics_tick(int64_t now_ms)
         pthread_mutex_lock(&BS.mu);
         BS.busy = false;
         pthread_mutex_unlock(&BS.mu);
+        rdof_t3unit_bm_statics(T.u, NULL, 0); /* no read: talkgroups wait no longer */
     }
 }
 
@@ -825,6 +826,8 @@ static void poll_locked(int64_t now_ms)
             if (up)
                 T.bm_statics_next = 0; /* each login: the statics read again */
             rdof_t3unit_bm_link(T.u, up);
+            if (up && T.c && T.c->t.bm_statics_h > 0)
+                rdof_t3unit_bm_statics_wait(T.u); /* its talkgroups wait for the read */
             if (up != T.up)
                 rdof_t3unit_link(T.u, up); /* the network is up while either is */
         }

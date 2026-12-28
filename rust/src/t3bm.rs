@@ -30,6 +30,10 @@ use crate::mmdvm::rdof_control_to_dt;
 
 pub const BM_TGS: usize = 24;
 pub const BM_PINS: usize = 16;
+/// The login's statics the master's API lists that are kept; more are said and left out.
+pub const BM_STATICS: usize = 64;
+/// After a login, talkgroups wait this long at most for the first read of the API's statics (curl's 20 s and a slot).
+const STATICS_HOLD_MS: i64 = 25_000;
 /// A slot with nothing up or down for this long is free.
 const SLOT_QUIET_MS: i64 = 1000;
 /// With an MQTT network too: how long a private call's setup waits for a site there before the master is called.
@@ -135,7 +139,9 @@ pub struct Bm {
     ups: [UpSlot; 2],
     downs: [DownSlot; 2],
     pins: [(u32, u8); BM_PINS], // (talkgroup, slot) from the settings: statics at the master, never keyed
-    statics: [(u32, u8); BM_PINS], // (talkgroup, slot): the login's statics as the master's API lists them (the same)
+    statics: [(u32, u8); BM_STATICS], // (talkgroup, slot): the login's statics as the master's API lists them (the same)
+    statics_known: bool,              // the API's list was read: a talkgroup down on a slot not keyed isn't taken as static
+    statics_hold_ms: i64,             // no talkgroup keyed until then: the first read after a login is under way
     twins: [u32; 4],            // streams dropped as another network's copy of a call
     heads: [[RdofNetBurst; HEADS]; 2], // per slot: a new stream's headers, held until its voice comes
     nheads: [usize; 2],
@@ -706,7 +712,11 @@ unsafe fn tg_tick(u: *mut Unit) {
         unlink(u, s);
         return;
     }
-    // a wanted talkgroup not on the login (never keyed, or past renew_s with nothing heard)
+    // a wanted talkgroup not on the login (never keyed, or past renew_s with nothing heard); none while the API's
+    // statics are being read after a login (a static keyed would air on the network)
+    if now < b.statics_hold_ms {
+        return;
+    }
     for &g in want {
         if pin_of(b, g) != 0 {
             continue; // static on its slot at the master: a key-up would only air on the network
@@ -714,10 +724,12 @@ unsafe fn tg_tick(u: *mut Unit) {
         let i = tg_find(b, g);
         let t = i.map(|i| b.tgs[i]).unwrap_or_default();
         // the master's timer runs from the last call keyed here, not from what it sends. One down on a slot the site
-        // didn't key (fixed) and not among the API's statics (skipped above) may be a dynamic left from before a
-        // restart, timing out unseen: it's keyed on that slot as well
+        // didn't key (fixed): with the API's statics read (and it not among them, skipped above) a dynamic left
+        // from before a restart, timing out unseen, keyed on that slot as well; with no list read, taken as a static
+        // while it's heard
         let live = t.keyed_ms != 0 && (b.renew_ms == 0 || now - t.keyed_ms < b.renew_ms.min(DYNAMIC_MS));
-        if live {
+        let fixed = !b.statics_known && t.fixed != 0 && now - t.heard_ms < DYNAMIC_MS;
+        if live || fixed {
             continue;
         }
         let s = slot_for(b, Some(g), now);
@@ -747,8 +759,12 @@ unsafe fn unlink(u: *mut Unit, s: u8) {
 
 /// A key-up's source: the master takes a radio's call, not one from a repeater's login ID. A radio registered here to
 /// tg (0: any radio registered here), else the radio of the last key-up while it's still registered here (a key-up
-/// from a radio gone elsewhere would route its private calls back here), else the login's owner.
+/// from a radio gone elsewhere would route its private calls back here), else the login's owner. With announce off,
+/// always the owner: a key-up from a radio would route its private calls here, as an announcement does.
 unsafe fn radio_src(u: *mut Unit, tg: u32) -> u32 {
+    if !(*bm(u)).announce {
+        return (*bm(u)).owner;
+    }
     let here = |id: u32| (0..t3::REGS).filter_map(|i| (*(*u).site).record_at(i)).any(|r| r.id == id);
     let id = (0..t3::REGS)
         .filter_map(|i| (*(*u).site).record_at(i))
@@ -875,13 +891,19 @@ pub unsafe fn bm_tick(u: *mut Unit) {
 }
 
 /// The login's static talkgroups from the master's API: the device profile's staticSubscriptions, each
-/// {"talkgroup": "3113", "slot": "1", ...} (numbers or strings). They replace the last ones. The number taken, or -1
-/// when the text isn't a profile (the last ones stay).
+/// {"talkgroup": "91", "slot": "1", ...} (numbers or strings). They replace the last ones. The number taken, or -1
+/// when the text isn't a profile or is NULL (the read failed): the last ones stay. Either way talkgroups wait no
+/// longer for it (rdof_t3unit_bm_statics_wait).
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_bm_statics(u: *mut Unit, text: *const c_char, len: usize) -> c_int {
+    (*bm(u)).statics_hold_ms = 0;
+    if text.is_null() {
+        return -1;
+    }
     let t = core::slice::from_raw_parts(text.cast::<u8>(), len);
-    let Some(list) = statics_of(t) else { return -1 };
+    let Some((list, more)) = statics_of(t) else { return -1 };
     let b = &mut *bm(u);
+    b.statics_known = true;
     if list == b.statics {
         return list.iter().filter(|p| p.0 != 0).count() as c_int;
     }
@@ -889,8 +911,13 @@ pub unsafe extern "C" fn rdof_t3unit_bm_statics(u: *mut Unit, text: *const c_cha
     let n = list.iter().filter(|p| p.0 != 0).count();
     log(u, |o| {
         o.bytes(b"tier3: brandmeister: the master lists ");
-        o.int(n as i64, 0);
-        o.bytes(if n == 1 { b" static" } else { b" statics" });
+        o.int((n + more) as i64, 0);
+        o.bytes(if n + more == 1 { b" static" } else { b" statics" });
+        if more > 0 {
+            o.bytes(b" (");
+            o.int(more as i64, 0);
+            o.bytes(b" past the site's room left out: those may be keyed)");
+        }
         for s in 1..=2u8 {
             let mut first = true;
             for p in list.iter().filter(|p| p.0 != 0 && p.1 == s) {
@@ -904,8 +931,16 @@ pub unsafe extern "C" fn rdof_t3unit_bm_statics(u: *mut Unit, text: *const c_cha
     n as c_int
 }
 
-/// The staticSubscriptions of a device profile: (talkgroup, slot), slots 1 and 2 only. None: no such array.
-fn statics_of(t: &[u8]) -> Option<[(u32, u8); BM_PINS]> {
+/// A read of the API's statics started at a login: talkgroups wait for its answer (rdof_t3unit_bm_statics), at most
+/// STATICS_HOLD_MS.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_bm_statics_wait(u: *mut Unit) {
+    (*bm(u)).statics_hold_ms = (*u).now_ms + STATICS_HOLD_MS;
+}
+
+/// The staticSubscriptions of a device profile: (talkgroup, slot), slots 1 and 2 only, and how many past the room.
+/// None: no such array.
+fn statics_of(t: &[u8]) -> Option<([(u32, u8); BM_STATICS], usize)> {
     const KEY: &[u8] = b"\"staticSubscriptions\"";
     let at = t.windows(KEY.len()).position(|w| w == KEY)? + KEY.len();
     let open = at + t[at..].iter().position(|&c| c == b'[')?;
@@ -913,17 +948,20 @@ fn statics_of(t: &[u8]) -> Option<[(u32, u8); BM_PINS]> {
         return None;
     }
     let close = open + t[open..].iter().position(|&c| c == b']')?;
-    let mut out = [(0u32, 0u8); BM_PINS];
-    let mut n = 0;
+    let (mut out, mut n, mut more) = ([(0u32, 0u8); BM_STATICS], 0, 0);
     for obj in t[open + 1..close].split(|&c| c == b'}') {
         let (Some(tg), Some(slot)) = (field_num(obj, b"\"talkgroup\""), field_num(obj, b"\"slot\"")) else { continue };
-        if tg == 0 || tg > u64::from(u32::MAX) || !(1..=2).contains(&slot) || n == BM_PINS {
+        if tg == 0 || tg > u64::from(u32::MAX) || !(1..=2).contains(&slot) {
+            continue;
+        }
+        if n == BM_STATICS {
+            more += 1;
             continue;
         }
         out[n] = (tg as u32, slot as u8);
         n += 1;
     }
-    Some(out)
+    Some((out, more))
 }
 
 /// The number after key in an object's text: "key": 12 or "key": "12".

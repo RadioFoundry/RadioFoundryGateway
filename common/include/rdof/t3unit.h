@@ -157,8 +157,12 @@ bool rdof_t3unit_deny(rdof_t3unit_t *u, int net, int kind, const rdof_idrange_t 
 /* Talkgroup tg always goes up on slot (1, 2) of the login; 0 unpins it. False: no room (16). After rdof_t3unit_bm. */
 bool rdof_t3unit_bm_pin(rdof_t3unit_t *u, uint32_t tg, int slot);
 /* The login's statics from the master's API: a device profile's JSON (its staticSubscriptions), replacing the last
-   ones; never keyed, as pinned ones aren't. The number taken; -1: not a profile, the last ones kept. */
+   ones; never keyed, as pinned ones aren't. The number taken; -1: not a profile, or text NULL (the read failed), the
+   last ones kept. Either way talkgroups wait no longer for it. */
 int rdof_t3unit_bm_statics(rdof_t3unit_t *u, const char *text, size_t len);
+/* A read of the statics starts at a login: no talkgroup is keyed until rdof_t3unit_bm_statics answers (25 s at most),
+   so a static isn't keyed before the site knows it. */
+void rdof_t3unit_bm_statics_wait(rdof_t3unit_t *u);
 /* The login came up (logged in) or went down. Call rdof_t3unit_link too with whether any network is up. */
 void rdof_t3unit_bm_link(rdof_t3unit_t *u, bool up);
 /* A DMRD packet from the master (HBlink's form). */
