@@ -24,6 +24,7 @@
 //!   pinned to a slot (ts1_tg / ts2_tg) or listed by the master's API is the login's static there: never keyed.
 
 use super::*;
+use crate::t3site::{DataHead, DataMsg};
 use crate::hblink::{rdof_dmrd_packet, rdof_hb_sink_init, rdof_hb_sink_on_frame, rdof_parse_dmrd, RdofHbSink};
 use crate::layer2::{rdof_group_lc, rdof_lc_burst, RDOF_BS_VOICE, RDOF_DATA_XOR};
 use crate::mmdvm::rdof_control_to_dt;
@@ -56,6 +57,8 @@ const ANNOUNCE_Q: usize = 8;
 const WAITS: usize = 4;
 const HEADS: usize = 3;
 const KEY_BURSTS: usize = 3; // 2 headers, the terminator
+const DATA_OK_MS: i64 = 30_000; // a data call the master took: its message goes up within this
+const DATA_PRE: usize = 15; // preamble CSBKs before a data header going up: the master answers only after a long one
 
 #[derive(Clone, Copy, Default)]
 pub struct BmTg {
@@ -91,7 +94,20 @@ struct Wait {
     src: u32,
     dst: u32,
     svc: u8,
+    flags: u8, // SETUP_F_DATA: a packet data call
     due_ms: i64,
+}
+
+/// A packet data message going up: preamble CSBKs, its header, then its blocks, one each KEY_GAP_MS.
+#[derive(Clone, Copy)]
+struct DataUp {
+    on: bool,
+    slot: u8,
+    stream: u32,
+    pos: usize,
+    next_ms: i64,
+    msg: DataMsg,
+    pre: [[u8; 33]; DATA_PRE],
 }
 
 /// A key-up under way: its bursts, one each KEY_GAP_MS.
@@ -155,6 +171,8 @@ pub struct Bm {
     ch_held: [bool; CHANNELS], // a channel's call held back while the statics are read (said once)
     pub tgs: [BmTg; BM_TGS],
     waits: [Wait; WAITS],
+    data_ok: [(u32, u32, i64); WAITS], // packet data calls the master took: (caller, called, until)
+    data: DataUp,
     key: KeyUp,
     next_check_ms: i64,
     pub n: BmCounts,
@@ -196,6 +214,7 @@ fn busy(b: &Bm, s: usize, now: i64) -> bool {
     (b.ups[s].ch >= 0 && now - b.ups[s].last_ms < SLOT_QUIET_MS)
         || (b.downs[s].stream != 0 && now - b.downs[s].last_ms < SLOT_QUIET_MS)
         || (b.key.on && usize::from(b.key.slot) == s + 1)
+        || (b.data.on && usize::from(b.data.slot) == s + 1)
 }
 
 fn tg_find(b: &Bm, tg: u32) -> Option<usize> {
@@ -547,14 +566,16 @@ pub unsafe fn bm_setup_out(u: *mut Unit, e: &Event) {
         }
         return;
     }
-    if e.op != t3::SETUP_REQUEST || e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 {
-        return; // packet data and ambient listening stay on the MQTT network
+    if e.op != t3::SETUP_REQUEST || e.flags & t3::SETUP_F_ALS != 0 {
+        return; // ambient listening stays on the MQTT network
     }
     if denied(u, NET_BM, false, e.dst) {
         return; // the site's rules keep calls to it off the master
     }
-    let due = (*u).now_ms + if b.mqtt { SETUP_WAIT_MS } else { 0 };
-    let w = Wait { used: true, stream: e.stream, src: e.src, dst: e.dst, svc: e.svc, due_ms: due };
+    // the MQTT network asked first, unless the rules keep the call off it
+    let due = (*u).now_ms + if b.mqtt && !denied(u, NET_MQTT, false, e.dst) { SETUP_WAIT_MS } else { 0 };
+    let flags = e.flags & t3::SETUP_F_DATA;
+    let w = Wait { used: true, stream: e.stream, src: e.src, dst: e.dst, svc: e.svc, flags, due_ms: due };
     match b.waits.iter().position(|w| !w.used) {
         Some(i) => b.waits[i] = w,
         None => b.waits[0] = w,
@@ -591,12 +612,21 @@ unsafe fn waits_due(u: *mut Unit) {
             o.int(i64::from(w.src), 0);
             o.bytes(b" -> ");
             o.int(i64::from(w.dst), 0);
-            o.bytes(b": not at a site here, called through the master");
+            o.bytes(if w.flags != 0 {
+                b": not at a site here, packet data through the master" as &[u8]
+            } else {
+                b": not at a site here, called through the master"
+            });
         });
+        if w.flags != 0 {
+            let b = &mut *bm(u);
+            let i = b.data_ok.iter().position(|d| d.2 < (*u).now_ms).unwrap_or(0);
+            b.data_ok[i] = (w.src, w.dst, (*u).now_ms + DATA_OK_MS);
+        }
         let m = Setup {
             op: t3::SETUP_ACCEPT,
             reason: t3::WHY_OK,
-            flags: 0,
+            flags: w.flags,
             svc: w.svc,
             src: w.src,
             dst: w.dst,
@@ -605,6 +635,91 @@ unsafe fn waits_due(u: *mut Unit) {
         };
         t3::rdof_t3_net_setup((*u).site, &m, (*u).now_ms);
         drain(u);
+    }
+}
+
+// ── packet data: a message to an ID the master took ───────────────────────────
+
+/// A whole message from an MS here for the network (the relay's): true when it goes up to the master, a call it
+/// took (bm_setup_out); a talkgroup's, or one the MQTT network took, isn't the master's.
+pub unsafe fn bm_data_out(u: *mut Unit, nd: &NetData) -> bool {
+    let now = (*u).now_ms;
+    let b = &mut *bm(u);
+    if !b.on || !b.up || nd.head.group {
+        return false;
+    }
+    let Some(i) = b.data_ok.iter().position(|d| d.0 == nd.head.src && d.1 == nd.head.dst && d.2 >= now) else {
+        return false;
+    };
+    b.data_ok[i].2 = now + DATA_OK_MS; // the call's next message (a retry from the MS) goes the same way
+    let Some(msg) = nd.msg() else { return true };
+    if b.data.on {
+        log(u, |o| {
+            o.bytes(b"tier3: brandmeister: packet data ");
+            o.int(i64::from(nd.head.src), 0);
+            o.bytes(b" -> ");
+            o.int(i64::from(nd.head.dst), 0);
+            o.bytes(b" dropped: another message is going up");
+        });
+        return true;
+    }
+    let slot = match slot_for(b, None, now) {
+        0 => 1,
+        s => s,
+    };
+    let mut pre = [[0u8; 33]; DATA_PRE];
+    let cc = c_int::from((*u).cfg.cc);
+    crate::mmdvm::rdof_csbk_preambles(msg.head.src, msg.head.dst, false, DATA_PRE as c_int, cc, pre.as_mut_ptr());
+    let b = &mut *bm(u);
+    b.data = DataUp { on: true, slot, stream: rnd(u) | 1, pos: 0, next_ms: now, msg, pre };
+    log(u, |o| {
+        o.bytes(b"tier3: brandmeister: packet data ");
+        o.int(i64::from(nd.head.src), 0);
+        o.bytes(b" -> ");
+        o.int(i64::from(nd.head.dst), 0);
+        o.bytes(b" up on slot ");
+        o.int(i64::from(slot), 0);
+        o.bytes(b" (");
+        o.int(i64::from(msg.n), 0);
+        o.bytes(if msg.n == 1 { b" block)" } else { b" blocks)" });
+    });
+    data_pump(u);
+    true
+}
+
+/// The message going up: its data header, then its blocks, as DMRD data bursts.
+unsafe fn data_pump(u: *mut Unit) {
+    let cc = c_int::from((*u).cfg.cc);
+    let b = &mut *bm(u);
+    while b.data.on && (*u).now_ms >= b.data.next_ms {
+        let d = &mut b.data;
+        let mut blk = [0u8; t3::BLOCK_MAX];
+        let mut burst = [0u8; 33];
+        let (dt, ok) = if d.pos < DATA_PRE {
+            burst = d.pre[d.pos];
+            (crate::ffi::RDOF_DT_CSBK as u8, true)
+        } else {
+            let dt = if d.pos == DATA_PRE {
+                blk[..10].copy_from_slice(&DataHead { full: true, ..d.msg.head }.encode());
+                crate::t3udt::DT_DATA_HDR
+            } else {
+                blk = d.msg.b[d.pos - DATA_PRE - 1];
+                d.msg.rate()
+            };
+            (dt, crate::t3rf::rdof_t3rf_block_burst(c_int::from(dt), blk.as_ptr(), cc, 0, &mut burst))
+        };
+        let mut pkt = [0u8; crate::hblink::RDOF_DMRD_LEN];
+        let h = d.msg.head;
+        rdof_dmrd_packet(d.pos as u8 as c_int, h.src, h.dst, b.peer_id, c_int::from(d.slot), false, c_int::from(dt), 0,
+            d.stream, &burst, 0, 0, &mut pkt);
+        d.pos += 1;
+        d.next_ms += KEY_GAP_MS;
+        if d.pos > DATA_PRE + usize::from(d.msg.n) {
+            d.on = false;
+        }
+        if ok {
+            sink_send(u.cast(), pkt.as_ptr(), pkt.len());
+        }
     }
 }
 
@@ -894,6 +1009,8 @@ pub unsafe extern "C" fn rdof_t3unit_bm_link(u: *mut Unit, up: bool) {
     b.ch_slot = [0; CHANNELS];
     b.ch_held = [false; CHANNELS];
     b.waits = [Wait::default(); WAITS];
+    b.data_ok = [(0, 0, 0); WAITS];
+    b.data.on = false;
     b.announced = [(0, 0); ANNOUNCED];
     b.nq = 0;
     log(u, |o| (o.bytes(b"tier3: brandmeister: "), o.bytes(if up { b"logged in" } else { b"down" })).1);
@@ -949,6 +1066,7 @@ pub unsafe fn bm_tick(u: *mut Unit) {
     }
     waits_due(u);
     if (*bm(u)).up {
+        data_pump(u);
         key_pump(u);
         tg_tick(u);
         key_pump(u);

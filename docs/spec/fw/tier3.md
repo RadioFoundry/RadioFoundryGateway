@@ -1927,10 +1927,17 @@ slots of the login (the talkgroup is on both there, a static on each, say): a ca
 so the copy on the other slot, with the same stream ID or its own, is dropped, and the talkgroup stays keyed on the
 slot it came down on first.
 
-**Private calls out.** A setup request (`EV_NET_SETUP`) for an ID not at the site, but for packet data and ambient
-listening, is the master's to answer: with no MQTT network the unit accepts it at once and the call goes up; with one
-it waits 1.5 s for a site there, and a not-found from the MQTT network doesn't count. Homebrew has no call setup, so
-the master's side is OACSU: the called radio isn't asked first.
+**Private calls out.** A setup request (`EV_NET_SETUP`) for an ID not at the site, but for ambient listening, is the
+master's to answer: with no MQTT network the unit accepts it at once and the call goes up; with one it waits 1.5 s
+for a site there (none when the rules keep the called ID off it), and a not-found from the MQTT network doesn't
+count. Homebrew has no call setup, so the master's
+side is OACSU: the called radio isn't asked first.
+
+**Packet data out.** A packet data call to an ID not at the site (a radio's position to the master's service for
+it, a text to its SMS service) is set up the same way. The site grants it, takes the MS's message whole and answers
+it on the air (5.10's relay), then sends it up as DMRD data bursts: 15 preamble CSBKs, the data header and the
+blocks, one every 60 ms, on the slot a new private call would take. The master answers data only after a long
+preamble (brandmeister.md 7). Its answers down (a link ACK, a reply text) aren't carried yet: `data_dropped`.
 
 **Talkgroups (`activate`, on by default).** The master carries a dynamic talkgroup to a login once a call is keyed
 on it there, for 15 minutes after the last. So:
@@ -1976,7 +1983,7 @@ The BrandMeister examples keep TG 2 on the MQTT network and TG 9 on the site.
 **Status.** `rdof_t3unit_bm_json`: up, calls up and down, no slot, duplicates, not carried, key-ups heard, data
 dropped, setups answered, activations, unlinks, and the talkgroups on each slot.
 
-Not built: packet data and short data through the master; ALS; a radio's late entry onto a slot whose talkgroup is
+Not built: talkgroup packet data and short data through the master; ALS; a radio's late entry onto a slot whose talkgroup is
 already keyed. Tests: `host-tests/e2e_t3_bm.sh` (two sites on fakebm; the rules keep TG 2 and 9 off it),
 `e2e_t3_bm_mqtt.sh` (both networks), `e2e_t3_hat_bm.sh` (the duplex hotspot example, no SDR).
 
@@ -2568,7 +2575,7 @@ Hardware setups:
 | Standby controller (6.2) | yes: two controllers on a local broker through a crash and a hung broker | no |
 | BrandMeister login (5.11) | yes: a fake master, alone and beside mqtt-net | the real master, a simulated radio, no RF (2026-11-20) |
 
-Not built: calls through PSTN, PABX or dispatcher gateways (dialed digits); IPv6;
+Not built: calls through PABX or dispatcher gateways (dialed digits); IPv6;
 across sites, duplex calls; talkgroup data from the IP side
 (225.x.y.z) to a talkgroup.
 

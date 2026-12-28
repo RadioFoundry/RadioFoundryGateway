@@ -307,6 +307,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_bm_statics COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm_statics.sh
                  $<TARGET_FILE_DIR:rdofradio> 47019)
         set_tests_properties(rdofradio_e2e_t3_bm_statics PROPERTIES TIMEOUT 60)
+        # no RF: packet data from the site's MSs up to the master (262993's checks in fakebm, and 5057)
+        add_test(NAME rdofradio_e2e_t3_bm_data COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm_data.sh
+                 $<TARGET_FILE_DIR:rdofradio> 47021)
+        set_tests_properties(rdofradio_e2e_t3_bm_data PROPERTIES TIMEOUT 60)
         if(RDOF_SIM AND RDOF_T3_ALONE)
             # no RF: config/examples' Tier III duplex hotspot on BrandMeister, the hat simulated, against fakebm (alone,
             # as e2e_t3_hat)

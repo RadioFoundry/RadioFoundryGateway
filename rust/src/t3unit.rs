@@ -1911,6 +1911,9 @@ unsafe fn data_result(u: *mut Unit, src: u32, dst: u32, from: u32, result: u8, t
 
 /// A message for the network: a data_pdu item (mqtt-net.md 4.4) on pc/{dst}/{node}, or tg/{tg}/{node}.
 unsafe fn pdata_out(u: *mut Unit, nd: &NetData) {
+    if t3bm::bm_data_out(u, nd) {
+        return; // a call the master took
+    }
     let group = nd.head.group;
     let path = if (*u).path >= 0 { (*u).path as u8 } else { MN_PATH_NONE };
     let h = MnHdr {
