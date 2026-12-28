@@ -59,6 +59,7 @@
 #include "rdof/ipgw.h"
 #include "rdof/ipgwtx.h"
 #include "rdof/layer2.h"
+#include "rdof/mmdvm.h"
 #include "rdof/parrot.h"
 #include "rdof/pdu.h"
 #include "rdof/sha256.h"
@@ -252,6 +253,30 @@ static void dmrd_down(peer_t *p, const rdof_net_burst_t *b, uint32_t src, uint32
     p->dmrd_out++;
 }
 
+/* The master's spoken answer to TG 4000: a short private call from 4000 to the key-up's source on its slot (a header,
+ * a superframe of silence, a terminator; all at once: the site decides on its first voice burst). */
+static void unlink_answer(peer_t *p, uint32_t to, int slot)
+{
+    const uint8_t lc[9] = {0x03, 0, 0, (uint8_t)(to >> 16), (uint8_t)(to >> 8), (uint8_t)to, 0, 0x0F, 0xA0};
+    const uint32_t sid = 0x4000u << 16 | ((uint32_t)rand() & 0xFFFF);
+    uint8_t burst[RDOF_BURST_BYTES], out[RDOF_DMRD_LEN];
+    int seq = 0;
+    rdof_lc_burst(lc, RDOF_DT_VOICE_LC_HEADER, 1, rdof_data_sync(RDOF_BS_VOICE), burst);
+    rdof_dmrd_packet(seq++, 4000, to, p->id, slot, false, RDOF_DT_VOICE_LC_HEADER, 0, sid, burst, 0, 0, out);
+    send_to(p, out, sizeof out);
+    for (int n = 0; n < 6; n++) {
+        rdof_silence_burst(n, 1, true, NULL, burst);
+        rdof_dmrd_packet(seq++, 4000, to, p->id, slot, false, n ? RDOF_DT_VOICE : RDOF_DT_VOICE_SYNC, n, sid, burst, 0,
+                         0, out);
+        send_to(p, out, sizeof out);
+    }
+    rdof_lc_burst(lc, RDOF_DT_TERMINATOR_WITH_LC, 1, rdof_data_sync(RDOF_BS_VOICE), burst);
+    rdof_dmrd_packet(seq++, 4000, to, p->id, slot, false, RDOF_DT_TERMINATOR_WITH_LC, 0, sid, burst, 0, 0, out);
+    send_to(p, out, sizeof out);
+    p->dmrd_out += (unsigned)seq;
+    say("unlink: answer to peer %u: 4000 -> %u PC s%d", (unsigned)p->id, (unsigned)to, slot);
+}
+
 /* The replay's own addresses: a private call or data comes back from 9990 to the caller (the parrot swapped them). */
 static void parrot_send(void *ctx, const rdof_net_burst_t *b)
 {
@@ -441,6 +466,7 @@ static void dmrd_up(peer_t *p, const uint8_t *d, size_t n, double now)
                     dropped++;
                 }
             say("unlink: peer %u s%d: %d dynamic TGs dropped", (unsigned)p->id, b.slot, dropped);
+            unlink_answer(p, b.src, b.slot);
         }
     } else if (b.group && b.dst != LOCAL_TG) { /* TG 9: the repeater's own, nowhere else */
         relay_group(p, d, n, &b, now);

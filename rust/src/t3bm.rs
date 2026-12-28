@@ -36,6 +36,8 @@ const SLOT_QUIET_MS: i64 = 1000;
 const SETUP_WAIT_MS: i64 = 1500;
 /// The master's own dynamic timer (BrandMeister's default): a talkgroup heard down within it is on the login.
 const DYNAMIC_MS: i64 = 900_000;
+/// The master answers a TG 4000 key-up with a private call from 4000 to its source ("unlinked") within this.
+const UNLINK_ANSWER_MS: i64 = 15_000;
 /// One DMRD of a key-up this often.
 const KEY_GAP_MS: i64 = 60;
 const UNLINK_TG: u32 = 4000;
@@ -126,6 +128,7 @@ pub struct Bm {
     pub peer_id: u32,
     pub owner: u32, // the login's owner (a hotspot's ID without its two digits): a key-up's source with no radio
     last_src: u32,  // the radio the last key-up came from (radio_src)
+    unlinked: (u32, i64), // the source and time of the site's last TG 4000: the master's answer to it isn't played
     sink: RdofHbSink,
     ups: [UpSlot; 2],
     downs: [DownSlot; 2],
@@ -393,6 +396,16 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
             }
             return;
         }
+    } else if x.src == UNLINK_TG && x.dst == b.unlinked.0 && now - b.unlinked.1 < UNLINK_ANSWER_MS {
+        if new {
+            b.n.not_carried += 1;
+            log(u, |o| {
+                o.bytes(b"tier3: brandmeister: 4000 -> ");
+                o.int(i64::from(x.dst), 0);
+                o.bytes(b": the master's answer to the site's TG 4000, not played");
+            });
+        }
+        return;
     } else if denied(u, NET_BM, false, x.src) {
         if new {
             (*bm(u)).n.not_carried += 1;
@@ -654,7 +667,7 @@ unsafe fn tg_tick(u: *mut Unit) {
             }
         }
         b.n.unlinks += 1;
-        key_up(u, radio_src(u, 0), UNLINK_TG, s);
+        unlink(u, s);
         return;
     }
     // a talkgroup the site keyed that no radio wants: drop its slot's, unless it was called on lately
@@ -678,7 +691,7 @@ unsafe fn tg_tick(u: *mut Unit) {
         }
         b.tgs[i] = BmTg::default();
         b.n.unlinks += 1;
-        key_up(u, radio_src(u, 0), UNLINK_TG, s);
+        unlink(u, s);
         return;
     }
     // a wanted talkgroup not on the login (never keyed, or past renew_s with nothing heard)
@@ -711,6 +724,13 @@ unsafe fn tg_tick(u: *mut Unit) {
         key_up(u, radio_src(u, g), g, s);
         return;
     }
+}
+
+/// TG 4000 on slot s from a radio here; the master's spoken answer to that radio isn't played.
+unsafe fn unlink(u: *mut Unit, s: u8) {
+    let src = radio_src(u, 0);
+    (*bm(u)).unlinked = (src, (*u).now_ms);
+    key_up(u, src, UNLINK_TG, s);
 }
 
 /// A key-up's source: the master takes a radio's call, not one from a repeater's login ID. A radio registered here to
