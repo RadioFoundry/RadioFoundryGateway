@@ -165,6 +165,9 @@ bool rdof_t3unit_apply(rdof_t3unit_t *u);
 size_t rdof_t3unit_trunk_json(const rdof_t3unit_t *u, char *out, size_t cap);
 /* The status document (node/{node}/status), as published. */
 size_t rdof_t3unit_status_json(const rdof_t3unit_t *u, char *out, size_t cap);
+/* The web page's view (GET /api/trunk, interfaces-http.md): the registered MSs, the most recently heard first, and the
+   recent activity, newest first. Its length, NUL terminated; 0 (and "") when cap can't hold the document's frame. */
+size_t rdof_t3unit_web_json(const rdof_t3unit_t *u, char *out, size_t cap);
 
 /* The wall clock in ms for what follows (rdof_t3unit_slot and rdof_t3unit_split_pump keep the last one given). */
 void rdof_t3unit_set_now(rdof_t3unit_t *u, int64_t now_ms);

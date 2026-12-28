@@ -37,6 +37,8 @@ use crate::tracker::{RdofBurst, RdofFrame};
 
 #[path = "t3bm.rs"]
 mod t3bm;
+#[path = "t3watch.rs"]
+mod t3watch;
 
 const CARRIERS: usize = t3::CARRIERS;
 const CHANNELS: usize = t3::CHANNELS;
@@ -661,6 +663,8 @@ pub struct Unit {
     bm: t3bm::Bm,
     // what the site's rules keep off each network (config-v3.md 8.1): [NET_MQTT, NET_BM][DENY_TG, DENY_PC]
     deny: [[Deny; 2]; 2],
+    // the web page's view of registrations and recent activity (t3watch.rs)
+    watch: t3watch::Watch,
 }
 
 pub const NET_MQTT: usize = 0;
@@ -1276,6 +1280,7 @@ unsafe fn drain(u: *mut Unit) {
                 }
             }
             t3::EV_CH_CLOSE => {
+                (*u).watch.add((*u).now_ms, &e);
                 let ch = c_int::from(e.ch);
                 rdof_t3rf_rc(rf(u), ch ^ 1, -1); // an RC for its talker not sent yet
                 if usize::from(e.ch) < CHANNELS {
@@ -1325,6 +1330,10 @@ unsafe fn drain(u: *mut Unit) {
                 t3bm::bm_record(u, e.src, e.why == 1);
             }
             t3::EV_ACTIVITY => {
+                (*u).watch.add((*u).now_ms, &e);
+                if e.kind == t3::ACT_HEARD || e.kind == t3::ACT_ANSWER {
+                    continue; // the web page's alone
+                }
                 let c = rdof_t3rf_channel(rf(u), c_int::from(e.ch));
                 if e.kind == t3::ACT_GRANT && !c.is_null() && (*c).open {
                     (*c).so = e.svc; // a grant again: an emergency request may have made it an emergency call
