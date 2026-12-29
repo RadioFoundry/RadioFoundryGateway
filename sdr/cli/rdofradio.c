@@ -8890,14 +8890,14 @@ static bool hat_modem_up(void)
 /* tier3-hat.md 3.9: the site's CW ID, every cwid_every_s (from cwid_early_s before) at the first time with no call on
  * the site and no bench job. The site pauses as for a job, the modem goes idle for the CW, then it is set up on the
  * site's carrier again. */
-#define HAT_CW_START_S 2.0 /* for the modem to key for the CW */
+#define HAT_CW_START_S 3.0 /* for the modem to key for the CW, from the send (a second of it waiting for a NAK) */
 #define HAT_CW_MAX_S 60.0  /* 40 characters at the slowest speed in use, with room */
-#define HAT_CW_RETRY_S 30.0 /* an ID that didn't go out: tried again this much later */
+#define HAT_CW_RETRY_S 30.0 /* an ID that didn't go out: tried again this much later, once a period */
 static double hat_last_id = -INFINITY;
+static bool hat_cw_retry; /* the ID now due is that retry */
 
-static bool hat_cw_done(void)
+static bool hat_cw_done(double t0)
 {
-    const double t0 = now_s();
     bool on = false;
     while (!stop && !P.gone && now_s() - t0 < HAT_CW_MAX_S) {
         rdof_mmdvm_status_t st = {0};
@@ -8924,12 +8924,17 @@ static void hat_cwid(double now)
         return;
     hat_last_id = now;
     rdofradio_t3_hat_pause(true, "the CW ID");
-    if (rdof_modem_dmr_start(&R.client, false) && mm_unkey() && rdof_modem_send_cwid_unacked(&R.client, t->cwid) &&
-        hat_cw_done())
-        say("tier3: CW ID %s\n", t->cwid);
+    const bool retry = hat_cw_retry;
+    bool ok = rdof_modem_dmr_start(&R.client, false) && mm_unkey();
+    const double sent = now_s();
+    if (ok && rdof_modem_send_cwid_unacked(&R.client, t->cwid) && hat_cw_done(sent))
+        say("tier3: CW ID %s\n", t->cwid), hat_cw_retry = false;
+    else if (retry) /* the second in a row: the usual period on, so a modem that never sends doesn't pause the site */
+        say("tier3: CW ID: %s\n", R.client.error), hat_cw_retry = false;
     else {
         const double wait = t->cwid_every_s - t->cwid_early_s;
         hat_last_id = now - wait + fmin(HAT_CW_RETRY_S, wait); /* not sent: again soon, not a whole period on */
+        hat_cw_retry = true;
         say("tier3: CW ID: %s; again in %.0f s\n", R.client.error, fmin(HAT_CW_RETRY_S, wait));
     }
     if (!rdof_modem_start(&R.client, 1) || !hat_modem_up())
