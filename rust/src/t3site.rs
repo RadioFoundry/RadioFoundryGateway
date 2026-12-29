@@ -2992,8 +2992,8 @@ impl Site {
         for i in 0..PENDING {
             let p = self.pend[i];
             // a phone call's other party is PSTNI, on the line, not the network: it goes on
-            // nor is a call to the unit's own ID (its parrot)
-            let own = p.called == self.local_net && p.called != 0;
+            // nor is a call to or from the unit's own ID (its parrot, its playback)
+            let own = self.local_net != 0 && (p.called == self.local_net || p.caller == self.local_net);
             if p.used && (!p.caller_local || !p.called_local) && p.state != P_QUEUED && p.phone == 0 && !own {
                 self.pend[i].used = false;
                 if p.caller_local {
@@ -3002,15 +3002,15 @@ impl Site {
             }
         }
         for i in 0..STREAMS {
-            if self.net[i].used {
+            if self.net[i].used && (self.net[i].src != self.local_net || self.local_net == 0) {
                 self.net[i].used = false;
                 let s = self.net[i].stream;
                 self.drop_stream(s, WHY_CONGESTION);
             }
         }
-        let now = self.now;
+        let (now, own) = (self.now, self.local_net);
         for c in self.chans.iter_mut() {
-            if Self::live(c) && c.talking_net {
+            if Self::live(c) && c.talking_net && (c.src != own || own == 0) {
                 c.talking = false;
                 c.talking_net = false;
                 c.stream = 0;

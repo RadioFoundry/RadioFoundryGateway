@@ -1133,8 +1133,8 @@ static void poll_locked(int64_t now_ms)
             rdof_t3unit_bm_link(T.u, up);
             if (up && T.c && T.c->t.bm_statics_h > 0)
                 rdof_t3unit_bm_statics_wait(T.u); /* its talkgroups wait for the read */
-            if (up != T.up)
-                rdof_t3unit_link(T.u, up); /* the network is up while either is */
+            if (!T.up)
+                rdof_t3unit_link(T.u, up); /* the network is up while either is: MQTT down, it's the login's */
         }
     }
     bm_statics_tick(now_ms);

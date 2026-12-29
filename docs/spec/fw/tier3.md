@@ -1475,7 +1475,7 @@ slot"; 6.6.1.6.1; 6.6.2.1 c: "the corresponding full duplex gateways"). What it 
 
 A `parrot` app beside the site (config-v3.md 6, one ID in `pc`; a `tg` or a range is refused) is answered by the
 site itself: no network carries the call, and the parrot needs none (a call to its ID goes the network's way with no
-network up, and isn't dropped when one goes down: `rdof_t3_local_id`).
+network up; neither it nor its playback is dropped when one goes down: `rdof_t3_local_id`).
 
 - A private voice call to its ID: the setup request (`EV_NET_SETUP`) isn't sent to the MQTT network or the master;
   the unit accepts it at its next tick, and the controller grants the call as one to the network.
@@ -1483,13 +1483,16 @@ network up, and isn't dropped when one goes down: `rdof_t3_local_id`).
   which regenerates its voice), then played back 2.5 s after it ends: a private call from the parrot's ID to the MS,
   through the network call path (the MS's check, then its grant), as a call from the network comes.
 - One call at a time (one recording): another MS's call to it, until the first's playback ends, is refused busy
-  (`WHY_BUSY`). An accepted caller that hasn't keyed in 10 s lets it go.
+  (`WHY_BUSY`). An accepted caller that cancels, or hasn't keyed in 10 s, lets it go.
+- A call to its ID on a channel it isn't taking (an MS talking back in the playback's hang time) goes to no network,
+  its frames after the header too, until the channel's next call.
 - The playback is the site's own: no network rule (config-v3.md 8.1) keeps it off.
 - Only voice calls are the parrot's: packet data and ambient listening to its ID go where they would without it
   (radios send IP data to 9999999, the IP gateway's any-gateway ID: ipgw.md).
 - Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master, though the rules
-  keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; a site with no
-  network; a `tg` parrot refused).
+  keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; the login
+  closed during the playback; a site with no network; a `tg` parrot refused); rust `t3parrot` (a talkback kept off
+  the networks, a cancel).
 
 ## 4. Settings (config-v3 `tier3` app)
 
