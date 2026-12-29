@@ -1216,9 +1216,10 @@ impl Site {
     pub(super) fn sd_ack(&mut self, a: &Ack) -> bool {
         // the caller refusing to upload (6.6.4.2: it may answer C_AHOY from SDMI with C_NACKU)
         if matches!(a.target, SDMI | DGNAI | TATTSI | DIVERTI | IPI | SUPLI | PSTNI) {
+            // PSTNI's: the dial upload's alone (an MS answering a call from the line acknowledges PSTNI too)
             if let Some(i) = (0..SDS).find(|&i| {
                 let d = &self.sd.sds[i];
-                d.used && d.state == S_UPLOAD && d.src == a.source
+                d.used && d.state == S_UPLOAD && d.src == a.source && (d.what == SD_DIAL) == (a.target == PSTNI)
             }) {
                 self.sd_done(i, a.reason, 0, WHY_REFUSED);
                 return true;
@@ -1645,5 +1646,25 @@ pub unsafe extern "C" fn rdof_t3_sd_of_event(e: *const Event, m: *mut SdMsg) {
 pub unsafe extern "C" fn rdof_t3_net_sd(s: *mut Site, m: *const SdMsg, now_ms: i64) {
     if !m.is_null() {
         (*s).net_sd_in(&*m, now_ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An MS answering a call from the line (C_ACKU to PSTNI) while its short data waits for its upload: the
+    /// upload goes on; PSTNI's acknowledgement ends a dial upload alone.
+    #[test]
+    fn pstni_acks_end_the_dial_alone() {
+        let mut c = crate::t3site::cfg_default();
+        c.phone = 1;
+        let mut s = crate::t3site::new_site(&c);
+        for (what, ends) in [(SD_UDT, false), (SD_DIAL, true)] {
+            s.sd.sds[0] = Sd { used: true, what, state: S_UPLOAD, src: 1001, dst: 1002, ..Default::default() };
+            let a = Ack { op: OP_ACKU, reason: R_MESSAGE_ACCEPTED, target: PSTNI, source: 1001, ..Default::default() };
+            assert_eq!(s.sd_ack(&a), ends, "what {what:#x}");
+            assert_eq!(s.sd.sds[0].used, !ends, "what {what:#x}");
+        }
     }
 }

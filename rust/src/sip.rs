@@ -550,6 +550,7 @@ const C_ANSWERING: u8 = 4; // 200 sent, waiting for the ACK
 const C_UP: u8 = 5;
 const C_CANCELLING: u8 = 6; // CANCEL sent
 const C_BYE: u8 = 7; // BYE sent
+const C_REFUSED: u8 = 8; // an INVITE taken, refused: the response sent until its ACK
 
 #[derive(Clone, Copy)]
 struct Call {
@@ -845,9 +846,16 @@ impl Ua {
     }
 
     fn reg_response(&mut self, m: &Msg, out: Send) {
+        if m.cseq().map(|c| c.0) != Some(self.reg_cseq) {
+            return; // an earlier REGISTER's: its answer is in hand already
+        }
         self.learn_public(m);
         if m.code < 200 {
-            self.reg_tx.on = false; // provisional: the final one comes without retransmissions
+            // provisional: the request is in hand, sent again every T2 until the final answer (17.1.2.2)
+            if self.reg_tx.on {
+                self.reg_tx.gap = T2;
+                self.reg_tx.next = self.now + T2;
+            }
             return;
         }
         self.reg_tx.on = false;
@@ -1229,9 +1237,7 @@ impl Ua {
         call.state = C_INCOMING;
         self.calls[c] = call;
         let Some(md) = sdp_media(m.body) else {
-            self.respond(c, 488, b"Not Acceptable Here", None, out);
-            self.calls[c] = Call::default();
-            return;
+            return self.refuse(c, 488, b"Not Acceptable Here", out);
         };
         self.calls[c].offer = md;
         self.respond(c, 100, b"Trying", None, out);
@@ -1281,9 +1287,22 @@ impl Ua {
                 503 => b"Service Unavailable",
                 _ => b"Temporarily Unavailable",
             };
-            self.respond(c, code, reason, None, out);
-            self.calls[c] = Call::default(); // its ACK is taken and dropped
+            self.refuse(c, code, reason, out);
         }
+    }
+
+    /// A final refusal of the INVITE taken in slot c (RFC 3261 17.2.1): sent again from T1, doubling to T2, until
+    /// its ACK or 32 s (timer H), and to the INVITE again meanwhile, so one lost on UDP isn't the caller's last word.
+    /// The slot is taken till then.
+    fn refuse(&mut self, c: usize, code: u16, reason: &[u8], out: Send) {
+        let w = self.respond(c, code, reason, None, out);
+        if !w.ok() {
+            self.calls[c] = Call::default();
+            return;
+        }
+        let (now, to) = (self.now, self.calls[c].invite_from);
+        Self::start_tx(&mut self.txs[c], &w, to, now, false, &mut |_, _| {});
+        self.calls[c].state = C_REFUSED;
     }
 
     fn request(&mut self, m: &Msg, from: Addr, out: Send) {
@@ -1292,6 +1311,11 @@ impl Ua {
         let c = found.unwrap_or(0);
         match m.method {
             b"INVITE" if !ours || self.calls[c].state == C_INCOMING => self.incoming(m, from, out),
+            // the INVITE again after its refusal: the refusal again
+            b"INVITE" if ours && self.calls[c].state == C_REFUSED => {
+                let t = &self.txs[c];
+                out(t.to, &t.buf[..t.len]);
+            }
             // the first INVITE again while its 200 goes out: that 200 goes on its own timer
             b"INVITE" if ours && self.calls[c].state == C_ANSWERING && !to_tagged(m) => {}
             b"INVITE" if ours && self.calls[c].state == C_UP && to_tagged(m) => self.reinvite(c, m, from, out),
@@ -1300,6 +1324,9 @@ impl Ua {
                 if ours && self.calls[c].state == C_ANSWERING {
                     self.txs[c].on = false;
                     self.calls[c].state = C_UP;
+                } else if ours && self.calls[c].state == C_REFUSED {
+                    self.txs[c].on = false;
+                    self.calls[c] = Call::default();
                 } else if ours && self.calls[c].reinvite_ok {
                     self.txs[c].on = false;
                     self.calls[c].reinvite_ok = false;
@@ -1313,8 +1340,7 @@ impl Ua {
             }
             b"CANCEL" if ours && self.calls[c].state == C_INCOMING => {
                 self.reply(m, from, 200, b"OK", out);
-                self.respond(c, 487, b"Request Terminated", None, out);
-                self.calls[c] = Call::default();
+                self.refuse(c, 487, b"Request Terminated", out);
                 self.ev(Ev::Ended(c));
             }
             b"OPTIONS" => self.reply(m, from, 200, b"OK", out),
@@ -1507,6 +1533,9 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         // SHA-256 offered first (RFC 8760), MD5 after it: the MD5 one answered
         let chal = "WWW-Authenticate: Digest realm=\"sip.example.com\", nonce=\"sha\", qop=\"auth\", \
 algorithm=SHA-256\r\nWWW-Authenticate: Digest realm=\"sip.example.com\", nonce=\"abc\", qop=\"auth\"\r\n";
+        // a proxy's 100 first: no REGISTER more but at T2, the same one
+        run(|o| ua.rx(&resp(&out[0], "100 Trying", "", ""), SRV, 1050, o));
+        assert!(run(|o| ua.tick(1060, o)).is_empty() && run(|o| ua.tick(1100, o)).is_empty());
         let r = resp(&out[0], "401 Unauthorized", chal, "");
         let out2 = run(|o| ua.rx(&r, SRV, 1100, o));
         assert_eq!(out2.len(), 1);
@@ -1517,6 +1546,7 @@ algorithm=SHA-256\r\nWWW-Authenticate: Digest realm=\"sip.example.com\", nonce=\
         let want = digest(b"site1", b"sip.example.com", b"secret", b"REGISTER", ruri, b"abc", qop);
         assert_eq!(resp_, want);
         assert_eq!(m2.cseq().unwrap().0, m.cseq().unwrap().0 + 1);
+        assert!(run(|o| ua.rx(&r, SRV, 1150, o)).is_empty(), "the first REGISTER's 401 again: taken already");
         let ok = resp(&out2[0], "200 OK", "Expires: 120\r\n", "");
         run(|o| ua.rx(&ok, SRV, 1200, o));
         assert_eq!(ua.next_ev(), Some(Ev::Registered(true)));
@@ -1770,6 +1800,26 @@ x-routing=a1b2c3;x-context=0123456789abcdef0123456789abcdef;x-site=north-campus-
         assert_eq!((Msg::parse(&out[0]).unwrap().code, ua.next_ev()), (500, None));
     }
 
+    /// A refusal goes again until its ACK (RFC 3261 17.2.1), and to the INVITE again: never taken as a new call.
+    #[test]
+    fn refusals_go_until_their_ack() {
+        let mut ua = Ua::new(acct(), 15);
+        run(|o| ua.rx(invite_in("rf1").as_bytes(), SRV, 0, o));
+        assert!(matches!(ua.next_ev(), Some(Ev::Incoming { c: 0, .. })));
+        let code = |v: Vec<Vec<u8>>| {
+            v.iter().map(|d| Msg::parse(d).unwrap().code).filter(|&c| c != 0).collect::<Vec<_>>()
+        };
+        assert_eq!(code(run(|o| ua.reject(0, 486, o))), [486]);
+        assert_eq!(code(run(|o| ua.tick(600, o))), [486], "again at T1");
+        assert_eq!(code(run(|o| ua.rx(invite_in("rf1").as_bytes(), SRV, 700, o))), [486], "to the INVITE again");
+        assert_eq!(ua.next_ev(), None, "not a new call");
+        let ack = "ACK sip:site1@192.0.2.100:5062 SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bKi1\r\n\
+From: <sip:5550100@sip.example.com>;tag=caller\r\nTo: <sip:1001@sip.example.com>\r\nCall-ID: rf1\r\n\
+CSeq: 20 ACK\r\n\r\n";
+        run(|o| ua.rx(ack.as_bytes(), SRV, 800, o));
+        assert!(code(run(|o| ua.tick(5000, o))).is_empty() && ua.idle(), "the ACK ends it");
+    }
+
     #[test]
     fn takes_a_call() {
         let mut ua = Ua::new(acct(), 11);
@@ -1894,6 +1944,8 @@ CSeq: 20 CANCEL\r\n\r\n";
         let codes: Vec<u16> = out.iter().map(|d| Msg::parse(d).unwrap().code).collect();
         assert_eq!(codes, [200, 487]);
         assert_eq!(ua.next_ev(), Some(Ev::Ended(0)));
+        assert!(!ua.idle(), "the 487 goes until its ACK");
+        run(|o| ua.rx(cancel.replace("CANCEL", "ACK").as_bytes(), SRV, 20, o));
         assert!(ua.idle());
     }
 }
