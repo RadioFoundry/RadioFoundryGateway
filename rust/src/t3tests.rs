@@ -546,6 +546,10 @@ fn late_entrants_timer_ends_with_the_call() {
         .collect();
     assert!(late.len() > paired.len(), "{} repeats, {} paired", late.len(), paired.len());
     assert!(matches!(paired[..], [(s, Some(20))] if (6..=12).contains(&s)), "{paired:?}");
+    // and the site's own once more at the next broadcast, for an idle MS that missed the one after the grant
+    let own = |p: &[u8; 10]| timers(p).flatten() == Some(20);
+    let i = (1..tscc.len()).find(|&i| own(&tscc[i]) && timers(&tscc[i - 1]).is_none()).expect("the pair's own");
+    assert!(tscc[i + 1..(i + 34).min(tscc.len())].iter().any(|p| own(p)), "the site's own again within 2 s");
     // both leave when the call's timer runs out (not the hang)
     assert!(air.until(12_000, &mut log.f(), |a| a.ms.iter().all(|m| m.state() == t3ms::IDLE)));
     let t = air.now() - now;

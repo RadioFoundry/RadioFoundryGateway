@@ -292,6 +292,29 @@ fn any_partys_discon_clears_the_call() {
     }
 }
 
+/// An upgraded call ends no later than the emergency call timer from the upgrade: a late entrant on a plain
+/// Late_Entry grant fixes T_EMERG_TIMER from it, and its P_MAINT DISCON would end the call for all.
+#[test]
+fn an_upgraded_call_ends_by_the_emergency_timer() {
+    let mut s = site_with(|c| {
+        c.call_ms = 60_000;
+        c.emergency_call_ms = 8000;
+        c.hang_ms = 30_000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[10], &[1])], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 3000, 0, now);
+    air.ms[1].act(t3ms::DO_GROUP, TG, 500, t3ms::F_EMERGENCY, now + 1000);
+    // (60 s call timer, 30 s hang: only the emergency timer from the upgrade, at 9 s, ends it by 12 s)
+    air.run(12_000, &mut log.f());
+    let close = log.of(EV_CH_CLOSE);
+    assert_eq!(close.len(), 1, "the call ends on the emergency timer");
+    assert!(matches!(close[0].why, CLOSE_TIMER | CLOSE_DISCON), "on the call timer: {}", close[0].why);
+    assert!(air.ms.iter().all(|m| m.state() == t3ms::IDLE));
+}
+
 #[test]
 fn emergency_upgrades_an_open_group_call() {
     let mut s = site_with(|c| {
