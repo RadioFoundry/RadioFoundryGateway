@@ -408,8 +408,9 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
   site's carrier again and the site places its slots anew.
 - The modem answers `SEND_CWID` only to refuse it (a NAK; on air, it keyed for the ID's length with no reply), so
   the site sends it with `rdof_modem_send_cwid_unacked`: no reply in a second, or an ACK, is taken. The ID counts as
-  sent only once the modem's status says it transmitted: one it didn't key for within 2 s (lost on the way, or
-  refused after the second) is tried again 30 s later (or at `cwid_every_s` less `cwid_early_s`, if that's less).
+  sent only once the modem's status says it transmitted (on air, it reports transmitting while it sends CW): one it
+  didn't key for within 3 s of the send (lost on the way, or refused after the second) is tried again 30 s later (or
+  at `cwid_every_s` less `cwid_early_s`, if that's less). A retry that fails too waits the whole period.
   The repeater and the transceiver, whose modems ACK it, still wait for the ACK.
 - Radios on the site see the TSCC go for the length of the ID plus about a second. A radio hunting in that time may
   move on to another site, as for any short gap.
@@ -540,7 +541,7 @@ Both are for measuring, not left on.
   each sent from idle with no NAK, the site on the air again after it, a group call across a due ID holding that ID
   to the call's end; with `cwid_early_s` 3 and no calls, an ID every 5 s. The simulated modem NAKs `SEND_CWID`
   unless idle and unkeyed, answers nothing when it takes it, and reports transmitting while it sends. A third run has
-  the first ID lost on the way (`RDOF_SIM_HAT_CW_LOST=1`): logged as not sent, the next one at the usual time.
+  the first two IDs lost on the way (`RDOF_SIM_HAT_CW_LOST=2`): logged as not sent, one retry, then the usual time.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
   each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.
