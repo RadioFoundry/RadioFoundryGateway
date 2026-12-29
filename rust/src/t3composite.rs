@@ -39,6 +39,7 @@ impl Site {
             && self.chans[t].r#use == USE_TSCC
             && !self.withdrawn
             && !self.cont_pending
+            && self.le_left == 0 // a time-left sequence goes first (6.6.2.4.2)
             && !self.sd_pending();
         ok.then_some(t)
     }
@@ -102,7 +103,7 @@ impl Site {
         self.chans[t] = Chan { r#use: USE_TSCC, ..Default::default() };
         self.rev.grants_left = 0;
         self.resp_len = 0;
-        self.le_left = 0;
+        self.le_drop();
         self.resp_head = 0;
         // but a call opened on another channel meanwhile (the queue served, a call from the network) never had its
         // grant on air: it goes now, twice, as at the open

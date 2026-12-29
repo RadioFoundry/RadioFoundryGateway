@@ -145,10 +145,13 @@ Carrier A TS1 sends a CSBK or MBC block every slot (every 60 ms). The controller
    from one (2026-11-13). The likely cause is on the radio's side: it took the idle bursts of the hang for a dead
    channel, left early, and then followed the call's next Late_Entry grant back (inferred from its code, not seen on
    air). The hang now carries terminators (3.5), and an MS that counts them as activity stays to P_CLEAR.
-   With the call timers broadcast, each Late_Entry grant (and each grant again to a party that asks) goes between
-   CallTimer_Parms with the time the call has left and the site's own, with nothing else between them: an MS fixes
+   With the call timers broadcast, a Late_Entry grant (one a call every 6 s at most, for the TSCC's other blocks)
+   and each grant again to a party that asks go between CallTimer_Parms with the time the call has left and the
+   site's own, with nothing else between them (an Aloha at most; the TSCC's slot isn't lent meanwhile): an MS fixes
    its call timer at its grant, so a late entrant's ends with the call's and no new call's grant takes the short
-   one (6.6.2.4.2). Test: `late_entrants_timer_ends_with_the_call` (rust t3tests).
+   one (6.6.2.4.2). The time left rounds up: the late entrant's timer ending first would end the call for all with
+   its P_MAINT; the site's P_CLEAR ends it instead. A sequence cut short (the site withdrawn) sends the site's own
+   timers at the next chance. Test: `late_entrants_timer_ends_with_the_call` (rust t3tests).
 4. A broadcast that is due: MassReg while one runs, CallTimer_Parms every `call_timers_s`, Vote_Now per neighbor
    every `vote_now_s`, Ann_WD_TSCC every `ann_tscc_s` (section 3.11; all off by default), Adjacent_Site per neighbor
    every `adjacent_s` (default 5 s), Chan_Freq every `chan_freq_s` (the site's carriers and the neighbors' TSCC
@@ -249,7 +252,8 @@ Group call (talkgroup, ALLMSID):
    hang expiry, the call timer (`call_s`, default 300 s, T_MS-MS_TIMER), or P_MAINT DISCON from the initiator: the
    payload channel sends P_CLEAR (target ALLMSI, source TSI, channel 0 = back to the TSCC), then frees. P_MAINT
    DISCON from any party clears it, as every MS sends them when its call timer runs out (6.6.2.3.1.6 b,
-   6.6.2.3.2.9 c; test: `any_partys_discon_clears_the_call`, rust t3ctltests). A talker
+   6.6.2.3.2.9 c); with `broadcast.call_timers_s` 0 the MSs run timers of their own, and only the initiator's (or
+   a private call's called MS's) does (test: `any_partys_discon_clears_the_call`, rust t3ctltests). A talker
    can't hear the outbound while it transmits, so P_CLEAR goes on while inbound bursts come in, and
    `clear_repeats` more after the last one (its terminator), for every cause of the clear (6.6.2.3.1.6,
    6.6.3.3.1.5); a talker that never stops holds the channel 60 s at most (TV_Item's largest), the composite TSCC's
