@@ -1485,7 +1485,7 @@ network up; neither it nor its playback is dropped when one goes down: `rdof_t3_
 - One call at a time (one recording): another MS's call to it, until the first's playback ends, is refused busy
   (`WHY_BUSY`). The parrot takes its caller's channel at the grant. A caller that cancels, whose channel closes before
   it keys, or that has no channel 10 s after the accept, lets it go; a grant after that (a long queue) is taken while
-  the parrot is free.
+  the parrot is free. A packet data channel to its ID is never the parrot's.
 - A call to its ID on a channel it isn't taking (an MS talking back in the playback's hang time) goes to no network,
   its frames after the header too, until the channel's next call.
 - The playback is the site's own: no network rule (config-v3.md 8.1) keeps it off.

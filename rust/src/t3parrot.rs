@@ -13,6 +13,7 @@ const HOLD_MS: i64 = 10_000; // an accepted caller that hasn't keyed yet keeps t
 pub struct SiteParrot {
     pub id: u32,     // 0: none
     caller: u32,     // the MS whose call the parrot took; 0 none
+    accepted: u32,   // the last MS whose voice call it accepted: only its grant is taken late
     hold_ms: i64,    // until when an accepted caller with no channel yet keeps it
     ch: c_int,       // the payload channel of the call to it; -1 none
     muted: u64,      // channels whose call to it isn't the one it takes (a talkback in the hang time): kept off
@@ -66,7 +67,7 @@ pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
         let now = (*u).now_ms;
         let s = &mut (*u).parrot;
         if take {
-            s.caller = e.src;
+            (s.caller, s.accepted) = (e.src, e.src);
             s.hold_ms = now + HOLD_MS;
         }
         let (op, why) = if take { (t3::SETUP_ACCEPT, t3::WHY_OK) } else { (t3::SETUP_REJECT, t3::WHY_BUSY) };
@@ -94,12 +95,14 @@ pub unsafe fn uplink(u: *mut Unit, ch: c_int, f: &RdofFrame) -> bool {
     }
 }
 
-/// Channel ch opened (EV_CH_OPEN) for a call from src to dst: the parrot takes it at its grant, so its close frees
-/// the parrot though the MS never keyed. A grant after the hold ran out (a long queue) is taken while it's free.
-pub unsafe fn opened(u: *mut Unit, ch: c_int, src: u32, dst: u32, group: bool) {
+/// Channel ch opened (EV_CH_OPEN, its flags) for a call from src to dst: the parrot takes its voice call at its grant,
+/// so its close frees the parrot though the MS never keyed. A grant after the hold ran out (a long queue) is taken
+/// while it's free. Packet data to its ID isn't its (the networks carry it).
+pub unsafe fn opened(u: *mut Unit, ch: c_int, src: u32, dst: u32, flags: u8) {
     let free = !busy(u);
     let s = &mut (*u).parrot;
-    if s.id != 0 && !group && dst == s.id && (src == s.caller && s.caller != 0 || free) {
+    let voice = flags & (t3::F_GROUP | t3::F_DATA) == 0;
+    if s.id != 0 && voice && dst == s.id && src != 0 && (src == s.caller || free && src == s.accepted) {
         (s.caller, s.ch) = (src, ch);
         if (0..64).contains(&ch) {
             s.muted &= !(1u64 << ch);
@@ -231,16 +234,19 @@ mod tests {
             ((*s).id, (*s).ch) = (9990999, -1);
             let e = Event { op: t3::SETUP_REQUEST, src: 1001, dst: 9990999, stream: 7, ..Default::default() };
             assert!(setup(u, &e) && (*s).caller == 1001);
-            opened(u, 4, 9990999, 1001, false); // another call's (its playback's): not this
+            opened(u, 4, 9990999, 1001, 0); // another call's (its playback's): not this
+            opened(u, 4, 1001, 9990999, t3::F_DATA); // packet data to its ID: the networks'
             assert_eq!((*s).ch, -1);
-            opened(u, 4, 1001, 9990999, false);
+            opened(u, 4, 1001, 9990999, 0);
             assert_eq!(((*s).ch, (*s).caller), (4, 1001));
             closed(u, 4);
             assert_eq!(((*s).ch, (*s).caller), (-1, 0), "closed, the MS never keyed: free");
-            opened(u, 6, 1002, 9990999, false);
-            assert_eq!(((*s).ch, (*s).caller), (6, 1002), "a late grant, the parrot free: taken");
-            opened(u, 2, 1003, 9990999, false);
-            assert_eq!(((*s).ch, (*s).caller), (6, 1002), "busy: not taken");
+            opened(u, 2, 1003, 9990999, t3::F_DATA);
+            opened(u, 2, 1003, 9990999, 0);
+            assert_eq!(((*s).ch, (*s).caller), (-1, 0), "data, a call it never accepted: not taken");
+            opened(u, 6, 1001, 9990999, 0);
+            assert_eq!(((*s).ch, (*s).caller), (6, 1001), "a late grant, the one it accepted: taken");
+            assert!(setup(u, &Event { src: 1002, stream: 8, ..e }) && (*s).asks[1].3 == t3::SETUP_REJECT, "busy");
             std::alloc::dealloc(u.cast(), std::alloc::Layout::new::<Unit>());
         }
     }

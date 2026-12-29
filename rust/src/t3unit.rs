@@ -1328,7 +1328,7 @@ unsafe fn drain(u: *mut Unit) {
                     if e.stream != 0 {
                         stream_map(u, e.stream, ch as c_int);
                     }
-                    t3parrot::opened(u, ch as c_int, e.src, e.dst, e.flags & t3::F_GROUP != 0);
+                    t3parrot::opened(u, ch as c_int, e.src, e.dst, e.flags);
                 }
             }
             t3::EV_CH_CLOSE => {
