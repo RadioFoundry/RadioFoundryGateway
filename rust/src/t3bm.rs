@@ -58,6 +58,8 @@ const WAITS: usize = 4;
 const HEADS: usize = 3;
 const KEY_BURSTS: usize = 3; // 2 headers, the terminator
 const DATA_OK_MS: i64 = 30_000; // a data call the master took: its message goes up within this
+const DATA_WAITS: usize = 2; // packet data messages waiting to go up behind the one going, or for a free slot
+const DATA_WAIT_MS: i64 = 20_000; // how long one waits
 const DATA_PRE: usize = 15; // preamble CSBKs before a data header going up: the master answers only after a long one
 
 #[derive(Clone, Copy, Default)]
@@ -99,6 +101,14 @@ struct Wait {
 }
 
 /// A packet data message going up: preamble CSBKs, its header, then its blocks, one each KEY_GAP_MS.
+/// A packet data message waiting to go up (the unit's memory starts zeroed: none).
+#[derive(Clone, Copy)]
+struct DataWait {
+    used: bool,
+    until_ms: i64,
+    nd: NetData,
+}
+
 #[derive(Clone, Copy)]
 struct DataUp {
     on: bool,
@@ -173,6 +183,7 @@ pub struct Bm {
     waits: [Wait; WAITS],
     data_ok: [(u32, u32, i64); WAITS], // packet data calls the master took: (caller, called, until)
     data: DataUp,
+    data_q: [DataWait; DATA_WAITS],
     key: KeyUp,
     next_check_ms: i64,
     pub n: BmCounts,
@@ -529,10 +540,10 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
         let nh = core::mem::take(&mut b.nheads[k]);
         flags = emergency_of(&held[..nh]);
         for h in &held[..nh] {
-            net_burst_in(u, h, flags, true);
+            net_burst_in(u, h, flags, true, false);
         }
     }
-    net_burst_in(u, &x, flags, true);
+    net_burst_in(u, &x, flags, true, false);
 }
 
 /// MN_F_EMERGENCY when a voice header's LC has the emergency service option (TS 102 361-2 7.2.1, bit 7): the
@@ -652,21 +663,65 @@ pub unsafe fn bm_data_out(u: *mut Unit, nd: &NetData) -> bool {
         return false;
     };
     b.data_ok[i].2 = now + DATA_OK_MS; // the call's next message (a retry from the MS) goes the same way
-    let Some(msg) = nd.msg() else { return true };
-    if b.data.on {
-        log(u, |o| {
-            o.bytes(b"tier3: brandmeister: packet data ");
-            o.int(i64::from(nd.head.src), 0);
-            o.bytes(b" -> ");
-            o.int(i64::from(nd.head.dst), 0);
-            o.bytes(b" dropped: another message is going up");
-        });
+    if b.data.on || slot_for(b, None, now) == 0 || b.data_q.iter().any(|w| w.used) {
+        // behind the message going up, or both slots busy (never a second stream on a slot): waits its turn
+        match b.data_q.iter().position(|w| !w.used) {
+            Some(q) => {
+                b.data_q[q] = DataWait { used: true, until_ms: now + DATA_WAIT_MS, nd: *nd };
+                log(u, |o| {
+                    o.bytes(b"tier3: brandmeister: packet data ");
+                    o.int(i64::from(nd.head.src), 0);
+                    o.bytes(b" -> ");
+                    o.int(i64::from(nd.head.dst), 0);
+                    o.bytes(b" waits to go up");
+                });
+            }
+            None => data_lost(u, nd, b"dropped: the queue to the master is full"),
+        }
         return true;
     }
-    let slot = match slot_for(b, None, now) {
-        0 => 1,
-        s => s,
-    };
+    data_start(u, nd);
+    true
+}
+
+/// A message the site took from an MS (acknowledged on the air) that can't go up: said and counted.
+unsafe fn data_lost(u: *mut Unit, nd: &NetData, why: &[u8]) {
+    (*bm(u)).n.data_dropped += 1;
+    log(u, |o| {
+        o.bytes(b"tier3: brandmeister: packet data ");
+        o.int(i64::from(nd.head.src), 0);
+        o.bytes(b" -> ");
+        o.int(i64::from(nd.head.dst), 0);
+        o.bytes(b" ");
+        o.bytes(why);
+    });
+}
+
+/// The next message waiting goes up once the last is done and a slot is free; one waiting too long is lost.
+unsafe fn data_next(u: *mut Unit) {
+    let now = (*u).now_ms;
+    let b = &mut *bm(u);
+    while b.data_q[0].used && b.data_q[0].until_ms < now {
+        let w = b.data_q[0];
+        b.data_q.rotate_left(1);
+        b.data_q[DATA_WAITS - 1].used = false;
+        data_lost(u, &w.nd, b"dropped: no slot to the master for 20 s");
+    }
+    let b = &mut *bm(u);
+    if b.data.on || !b.data_q[0].used || slot_for(b, None, now) == 0 {
+        return;
+    }
+    let w = b.data_q[0];
+    b.data_q.rotate_left(1);
+    b.data_q[DATA_WAITS - 1].used = false;
+    data_start(u, &w.nd);
+}
+
+/// A message starts up on a free slot.
+unsafe fn data_start(u: *mut Unit, nd: &NetData) {
+    let now = (*u).now_ms;
+    let Some(msg) = nd.msg() else { return data_lost(u, nd, b"dropped: not a message the site can send") };
+    let slot = slot_for(&*bm(u), None, now);
     let mut pre = [[0u8; 33]; DATA_PRE];
     let cc = c_int::from((*u).cfg.cc);
     crate::mmdvm::rdof_csbk_preambles(msg.head.src, msg.head.dst, false, DATA_PRE as c_int, cc, pre.as_mut_ptr());
@@ -684,7 +739,6 @@ pub unsafe fn bm_data_out(u: *mut Unit, nd: &NetData) -> bool {
         o.bytes(if msg.n == 1 { b" block)" } else { b" blocks)" });
     });
     data_pump(u);
-    true
 }
 
 /// The message going up: its data header, then its blocks, as DMRD data bursts.
@@ -1011,6 +1065,7 @@ pub unsafe extern "C" fn rdof_t3unit_bm_link(u: *mut Unit, up: bool) {
     b.waits = [Wait::default(); WAITS];
     b.data_ok = [(0, 0, 0); WAITS];
     b.data.on = false;
+    b.data_q.iter_mut().for_each(|w| w.used = false);
     b.announced = [(0, 0); ANNOUNCED];
     b.nq = 0;
     log(u, |o| (o.bytes(b"tier3: brandmeister: "), o.bytes(if up { b"logged in" } else { b"down" })).1);
@@ -1067,6 +1122,7 @@ pub unsafe fn bm_tick(u: *mut Unit) {
     waits_due(u);
     if (*bm(u)).up {
         data_pump(u);
+        data_next(u);
         key_pump(u);
         tg_tick(u);
         key_pump(u);

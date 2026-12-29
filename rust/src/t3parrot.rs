@@ -8,12 +8,21 @@ use super::*;
 use crate::parrot::{rdof_parrot_heard, rdof_parrot_init, rdof_parrot_poll, RdofParrot};
 
 const SYNC_AUDIO: u8 = 0x20;
+const HOLD_MS: i64 = 10_000; // an accepted caller that hasn't keyed yet keeps the parrot this long
 
 pub struct SiteParrot {
-    pub id: u32, // 0: none
-    ch: c_int,   // the payload channel of the call to it; -1 none
-    asks: [(u32, u32, u8, u32); 2], // setups to answer at the next tick: (caller, request stream, svc, op)
+    pub id: u32,     // 0: none
+    caller: u32,     // the MS whose call the parrot took; 0 none
+    hold_ms: i64,    // until when an accepted caller with no channel yet keeps it
+    ch: c_int,       // the payload channel of the call to it; -1 none
+    asks: [(u32, u32, u8, u8, u8); 2], // setups to answer at the next tick: (caller, request stream, svc, op, why)
     p: RdofParrot,
+}
+
+/// Whether the parrot has a call (taking one, or keeping or playing one back).
+unsafe fn busy(u: *const Unit) -> bool {
+    let s = &(*u).parrot;
+    s.caller != 0 || s.p.state != 0
 }
 
 /// The parrot's ID (a `parrot` app's beside the site); 0 none. After rdof_t3unit_init.
@@ -24,6 +33,7 @@ pub unsafe extern "C" fn rdof_t3unit_parrot(u: *mut Unit, id: u32) {
     (*s).p.send = Some(send);
     (*s).p.ctx = u.cast();
     (*s).id = id;
+    (*s).caller = 0;
     (*s).ch = -1;
     if id != 0 {
         log(u, |o| (o.bytes(b"tier3: parrot: private calls to "), o.int(i64::from(id), 0), o.bytes(b" come back")).2);
@@ -32,20 +42,28 @@ pub unsafe extern "C" fn rdof_t3unit_parrot(u: *mut Unit, id: u32) {
 
 unsafe extern "C" fn send(ctx: *mut c_void, b: *const RdofNetBurst) {
     let u: *mut Unit = ctx.cast();
-    net_burst_in(u, &*b, 0, false);
+    net_burst_in(u, &*b, 0, false, true);
 }
 
 /// A setup the controller sent (EV_NET_SETUP): true when it's the parrot's, kept off the networks: a voice call to
-/// its ID, accepted at the next tick. Packet data and ambient listening to it go where they would without it (radios
-/// send IP data to 9999999, the IP gateway's any-gateway ID, ipgw.md).
+/// its ID, accepted at the next tick, or refused busy while it has another MS's call (one at a time: one recording).
+/// Packet data and ambient listening to it go where they would without it (radios send IP data to 9999999, the IP
+/// gateway's any-gateway ID, ipgw.md).
 pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
-    let s = &mut (*u).parrot;
-    if s.id == 0 || e.dst != s.id || e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 {
+    if (*u).parrot.id == 0 || e.dst != (*u).parrot.id || e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 {
         return false;
     }
     if e.op == t3::SETUP_REQUEST {
+        let take = !busy(u) || (*u).parrot.caller == e.src;
+        let now = (*u).now_ms;
+        let s = &mut (*u).parrot;
+        if take {
+            s.caller = e.src;
+            s.hold_ms = now + HOLD_MS;
+        }
+        let (op, why) = if take { (t3::SETUP_ACCEPT, t3::WHY_OK) } else { (t3::SETUP_REJECT, t3::WHY_BUSY) };
         let i = s.asks.iter().position(|a| a.1 == 0).unwrap_or(0);
-        s.asks[i] = (e.src, e.stream, e.svc, u32::from(t3::SETUP_ACCEPT));
+        s.asks[i] = (e.src, e.stream, e.svc, op, why);
     }
     true
 }
@@ -56,7 +74,11 @@ pub unsafe fn uplink(u: *mut Unit, ch: c_int, f: &RdofFrame) -> bool {
     if (*s).id == 0 {
         return false;
     }
-    if f.has_addr && !f.group && f.dst == (*s).id {
+    if f.has_addr && (*s).ch == ch && (f.group || f.dst != (*s).id) {
+        (*s).ch = -1; // a new call on its channel: the parrot's is over
+        (*s).caller = 0;
+    }
+    if f.has_addr && !f.group && f.dst == (*s).id && f.src == (*s).caller && (*s).caller != 0 && (*s).ch < 0 {
         (*s).ch = ch;
     }
     if (*s).ch != ch {
@@ -75,6 +97,7 @@ pub unsafe fn uplink(u: *mut Unit, ch: c_int, f: &RdofFrame) -> bool {
 pub unsafe fn closed(u: *mut Unit, ch: c_int) {
     if (*u).parrot.ch == ch {
         (*u).parrot.ch = -1;
+        (*u).parrot.caller = 0;
     }
 }
 
@@ -82,15 +105,19 @@ pub unsafe fn tick(u: *mut Unit) {
     if (*u).parrot.id == 0 {
         return;
     }
+    let s = &mut (*u).parrot;
+    if s.caller != 0 && s.ch < 0 && (*u).now_ms >= s.hold_ms {
+        s.caller = 0; // accepted, never keyed
+    }
     for i in 0..2 {
-        let (src, stream, svc, op) = (*u).parrot.asks[i];
+        let (src, stream, svc, op, why) = (*u).parrot.asks[i];
         if stream == 0 {
             continue;
         }
         (*u).parrot.asks[i].1 = 0;
         let m = Setup {
-            op: op as u8,
-            reason: t3::WHY_OK,
+            op,
+            reason: why,
             flags: 0,
             svc,
             src,

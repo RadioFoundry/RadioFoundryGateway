@@ -1473,17 +1473,22 @@ slot"; 6.6.1.6.1; 6.6.2.1 c: "the corresponding full duplex gateways"). What it 
 
 ### 3.24 The site's parrot
 
-A `parrot` app beside the site (config-v3.md 6, one ID in `pc`) is answered by the site itself: no network carries
-the call, and the parrot needs none.
+A `parrot` app beside the site (config-v3.md 6, one ID in `pc`; a `tg` or a range is refused) is answered by the
+site itself: no network carries the call, and the parrot needs none.
 
 - A private voice call to its ID: the setup request (`EV_NET_SETUP`) isn't sent to the MQTT network or the master;
   the unit accepts it at its next tick, and the controller grants the call as one to the network.
 - The MS's transmission on the payload channel is kept, not sent up (`rust/src/t3parrot.rs`, through parrot.rs,
   which regenerates its voice), then played back 2.5 s after it ends: a private call from the parrot's ID to the MS,
   through the network call path (the MS's check, then its grant), as a call from the network comes.
+- One call at a time (one recording): another MS's call to it, until the first's playback ends, is refused busy
+  (`WHY_BUSY`). An accepted caller that hasn't keyed in 10 s lets it go.
+- The playback is the site's own: no network rule (config-v3.md 8.1) keeps it off.
 - Only voice calls are the parrot's: packet data and ambient listening to its ID go where they would without it
   (radios send IP data to 9999999, the IP gateway's any-gateway ID: ipgw.md).
-- Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master).
+- Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master, though the rules
+  keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; a `tg` parrot
+  refused).
 
 ## 4. Settings (config-v3 `tier3` app)
 
@@ -1619,7 +1624,8 @@ records and `cmd/res`) and nothing under another node.
   MS registered (`reg`); one without it shows its last heard time instead.
 - The file also keeps each registered MS's talkgroup lists (3.17), after the records: `{"list": MS, "sub": [...],
   "dgna": [...]}`, a line each. They come back after their MS's record, less what the policy no longer allows; a
-  list with no record is left out. The broker's records don't carry them.
+  list with no record is left out. The broker's records don't carry them. A list change (a registration's list, a
+  DGNA the MS took) writes the MS's record again, so the file is written then. Test: `site_sends_dgna` (rust).
 
 The router treats a record as a sighting with `source: "reg"`, at the record's time, that doesn't expire before
 `exp`. A newer sighting anywhere (registration or heard traffic) wins; ties go to the registration.
@@ -1951,7 +1957,10 @@ side is OACSU: the called radio isn't asked first.
 it, a text to its SMS service) is set up the same way. The site grants it, takes the MS's message whole and answers
 it on the air (5.10's relay), then sends it up as DMRD data bursts: 15 preamble CSBKs, the data header and the
 blocks, one every 60 ms, on the slot a new private call would take. The master answers data only after a long
-preamble (brandmeister.md 7). Its answers down (a link ACK, a reply text) aren't carried yet: `data_dropped`.
+preamble (brandmeister.md 7). One message goes up at a time, and never on a slot carrying a call: up to 2 more
+wait their turn, each for 20 s. One that can't wait (the queue full, or 20 s gone) is said in the log and counted in
+`data_dropped`. Its answers down (a link ACK, a reply text) aren't carried yet: `data_dropped`. Test:
+`e2e_t3_bm_data`.
 
 **Talkgroups (`activate`, on by default).** The master carries a dynamic talkgroup to a login once a call is keyed
 on it there, for 15 minutes after the last. So:

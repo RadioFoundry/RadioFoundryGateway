@@ -171,6 +171,9 @@ impl Site {
             }
         }
         self.subs_dirty = true;
+        if let Some(r) = self.reg_index(ms) {
+            self.write_record(r); // the records file keeps the lists across a restart
+        }
     }
 
     // ── what the site carries ──
