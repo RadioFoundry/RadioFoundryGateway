@@ -42,7 +42,8 @@ const SETUP_WAIT_MS: i64 = 1500;
 const DYNAMIC_MS: i64 = 900_000;
 /// The master answers a TG 4000 key-up with a private call from 4000 to its source ("unlinked") within this.
 const UNLINK_ANSWER_MS: i64 = 15_000;
-/// A stream down on the slot a talkgroup was just moved from is the old slot's, not a static there.
+/// A stream down on the slot a talkgroup was just moved from is the old slot's, not a static there: one that starts
+/// this long after the site keyed it on the other is.
 const MOVE_SETTLE_MS: i64 = 3000;
 /// One DMRD of a key-up this often.
 const KEY_GAP_MS: i64 = 60;
@@ -63,6 +64,7 @@ pub struct BmTg {
     call_ms: i64,  // the last call up on it from a radio here
     heard_ms: i64, // the last stream down for it
     keyed_slot: u8, // the slot the site keyed it on (the master's dynamic there); 0 none
+    slot_ms: i64,   // when the site first keyed it on keyed_slot: the master may still send it on the other a moment
     fixed: u8,      // a slot the master carries it on that the site never keyed (a static there); 0 none
     stray: u8,      // a slot whose dynamic doubles it, for tg_tick to drop; 0 none
     stray_done: u8, // the slot last dropped for it (once: a static on both slots stays)
@@ -78,6 +80,7 @@ struct UpSlot {
 struct DownSlot {
     stream: u32,
     last_ms: i64,
+    start_ms: i64, // its stream's first frame
 }
 
 #[derive(Clone, Copy, Default)]
@@ -134,7 +137,8 @@ pub struct Bm {
     pub peer_id: u32,
     pub owner: u32, // the login's owner (a hotspot's ID without its two digits): a key-up's source with no radio
     last_src: u32,  // the radio the last key-up came from (radio_src)
-    unlinked: (u32, i64), // the source and time of the site's last TG 4000: the master's answer to it isn't played
+    unlinked: (u32, i64, u8), // the source, time and slot of the site's last TG 4000: the master's answer isn't played
+    unlink_ans: u32,          // that answer's stream, dropped to its end
     sink: RdofHbSink,
     ups: [UpSlot; 2],
     downs: [DownSlot; 2],
@@ -147,6 +151,7 @@ pub struct Bm {
     nheads: [usize; 2],
     ntwin: usize,
     ch_slot: [u8; CHANNELS], // the slot each channel's call goes up on; 0 none
+    ch_held: [bool; CHANNELS], // a channel's call held back while the statics are read (said once)
     pub tgs: [BmTg; BM_TGS],
     waits: [Wait; WAITS],
     key: KeyUp,
@@ -233,9 +238,12 @@ fn tg_slot(b: &Bm, tg: u32) -> u8 {
 }
 
 /// The slot for something new up on tg. A talkgroup keeps its slot (the master carries it there, and a talkgroup on
-/// both would come down twice): when that one is busy, nothing (0). A new one, or a private call: the free slot with
-/// fewer talkgroups.
+/// both would come down twice): when that one is busy, nothing (0); a static on both, either free one. A new one, or
+/// a private call: the free slot with fewer talkgroups.
 fn slot_for(b: &Bm, tg: Option<u32>, now: i64) -> u8 {
+    if tg.is_some_and(|t| pinned_on(b, t, 1) && pinned_on(b, t, 2)) {
+        return (1..=2u8).find(|&s| !busy(b, usize::from(s - 1), now)).unwrap_or(0);
+    }
     let own = tg.map_or(0, |t| tg_slot(b, t));
     if own != 0 {
         return if busy(b, usize::from(own - 1), now) { 0 } else { own };
@@ -275,6 +283,22 @@ pub unsafe fn bm_frame(u: *mut Unit, ch: usize, f: &RdofFrame) {
         if denied(u, NET_BM, f.group, f.dst) {
             return; // the site's rules keep it off the master
         }
+        if f.group && now < b.statics_hold_ms && pin_of(b, f.dst) == 0 {
+            // the API's statics still being read: a talkgroup up on a slot of its own choosing may double a static
+            if !b.ch_held[ch] {
+                b.ch_held[ch] = true;
+                b.n.no_slot += 1;
+                log(u, |o| {
+                    o.bytes(b"tier3: brandmeister: ");
+                    o.int(i64::from(f.src), 0);
+                    o.bytes(b" -> TG ");
+                    o.int(i64::from(f.dst), 0);
+                    o.bytes(b": the login's statics are still being read, not sent");
+                });
+            }
+            return;
+        }
+        b.ch_held[ch] = false;
         s = slot_for(b, if f.group { Some(f.dst) } else { None }, now);
         b.ch_slot[ch] = s;
         if s == 0 {
@@ -290,12 +314,18 @@ pub unsafe fn bm_frame(u: *mut Unit, ch: usize, f: &RdofFrame) {
         }
         b.n.calls_up += 1;
         b.ups[usize::from(s - 1)] = UpSlot { ch: ch as i8, last_ms: now };
+        if f.group && f.dst == UNLINK_TG {
+            b.unlinked = (0, 0, 0); // a radio's own TG 4000: the master's answer is its to hear
+        }
         if f.group {
             let i = tg_entry(b, f.dst);
             b.tgs[i].slot = s;
             b.tgs[i].keyed_ms = now;
             b.tgs[i].call_ms = now;
-            b.tgs[i].keyed_slot = s;
+            if b.tgs[i].keyed_slot != s {
+                b.tgs[i].keyed_slot = s;
+                b.tgs[i].slot_ms = now;
+            }
         }
     }
     let k = usize::from(s - 1);
@@ -323,6 +353,9 @@ pub unsafe fn bm_frame(u: *mut Unit, ch: usize, f: &RdofFrame) {
 /// The channel closed: whatever it had up is over.
 pub unsafe fn bm_ch_closed(u: *mut Unit, ch: usize) {
     let b = &mut *bm(u);
+    if ch < CHANNELS {
+        b.ch_held[ch] = false;
+    }
     if ch < CHANNELS && b.ch_slot[ch] != 0 {
         let k = usize::from(b.ch_slot[ch] - 1);
         if b.ups[k].ch == ch as i8 {
@@ -364,7 +397,8 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
         return; // the same stream on the other slot too (the talkgroup is on both there): played from that one
     }
     let new = b.downs[k].stream != id;
-    b.downs[k] = DownSlot { stream: if x.terminator { 0 } else { id }, last_ms: now };
+    let start_ms = if new { now } else { b.downs[k].start_ms };
+    b.downs[k] = DownSlot { stream: if x.terminator { 0 } else { id }, last_ms: now, start_ms };
     if x.group {
         let i = tg_entry(b, x.dst);
         let pin = pin_of(b, x.dst);
@@ -387,8 +421,7 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
             && t.keyed_slot != s
             && t.keyed_ms != 0
             && now - t.keyed_ms < DYNAMIC_MS
-            && now - t.keyed_ms >= MOVE_SETTLE_MS
-            && new
+            && start_ms - t.slot_ms >= MOVE_SETTLE_MS
             && t.fixed != s
         {
             // down on a slot the site didn't key: a static there, so the site's dynamic on the other comes down
@@ -420,8 +453,14 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
             }
             return;
         }
-    } else if x.src == UNLINK_TG && x.dst == b.unlinked.0 && now - b.unlinked.1 < UNLINK_ANSWER_MS {
+    } else if x.src == UNLINK_TG
+        && ((id != 0 && id == b.unlink_ans)
+            || (new && x.dst == b.unlinked.0 && x.slot as u8 == b.unlinked.2 && now - b.unlinked.1 < UNLINK_ANSWER_MS))
+    {
         if new {
+            // one answer: a TG 4000 the radio sends itself later gets its own
+            b.unlink_ans = id;
+            b.unlinked = (0, 0, 0);
             b.n.not_carried += 1;
             log(u, |o| {
                 o.bytes(b"tier3: brandmeister: 4000 -> ");
@@ -745,7 +784,10 @@ unsafe fn tg_tick(u: *mut Unit) {
         let i = tg_entry(b, g);
         b.tgs[i].slot = s;
         b.tgs[i].keyed_ms = now;
-        b.tgs[i].keyed_slot = s;
+        if b.tgs[i].keyed_slot != s {
+            b.tgs[i].keyed_slot = s;
+            b.tgs[i].slot_ms = now;
+        }
         b.tgs[i].fixed = 0;
         if b.tgs[i].call_ms == 0 {
             b.tgs[i].call_ms = now; // the unlink's hold counts from here
@@ -759,7 +801,7 @@ unsafe fn tg_tick(u: *mut Unit) {
 /// TG 4000 on slot s from a radio here; the master's spoken answer to that radio isn't played.
 unsafe fn unlink(u: *mut Unit, s: u8) {
     let src = radio_src(u, 0);
-    (*bm(u)).unlinked = (src, (*u).now_ms);
+    (*bm(u)).unlinked = (src, (*u).now_ms, s);
     key_up(u, src, UNLINK_TG, s);
 }
 
@@ -834,6 +876,7 @@ pub unsafe extern "C" fn rdof_t3unit_bm_link(u: *mut Unit, up: bool) {
     b.downs = [DownSlot::default(); 2];
     b.ups = [UpSlot { ch: -1, last_ms: 0 }; 2];
     b.ch_slot = [0; CHANNELS];
+    b.ch_held = [false; CHANNELS];
     b.waits = [Wait::default(); WAITS];
     b.announced = [(0, 0); ANNOUNCED];
     b.nq = 0;
@@ -965,12 +1008,16 @@ fn statics_of(t: &[u8]) -> Option<([(u32, u8); BM_STATICS], usize)> {
     // timedSubscriptions: only in their window, and a radio's talkgroup outside it must be keyed)
     let mut any = false;
     for key in [&b"\"staticSubscriptions\""[..], b"\"clusters\""] {
-        let Some(list) = array_of(t, key) else { continue };
+        let Some(mut list) = array_of(t, key) else { continue };
         any |= key == b"\"staticSubscriptions\"";
-        for obj in list.split(|&c| c == b'}') {
+        // each object in it, whole (one may hold arrays or objects of its own)
+        while let Some(o) = list.iter().position(|&c| c == b'{') {
+            let Some(e) = span(&list[o..]) else { break };
+            let obj = &list[o..=o + e];
             if let (Some(tg), Some(slot)) = (field_num(obj, b"\"talkgroup\""), field_num(obj, b"\"slot\"")) {
                 add(tg, slot);
             }
+            list = &list[o + e + 1..];
         }
     }
     if !any {
@@ -984,20 +1031,43 @@ fn statics_of(t: &[u8]) -> Option<([(u32, u8); BM_STATICS], usize)> {
     Some((out, more))
 }
 
-/// The text inside the array after key ("key": [ ... ]), up to its first ']'. None: no such array.
+/// The text inside the array after key ("key": [ ... ]), to its own ']'. None: no such array.
 fn array_of<'a>(t: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     let at = t.windows(key.len()).position(|w| w == key)? + key.len();
     let open = at + t[at..].iter().position(|&c| c == b'[')?;
     if t[at..open].iter().any(|&c| !(c == b':' || c.is_ascii_whitespace())) {
         return None;
     }
-    let close = open + t[open..].iter().position(|&c| c == b']')?;
+    let close = open + span(&t[open..])?;
     Some(&t[open + 1..close])
 }
 
-/// The number after key in an object's text: "key": 12 or "key": "12".
+/// Where the '[' or '{' at t[0] closes (those inside counted, strings skipped). None: it doesn't.
+fn span(t: &[u8]) -> Option<usize> {
+    let (mut depth, mut s, mut esc) = (0usize, false, false);
+    for (i, &c) in t.iter().enumerate() {
+        if s {
+            (esc, s) = (!esc && c == b'\\', esc || c != b'"');
+            continue;
+        }
+        match c {
+            b'"' => s = true,
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The number after key in an object's text, among its own fields: "key": 12 or "key": "12".
 fn field_num(obj: &[u8], key: &[u8]) -> Option<u64> {
-    let at = obj.windows(key.len()).position(|w| w == key)? + key.len();
+    let at = own_key(obj, key)? + key.len();
     let v = obj[at..].iter().skip_while(|&&c| c == b':' || c == b'"' || c.is_ascii_whitespace());
     let mut x = 0u64;
     let mut any = false;
@@ -1006,6 +1076,27 @@ fn field_num(obj: &[u8], key: &[u8]) -> Option<u64> {
         any = true;
     }
     any.then_some(x)
+}
+
+/// Where key ("name", quotes included) is one of the object's own fields (not one inside a value); the whole text when
+/// it isn't an object.
+fn own_key(obj: &[u8], key: &[u8]) -> Option<usize> {
+    let top = usize::from(obj.first() == Some(&b'{'));
+    let (mut depth, mut s, mut esc) = (0usize, false, false);
+    for (i, &c) in obj.iter().enumerate() {
+        if s {
+            (esc, s) = (!esc && c == b'\\', esc || c != b'"');
+            continue;
+        }
+        match c {
+            b'"' if depth == top && obj[i..].starts_with(key) => return Some(i),
+            b'"' => s = true,
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Talkgroup tg always goes on slot (1, 2) of the login; 0 unpins it. False: no room.

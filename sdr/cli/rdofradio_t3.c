@@ -440,27 +440,31 @@ static void records_tick(int64_t now_ms, bool now)
     }
 }
 
-/* --state-dir made (0700), or one already there taken only when it's a directory (not a link) owned by this user
-   that no one else can write in: else another user of the host could plant a link to a file of ours, or the records
-   the site reads back. One only its group can write in (made under umask 002) is made 0700; one anyone can write in,
-   or with the sticky bit (a shared directory such as /tmp), isn't touched. Otherwise none is kept. */
+/* --state-dir made (0700), or one already there (a link: where it leads) taken only when no one but this user and
+   root can write in it: else another user of the host could plant a file the site writes the MSs' keys into, or the
+   records it reads back (the files are opened without following links). One of this user's only its group can write
+   in (made under umask 002) is made 0700; one anyone can write in, or with the sticky bit (a shared directory such as
+   /tmp), isn't touched. Otherwise none is kept, the settings cache nor the records. */
 static void state_dir_check(void)
 {
     struct stat st;
     if (mkdir(T.o.state_dir, 0700) && errno != EEXIST)
         tsay("--state-dir %s: %s", T.o.state_dir, strerror(errno));
-    if (lstat(T.o.state_dir, &st)) {
+    if (stat(T.o.state_dir, &st)) {
         tsay("--state-dir %s: %s; nothing kept", T.o.state_dir, strerror(errno));
         T.o.state_dir = NULL;
-    } else if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid()) {
-        tsay("--state-dir %s: not a directory of this user's; nothing kept", T.o.state_dir);
+        return;
+    }
+    const bool mine = st.st_uid == geteuid();
+    if (!S_ISDIR(st.st_mode) || (!mine && st.st_uid != 0)) {
+        tsay("--state-dir %s: not a directory of this user's or root's; nothing kept", T.o.state_dir);
         T.o.state_dir = NULL;
     } else if (st.st_mode & (S_ISVTX | 002)) {
         tsay("--state-dir %s: a directory anyone can write in; nothing kept (give one of the service's own)",
              T.o.state_dir);
         T.o.state_dir = NULL;
-    } else if ((st.st_mode & 020) && chmod(T.o.state_dir, 0700)) {
-        tsay("--state-dir %s: its group can write in it (%s); nothing kept", T.o.state_dir, strerror(errno));
+    } else if ((st.st_mode & 020) && (!mine || chmod(T.o.state_dir, 0700))) {
+        tsay("--state-dir %s: its group can write in it%s; nothing kept", T.o.state_dir, mine ? " (chmod failed)" : "");
         T.o.state_dir = NULL;
     } else if (st.st_mode & 020)
         tsay("--state-dir %s: its group could write in it: now 0700", T.o.state_dir);

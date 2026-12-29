@@ -1307,10 +1307,11 @@ records and `cmd/res`) and nothing under another node.
   own so a slow card never holds the site) a second after a record changes and when the site stops. At start the
   site reads them back, leaving out the expired ones, before the broker's. So a site with no network keeps its
   registrations through a restart; a directory on a RAM file system (under `/tmp`) keeps them until the host
-  reboots. The directory must be the service user's: one that's a link or another user's isn't used (nothing kept),
-  nor one anyone can write in or with the sticky bit (`/tmp` itself), which is left as it is; one only its group can
-  write in is made 0700. The files in it are opened without following links. A record keeps when its MS registered
-  (`reg`); one without it shows its last heard time instead.
+  reboots. No one but the service user and root may write in the directory (a link: where it leads), as the files
+  hold the MSs' keys: one of another user's isn't used (nothing kept, the settings cache nor the records), nor one
+  anyone can write in or with the sticky bit (`/tmp` itself), which is left as it is; one of the service user's only
+  its group can write in is made 0700. The files in it are opened without following links. A record keeps when its
+  MS registered (`reg`); one without it shows its last heard time instead.
 
 The router treats a record as a sighting with `source: "reg"`, at the record's time, that doesn't expire before
 `exp`. A newer sighting anywhere (registration or heard traffic) wins; ties go to the registration.
@@ -1611,8 +1612,10 @@ other party isn't here; never an all call or packet data) goes up as DMRD on a s
   master, which the site never keys: a key-up airs on the network), else the one it was last keyed
   or heard on. The master carries a dynamic talkgroup on the slot it was keyed on, and one keyed on both would come
   down twice. When that slot is busy (a call up or down on it in the last second), the call stays on the site (`no
-  slot` in the status, a log line).
+  slot` in the status, a log line). A talkgroup static on both slots goes up on either free one.
 - A new talkgroup, or a private call: the free slot with fewer talkgroups on it.
+- While the API's statics are read after a login (below), a call on a talkgroup not pinned stays on the site (`no
+  slot`, a log line): a slot of its own choosing could double a static on the other.
 - A talkgroup the master sends down on a slot the site didn't key is taken as on that slot: its calls go up there,
   and the site's dynamic on the other slot is dropped (TG 4000 on that slot; the slot's other talkgroups are keyed
   again). It may be a static there or a dynamic left from before a restart, whose timer runs out unseen; so the site
@@ -1642,7 +1645,8 @@ on it there, for 15 minutes after the last. So:
   slot, from any radio registered here. Homebrew has no way to drop one talkgroup: 4000 drops every dynamic talkgroup on that slot, so the slot's
   others still wanted are keyed again. (A per-stream "stop sending" exists only on OpenBridge, not Homebrew.)
 - The master answers TG 4000 with a spoken "unlinked", a private call from 4000 to the key-up's source. The site
-  doesn't play the answer to its own 4000 (one from 4000 to that radio within 15 s); a radio's own 4000 still gets it.
+  doesn't play the answer to its own 4000: the first from 4000 to that radio on that slot within 15 s, to its end.
+  A radio's own 4000 still gets its answer, even within those 15 s.
 - A static of the login at the master is never keyed: a key-up there only airs on the network. The site knows
   them from `ts1_tg` / `ts2_tg` and from BrandMeister's API: at each login and every `statics_h` (4) hours it reads
   the login's device profile (`/v2/device/{peer}/profile`: its staticSubscriptions and clusters, each a talkgroup
@@ -1651,10 +1655,12 @@ on it there, for 15 minutes after the last. So:
   static on both slots: a call down on either is the static's. A failed read keeps the last ones and tries again in
   10 minutes. After a login no talkgroup is keyed until the read answers or fails (25 s at most), so a static isn't
   keyed before it's known.
-- A talkgroup the site keyed that comes down on the other slot is static there at the master: calls go up on that
-  slot and the site's dynamic is dropped. With the API's statics read and it not among them, it's taken as the
-  site's own dynamic left from before a restart, and renewed on that slot; with none read (`statics_h` 0, a Homebrew
-  login), it isn't keyed again while it's heard. Test: `test_bm_statics` (test_t3unit.c).
+- A talkgroup the site keyed that comes down on the other slot, in a stream that starts 3 s or more after the site
+  first keyed it on its own (one before is the old slot's), is static there at the master: calls go up on that slot
+  and the site's dynamic is dropped. Calls up on it meanwhile don't put this off. With the API's statics read and it
+  not among them, it's taken as the site's own dynamic left from before a restart, and renewed on that slot; with
+  none read (`statics_h` 0, a Homebrew login), it isn't keyed again while it's heard. Test: `test_bm_statics`
+  (test_t3unit.c).
 - The master ignores a key-up, 4000 included, from a repeater's login ID: it takes a radio's. With `announce` off
   the source is always the login's owner: a key-up from a radio would route its private calls here. With no radio
   registered (`static_tg` alone) the source is the radio of the site's last key-up while it's still registered here,
