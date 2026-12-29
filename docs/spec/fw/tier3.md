@@ -1242,6 +1242,9 @@ C_ACKD(MS_Alerting)). An MS already on the call's channel gets its grant again.
    MS ID (more than 8 digits included: never the MS its first 8 name): BYE.
 4. The line hangs up (CANCEL) before the MS answers: the call is withdrawn (with FOACSU, a C_AHOY with
    Service_Kind 1111b to the MS that had answered, 6.6.1.2.2).
+5. The MS's answer acknowledges PSTNI (C_ACKU target PSTNI), as a refused dial upload does: only an MS's dial
+   upload is ended by one, never its other short data waiting for its upload. Test: `pstni_acks_end_the_dial_alone`
+   (rust t3sdata).
 
 #### 3.23.3 On the payload channel
 
@@ -1314,7 +1317,12 @@ A minimal SIP user agent (RFC 3261, UDP only):
 - An INVITE's Record-Routes go back in its responses (RFC 3261 12.1.1), so a record-routing proxy's ACK and BYE
   reach the site through it. Dialog headers (To, From, Contact) up to 255 bytes are kept whole; a call with a longer
   one is refused (500), never kept with its tag cut off. Test: `long_dialog_headers` (rust sip).
-- Requests are retransmitted from 500 ms, doubling (non-INVITE to 4 s), and given up after 32 s.
+- Requests are retransmitted from 500 ms, doubling (non-INVITE to 4 s), and given up after 32 s. A provisional
+  response to REGISTER (a proxy's 100) slows its retransmissions to 4 s; it never sets off a new REGISTER, and a
+  final response to an earlier one is dropped. Test: `registers_with_digest` (rust sip).
+- A refusal of a call from the line (486, 487 after a CANCEL, 488, 503, ...) is sent again from 500 ms, doubling to
+  4 s, until its ACK or 32 s, and to the INVITE again meanwhile, so one lost isn't taken as a new call. Test:
+  `refusals_go_until_their_ack` (rust sip).
 - Every request goes to `sip.server`: no DNS SRV, no Route sets, no TLS. NAT: `rport` in the Via; the SDP and
   Contact carry the host's own address. A site behind NAT needs the server to fix up media (most do) or a public
   address.
