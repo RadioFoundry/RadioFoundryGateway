@@ -786,6 +786,7 @@ pub struct Site {
     /// why the C_RAND being handled goes unanswered (HEARD_OTHER_SYSTEM), for its ACT_HEARD
     rand_drop: u8,
     connected: bool,
+    local_net: u32, // an ID the unit answers itself (its parrot): a private call to it needs no network; 0 none
     withdrawn: bool,
     next_stream: u32,
     ended: [u32; 4], // network voice streams of ALS calls ended here (t3intr.rs): the rest of one isn't carried
@@ -2291,7 +2292,7 @@ impl Site {
             self.ack(R_WAIT, ms, dst);
             self.pend[i] = p;
             self.ahoy_tick(i);
-        } else if self.connected && self.ms_policy(ms).wide_private != 0 {
+        } else if (self.connected && self.ms_policy(ms).wide_private != 0) || (dst == self.local_net && dst != 0) {
             if p.svc & SO_SUPED != 0 {
                 p.supp = (r.dep >> 2 & 3) + 1; // after the called MS's site answers (tier3.md 3.21)
             }
@@ -2991,7 +2992,9 @@ impl Site {
         for i in 0..PENDING {
             let p = self.pend[i];
             // a phone call's other party is PSTNI, on the line, not the network: it goes on
-            if p.used && (!p.caller_local || !p.called_local) && p.state != P_QUEUED && p.phone == 0 {
+            // nor is a call to the unit's own ID (its parrot)
+            let own = p.called == self.local_net && p.called != 0;
+            if p.used && (!p.caller_local || !p.called_local) && p.state != P_QUEUED && p.phone == 0 && !own {
                 self.pend[i].used = false;
                 if p.caller_local {
                     self.refuse(R_MSAWAY, p.caller, p.called);
@@ -3725,6 +3728,12 @@ pub unsafe extern "C" fn rdof_t3_net_private_end(s: *mut Site, stream: u32) {
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3_net_link(s: *mut Site, connected: bool) {
     (*s).link(connected);
+}
+
+/// An ID the unit answers itself (its parrot): a private call to it goes the network's way, with no network up.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3_local_id(s: *mut Site, id: u32) {
+    (*s).local_net = id;
 }
 
 #[no_mangle]

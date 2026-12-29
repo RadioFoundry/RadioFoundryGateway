@@ -4,7 +4,8 @@
 # No RF: a two-carrier Tier III site with a parrot app beside it (tier3.md 3.24), logged in to fakebm. An MS's
 # private call to the parrot's ID is answered by the site, not sent to the master, and comes back to it as a private
 # call from the parrot's ID, though the site's rules keep private calls off its MQTT network (none there). A second
-# MS calling the parrot before the playback ends is refused busy; once it's over, its call comes back too.
+# MS calling the parrot before the playback ends is refused busy; once it's over, its call comes back too. A site
+# with no network has its parrot too.
 #
 #   sh host-tests/e2e_t3_parrot.sh <dir with rdofradio and fakebm> [fakebm's port]
 set -u
@@ -49,6 +50,13 @@ check site "air MS 1000002: .*calls 0 done, 1 failed (reason 0x2e)" \
 check site "heard 9990999 -> 1000002" "the second MS's call once it's free comes back"
 none fakebm "9990999" "nothing of it goes to the master"
 none site "1000001 -> 9990999: not at a site here" "the master isn't asked"
+# a site with no network: the parrot needs none
+python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); del c["networks"], c["rules"]; json.dump(c, sys.stdout)' \
+    "$D/site.json" > "$D/alone.json"
+printf '6 1000001 private 9990999 1500\n' > "$D/alone.script"
+"$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/alone.json" --air-ms 2 --sim-id 1000001 \
+    --sim-tg 91 --sim-script "$D/alone.script" --seconds 12 > "$D/alone" 2>&1
+check alone "heard 9990999 -> 1000001" "with no network, the MS's call comes back"
 # a talkgroup parrot beside the site: refused, never taken as a private-call one
 sed 's/"pc": "9990999"/"tg": "9990"/' "$D/site.json" > "$D/tg.json"
 "$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --config "$D/tg.json" --seconds 1 > "$D/tg" 2>&1

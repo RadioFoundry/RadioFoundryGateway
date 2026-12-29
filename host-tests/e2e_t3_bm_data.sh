@@ -51,6 +51,17 @@ check site "brandmeister: packet data 1000002 -> 5057 waits to go up" "the messa
 check site "brandmeister: packet data 1000002 -> 5057 up on slot" "the message to 5057 goes up"
 check fakebm "1000002 -> 5057 PC s[12] DATA" "fakebm hears its data header"
 check site "air MS 1000002: idle, registered on ch 0; calls 1 done" "the MS's call to 5057 ends done"
+# the login closed at the first message's data header: it and the one waiting are said lost and counted
+"$BIN/fakebm" --port $PORT --password passw0rd --close-on-data > "$D/fakebm2" 2>&1 &
+FB=$!
+sleep 0.3
+RDOF_BM_API="file://$D/api" "$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/site.json" \
+    --air-ms 2 --sim-id 1000001 --sim-tg 91 --sim-script "$D/script" --seconds 9 > "$D/site2" 2>&1
+kill $FB 2>/dev/null
+wait $FB 2>/dev/null
+check fakebm2 "closed at its data header" "fakebm closes the login"
+check site2 "packet data 1000001 -> 262993 dropped: the login went down" "the message going up is said lost"
+check site2 "packet data 1000002 -> 5057 dropped: the login went down" "the one waiting is said lost"
 [ $fail = 0 ] && echo "packet data up to the master: all passed" && exit 0
 head -40 "$D/site"
 cat "$D/fakebm" | grep -v CSBK | head -40

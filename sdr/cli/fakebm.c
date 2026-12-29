@@ -6,7 +6,7 @@
  *
  *   fakebm [--dialect dl5di|homebrew] [--port 62030] [--password P] [--ids ID,ID...]
  *          [--nak-step login|auth|config] [--no-pong] [--reply-s 3] [--reply TEXT] [--no-tms-ack]
- *          [--min-preambles 12] [--log FILE]
+ *          [--min-preambles 12] [--log FILE] [--close-on-data]
  *
  * It speaks the Homebrew login (RPTL, an acknowledgment + salt, RPTK checked against SHA-256(salt || password),
  * RPTC, ping / pong, MSTNAK, RPTCL), any number of logins at once, each by its ID and address, in one of two dialects
@@ -117,6 +117,7 @@ static struct {
     int nids;
     int nak_step; /* -1 none, else ST_FREE (RPTL), ST_SALTED (RPTK), ST_AUTHED (RPTC) */
     int no_pong, no_tms_ack;
+    int close_on_data; /* the first data header up closes its login (MSTCL) */
     int min_preambles;
     double reply_s;
     const char *reply;
@@ -784,6 +785,12 @@ static void received(const struct sockaddr_in *a, const uint8_t *d, size_t n, do
     } else if (n >= 53 && !memcmp(d, "DMRD", 4)) {
         if (p->state == ST_UP)
             dmrd_up(p, d, n, now);
+        if (p->state == ST_UP && F.close_on_data && ((d[15] >> 4) & 3) == 2 && (d[15] & 0x0F) == 6) {
+            F.close_on_data = 0;
+            say("peer %u: closed at its data header (MSTCL)", (unsigned)id);
+            answer(a, "MSTCL", id, NULL, 0);
+            p->state = ST_FREE;
+        }
     } else {
         say("%.4s from %u: ignored (%zu bytes)", (const char *)d, (unsigned)id, n);
     }
@@ -794,7 +801,7 @@ static void usage(void)
     fprintf(stderr, "usage: fakebm [--dialect dl5di|homebrew] [--port 62030] [--password P] [--ids ID,...]\n"
                     "              [--nak-step login|auth|config] [--no-pong] [--reply-s S] [--reply TEXT]\n"
                     "              [--no-tms-ack] [--min-preambles 12] [--log FILE]\n"
-                    "              [--static PEER:SLOT:TG ...] [--twin-sid]\n");
+                    "              [--static PEER:SLOT:TG ...] [--twin-sid] [--close-on-data]\n");
     exit(2);
 }
 
@@ -827,6 +834,8 @@ int main(int argc, char **argv)
             i++;
         } else if (!strcmp(a, "--no-pong"))
             F.no_pong = 1;
+        else if (!strcmp(a, "--close-on-data"))
+            F.close_on_data = 1;
         else if (!strcmp(a, "--min-preambles") && v)
             F.min_preambles = atoi(v), i++;
         else if (!strcmp(a, "--no-tms-ack"))

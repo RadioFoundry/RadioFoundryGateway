@@ -1925,6 +1925,10 @@ unsafe fn pdata_out(u: *mut Unit, nd: &NetData) {
         return; // a call the master took
     }
     let group = nd.head.group;
+    if denied(u, NET_MQTT, group, nd.head.dst) {
+        (*u).n.data_dropped += 1; // the site's rules keep it off the MQTT network (the master's call, its login gone)
+        return;
+    }
     let path = if (*u).path >= 0 { (*u).path as u8 } else { MN_PATH_NONE };
     let h = MnHdr {
         flags: if group { MN_F_GROUP } else { 0 },
