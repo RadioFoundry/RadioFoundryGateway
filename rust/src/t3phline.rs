@@ -145,7 +145,7 @@ struct Call {
     outbound: bool,
     answered: bool, // SIP's: 200 sent or taken
     overdial: bool, // a call from the line waiting for the MS's number
-    digits: [u8; 8],
+    digits: [u8; 9], // an MS's ID has 8 at most: a 9th makes it no ID (overdial_digit)
     nd: usize,
     digit_ms: i64,
     deadline_ms: i64,
@@ -304,6 +304,15 @@ fn vox_threshold(dbfs: i8) -> i64 {
 }
 
 /// The MS ID a dial string names (1 to 16776415, 361-4 table A.8's MS range). None: anything else.
+/// A digit the caller dialed for the MS: kept while there's room. One past an ID's 8 fills the last place, and the
+/// ones after it change nothing: the number stays too long, so # hangs up rather than ringing its first 8.
+fn overdial_digit(digits: &mut [u8; 9], nd: &mut usize, d: u8) {
+    if *nd < digits.len() {
+        digits[*nd] = b'0' + d;
+        *nd += 1;
+    }
+}
+
 fn ms_of(s: &[u8]) -> Option<u32> {
     if s.is_empty() || s.len() > 8 || !s.iter().all(u8::is_ascii_digit) {
         return None;
@@ -728,6 +737,13 @@ unsafe fn sip_events(u: *mut Unit) {
                 end_call(u, k);
                 t3::rdof_t3_phone_progress((*u).site, r, t3::LINE_REJECTED, why_of_code(code), now);
             }
+            Ev::Media(k, m) if (*leg(u, k)).call.on => {
+                (*leg(u, k)).call.media = m;
+                log(u, |o| {
+                    say(o, b"the far end's audio moved to ");
+                    ip_port(o, m.addr);
+                });
+            }
             Ev::Ended(k) if (*leg(u, k)).call.on => {
                 let r = (*leg(u, k)).call.r;
                 log(u, |o| say(o, b"the line hung up"));
@@ -920,9 +936,8 @@ unsafe fn rtp_in(u: *mut Unit, k: usize, from: Addr, d: &[u8]) {
             return;
         }
         match p[0] {
-            0..=9 if c.nd < c.digits.len() => {
-                (*l).call.digits[c.nd] = b'0' + p[0];
-                (*l).call.nd += 1;
+            0..=9 => {
+                overdial_digit(&mut (*l).call.digits, &mut (*l).call.nd, p[0]);
                 (*l).call.digit_ms = (*u).now_ms;
             }
             10 => (*l).call.nd = 0, // *: start again
@@ -1038,6 +1053,16 @@ pub unsafe fn tick(u: *mut Unit) {
     (*l).ua.tick(now, &mut sip_out(u));
     sip_events(u);
     for k in 0..calls(u) {
+        // its channel no longer the call's (its PH_END lost with the site's event queue full): ended here too, so
+        // neither its voice nor the line's goes on the next call there
+        let c = (*leg(u, k)).call;
+        if c.on && c.ch >= 0 && t3::rdof_t3_phone_on((*u).site, c.ch) != c.r {
+            (*l).ua.hangup(k, &mut sip_out(u));
+            log(u, |o| say(o, b"call ended (its channel cleared)"));
+            end_call(u, k);
+        }
+    }
+    for k in 0..calls(u) {
         let g = leg(u, k);
         let was = (*g).voc.up();
         (*g).voc.tick(now, &mut voc_out(u, k));
@@ -1077,6 +1102,16 @@ mod tests {
         assert_eq!(ms_of(b"1001"), Some(1001));
         assert_eq!(ms_of(b"16776415"), Some(0xFF_FCDF));
         assert_eq!((ms_of(b"16776416"), ms_of(b"0"), ms_of(b"12a"), ms_of(b"")), (None, None, None, None));
+        // dialed by events: 9 digits or more aren't an ID, never their first 8
+        for (dialed, want) in [(&b"1001"[..], Some(1001)), (b"12345678", Some(12_345_678)), (b"123456789", None)] {
+            for more in [&b""[..], b"0123"] {
+                let (mut d, mut n) = ([0u8; 9], 0);
+                for &c in dialed.iter().chain(if dialed.len() > 8 { more } else { b"" }) {
+                    overdial_digit(&mut d, &mut n, c - b'0');
+                }
+                assert_eq!(ms_of(&d[..n]), want, "{}", core::str::from_utf8(dialed).unwrap());
+            }
+        }
         let whys = (why_of_code(486), why_of_code(404), why_of_code(503));
         assert_eq!(whys, (t3::WHY_BUSY, t3::WHY_NOT_FOUND, t3::WHY_CONGESTION));
         assert_eq!((code_of_why(t3::WHY_BUSY), code_of_why(t3::WHY_NOT_FOUND)), (486, 480));

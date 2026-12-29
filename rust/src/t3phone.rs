@@ -114,6 +114,12 @@ impl Site {
         self.phone.line_calls = calls;
     }
 
+    /// The phone call channel ch carries (its ref), 0 none.
+    pub fn phone_on(&self, ch: c_int) -> u32 {
+        let c = usize::try_from(ch).ok().and_then(|ch| self.chans.get(ch));
+        c.filter(|c| Self::live(c)).map_or(0, |c| c.phone)
+    }
+
     /// Phone calls in hand: set up or on a channel.
     fn phone_calls(&self) -> usize {
         self.pend.iter().filter(|p| p.used && p.phone != 0).count()
@@ -423,6 +429,11 @@ pub unsafe extern "C" fn rdof_t3_phone_progress(s: *mut Site, r#ref: u32, op: u8
 pub unsafe extern "C" fn rdof_t3_phone_end(s: *mut Site, r#ref: u32, now_ms: i64) {
     (*s).now = now_ms;
     (*s).phone_end(r#ref);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3_phone_on(s: *const Site, ch: c_int) -> u32 {
+    (*s).phone_on(ch)
 }
 
 #[cfg(test)]

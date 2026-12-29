@@ -427,6 +427,9 @@ bool rdof_t3_phone_cli(rdof_t3_site_t *s, uint32_t ms, const uint8_t *digits, si
 uint32_t rdof_t3_phone_call(rdof_t3_site_t *s, uint32_t ms, int64_t now_ms);
 void rdof_t3_phone_progress(rdof_t3_site_t *s, uint32_t ref, uint8_t op, uint8_t why, int64_t now_ms);
 void rdof_t3_phone_end(rdof_t3_site_t *s, uint32_t ref, int64_t now_ms);
+/* The phone call payload channel ch carries (its ref), 0 none: the line checks its calls against it, as the
+   RDOF_T3_EV_PHONE event that ends one can be lost with the event queue full. */
+uint32_t rdof_t3_phone_on(const rdof_t3_site_t *s, int ch);
 /* Stirs v into the source of authentication challenges: something unpredictable (the platform's random source),
    at start and now and then. */
 void rdof_t3_entropy(rdof_t3_site_t *s, uint64_t v);

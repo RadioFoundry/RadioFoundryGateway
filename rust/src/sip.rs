@@ -126,8 +126,8 @@ pub fn digest(
 
 /// The largest message sent or taken (RFC 3261 18.1.1: UDP stays under the path's MTU).
 pub const MSG_MAX: usize = 1500;
-/// An INVITE taken: its Vias, From, Call-ID and CSeq, as its responses carry them (the INVITE itself can be longer
-/// than a message we send: a long SDP, Record-Route and such).
+/// An INVITE taken: its Vias, Record-Routes, From, Call-ID and CSeq, as its responses carry them (the INVITE itself
+/// can be longer than a message we send: a long SDP, headers of its own).
 const HEAD_MAX: usize = 1024;
 
 /// An IPv4 address (host order) and port.
@@ -229,6 +229,18 @@ impl<'a> Msg<'a> {
     }
 }
 
+/// A request in a dialog: its To carries a tag.
+fn to_tagged(m: &Msg) -> bool {
+    param(m.header(b"to").unwrap_or(b""), b"tag").is_some()
+}
+
+/// The challenge among a response's h headers that we can answer: Digest, MD5 (no algorithm, or MD5). A server
+/// offering SHA-256 too lists that one first (RFC 8760), so the first header alone isn't enough.
+fn md5_challenge<'a>(m: &Msg<'a>, h: &[u8]) -> Option<&'a [u8]> {
+    let md5 = |c: &[u8]| param(c, b"algorithm").is_none_or(|a| a.eq_ignore_ascii_case(b"MD5"));
+    m.headers(h).find(|c| c.len() > 7 && c[..7].eq_ignore_ascii_case(b"digest ") && md5(c))
+}
+
 /// A header parameter's value (";tag=x", "realm=\"x\""), quotes taken off.
 pub fn param<'a>(v: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     let mut i = 0;
@@ -274,6 +286,15 @@ pub fn user_of(uri: &[u8]) -> &[u8] {
 /// A NUL-padded array's text.
 pub fn z(s: &[u8]) -> &[u8] {
     &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
+}
+
+/// A dialog's header values (To, From, Contact, request-URIs) as kept: one longer isn't cut, which would drop its tag
+/// at the end; the call is refused instead.
+const HDR: usize = 256;
+
+/// Whether s fits dst whole, with its NUL.
+fn fits(dst: &[u8], s: &[u8]) -> bool {
+    s.len() < dst.len()
 }
 
 fn set(dst: &mut [u8], s: &[u8]) {
@@ -492,6 +513,8 @@ pub enum Ev {
     /// address rules). The next REGISTER waits 1 minute, doubling to 32 minutes, so a refused account doesn't trip
     /// the server's ban on repeated failures.
     Refused(u16),
+    /// Call c's far end moved its audio (a re-INVITE): send it there (address 0: on hold, none either way).
+    Media(usize, Media),
     /// Call c's far end hung up (BYE, or CANCEL before the answer), or its dialog failed.
     Ended(usize),
 }
@@ -531,46 +554,52 @@ const C_BYE: u8 = 7; // BYE sent
 #[derive(Clone, Copy)]
 struct Call {
     state: u8,
-    call_id: [u8; 64],
-    local: [u8; 160],  // our From (UAC) or To (UAS) header value, tag included
-    remote: [u8; 160], // theirs
-    target: [u8; 128], // the request-URI for in-dialog requests: their Contact
+    call_id: [u8; 128],
+    local: [u8; HDR],  // our From (UAC) or To (UAS) header value, tag included
+    remote: [u8; HDR], // theirs
+    target: [u8; HDR], // the request-URI for in-dialog requests: their Contact
     branch: u32,       // our INVITE's (CANCEL takes it)
     cseq: u32,         // our last request's
     inv_cseq: u32,
-    head: [u8; HEAD_MAX], // the INVITE taken (UAS): the headers its responses copy
+    head: [u8; HEAD_MAX], // the INVITE taken (UAS): the headers its responses copy (Via, Record-Route, ...)
     head_len: usize,
     invite_from: Addr,
-    uri: [u8; 128], // the request-URI we sent the INVITE to (UAC)
+    uri: [u8; HDR], // the request-URI we sent the INVITE to (UAC)
     offer: Media,   // theirs (UAS)
     auth_tries: u8,
     answered: bool,
     bye_after: bool, // a 200 that comes after our CANCEL: ACK then BYE
     rang: bool,      // Ev::Ringing given
     caller: [u8; 16], // our caller's own number (an MS's ID), NUL-padded: the From display name and the PAI (UAC)
+    media: Media,       // the call's audio as agreed: their address, the codec, the events' type
+    sess: u32,          // our SDP's session (o=): a re-INVITE's answer, unchanged, keeps it
+    reinvite_ok: bool,  // our 200 to a re-INVITE goes out until its ACK
 }
 
 impl Default for Call {
     fn default() -> Self {
         Call {
             state: C_IDLE,
-            call_id: [0; 64],
-            local: [0; 160],
-            remote: [0; 160],
-            target: [0; 128],
+            call_id: [0; 128],
+            local: [0; HDR],
+            remote: [0; HDR],
+            target: [0; HDR],
             branch: 0,
             cseq: 0,
             inv_cseq: 0,
             head: [0; HEAD_MAX],
             head_len: 0,
             invite_from: Addr::default(),
-            uri: [0; 128],
+            uri: [0; HDR],
             offer: Media::default(),
             auth_tries: 0,
             answered: false,
             bye_after: false,
             rang: false,
             caller: [0; 16],
+            media: Media::default(),
+            sess: 0,
+            reinvite_ok: false,
         }
     }
 }
@@ -838,7 +867,7 @@ impl Ua {
             401 | 407 if self.reg_tries < 2 => {
                 self.reg_tries += 1;
                 let h: &[u8] = if m.code == 401 { b"www-authenticate" } else { b"proxy-authenticate" };
-                let Some(c) = m.header(h) else { return self.reg_state(false, 60_000) };
+                let Some(c) = md5_challenge(m, h) else { return self.reg_state(false, 60_000) };
                 let mut cb = [0u8; 512];
                 let n = c.len().min(cb.len());
                 cb[..n].copy_from_slice(&c[..n]);
@@ -930,6 +959,7 @@ impl Ua {
         let mut body = W::new();
         let other = if self.acct.pt == 8 { 0 } else { 8 };
         self.session += 1;
+        self.calls[c].sess = self.session;
         sdp(&mut body, self.own().ip, self.rtp_port(c), self.session, self.acct.pt, Some(other), 101);
         let mut w = W::new();
         let uri = self.calls[c].uri;
@@ -1038,6 +1068,14 @@ impl Ua {
             }
             if m.code < 300 {
                 // 2xx: the dialog (a retransmission: ACK it again)
+                let ct = uri_of(m.header(b"contact").unwrap_or(b""));
+                if !self.calls[c].answered && !(fits(&self.calls[c].remote, to) && fits(&self.calls[c].target, ct)) {
+                    // a dialog we can't keep whole: ACKed as it came, then given up (a BYE would lack its tags)
+                    self.ack(c, to, true, out);
+                    self.txs[c].on = false;
+                    self.calls[c] = Call::default();
+                    return self.ev(Ev::Failed(c, 500));
+                }
                 if !self.calls[c].answered {
                     self.calls[c].answered = true;
                     set(&mut self.calls[c].remote, to);
@@ -1056,7 +1094,10 @@ impl Ua {
                     self.txs[c].on = false;
                     self.calls[c].state = C_UP;
                     match sdp_media(m.body) {
-                        Some(md) => self.ev(Ev::Answered(c, md)),
+                        Some(md) => {
+                            self.calls[c].media = md;
+                            self.ev(Ev::Answered(c, md))
+                        }
                         None => {
                             self.ev(Ev::Failed(c, 488));
                             self.bye(c, out);
@@ -1071,7 +1112,7 @@ impl Ua {
                 self.calls[c].auth_tries += 1;
                 let h: &[u8] = if m.code == 401 { b"www-authenticate" } else { b"proxy-authenticate" };
                 let mut cb = [0u8; 512];
-                let ch = m.header(h).unwrap_or(b"");
+                let ch = md5_challenge(m, h).unwrap_or(b"");
                 let k = ch.len().min(cb.len());
                 cb[..k].copy_from_slice(&ch[..k]);
                 if self.send_invite(c, Some((&cb[..k], m.code == 407)), out) {
@@ -1159,6 +1200,10 @@ impl Ua {
         for v in m.headers(b"via") {
             h.s(b"Via: ").s(v).s(b"\r\n");
         }
+        // a record-routing proxy's: the caller's ACK and BYE come back through it, so from the server (12.1.1)
+        for v in m.headers(b"record-route") {
+            h.s(b"Record-Route: ").s(v).s(b"\r\n");
+        }
         h.s(b"From: ").s(m.header(b"from").unwrap_or(b"")).s(b"\r\nCall-ID: ").s(m.call_id());
         h.s(b"\r\nCSeq: ").s(m.header(b"cseq").unwrap_or(b"")).s(b"\r\n");
         if !h.ok() || h.n > HEAD_MAX {
@@ -1167,10 +1212,16 @@ impl Ua {
         call.head[..h.n].copy_from_slice(h.bytes());
         call.head_len = h.n;
         call.invite_from = from;
-        set(&mut call.call_id, m.call_id());
         let mut w = W::new();
         let t = self.new_tag();
         w.s(m.header(b"to").unwrap_or(b"")).s(b";tag=").hex(t);
+        let (fr, ct) = (m.header(b"from").unwrap_or(b""), uri_of(m.header(b"contact").unwrap_or(b"")));
+        if !(fits(&call.call_id, m.call_id()) && fits(&call.local, w.bytes()) && fits(&call.remote, fr))
+            || !fits(&call.target, ct)
+        {
+            return self.reply(m, from, 500, b"Server Internal Error", out); // a dialog we can't keep whole
+        }
+        set(&mut call.call_id, m.call_id());
         set(&mut call.local, w.bytes());
         set(&mut call.remote, m.header(b"from").unwrap_or(b""));
         set(&mut call.target, uri_of(m.header(b"contact").unwrap_or(b"")));
@@ -1208,6 +1259,7 @@ impl Ua {
         let mut body = W::new();
         self.session += 1;
         sdp(&mut body, self.own().ip, self.rtp_port(c), self.session, md.pt, None, md.dtmf_pt);
+        (self.calls[c].media, self.calls[c].sess) = (md, self.session);
         let w = self.respond(c, 200, b"OK", Some(body.bytes()), out);
         if !w.ok() {
             return None;
@@ -1240,11 +1292,17 @@ impl Ua {
         let c = found.unwrap_or(0);
         match m.method {
             b"INVITE" if !ours || self.calls[c].state == C_INCOMING => self.incoming(m, from, out),
-            b"INVITE" => self.reply(m, from, 491, b"Request Pending", out), // no re-INVITEs
+            // the first INVITE again while its 200 goes out: that 200 goes on its own timer
+            b"INVITE" if ours && self.calls[c].state == C_ANSWERING && !to_tagged(m) => {}
+            b"INVITE" if ours && self.calls[c].state == C_UP && to_tagged(m) => self.reinvite(c, m, from, out),
+            b"INVITE" => self.reply(m, from, 491, b"Request Pending", out), // a re-INVITE while one is in hand
             b"ACK" => {
                 if ours && self.calls[c].state == C_ANSWERING {
                     self.txs[c].on = false;
                     self.calls[c].state = C_UP;
+                } else if ours && self.calls[c].reinvite_ok {
+                    self.txs[c].on = false;
+                    self.calls[c].reinvite_ok = false;
                 }
             }
             b"BYE" if ours => {
@@ -1262,6 +1320,38 @@ impl Ua {
             b"OPTIONS" => self.reply(m, from, 200, b"OK", out),
             b"BYE" | b"CANCEL" => self.reply(m, from, 481, b"Call/Transaction Does Not Exist", out),
             _ => self.reply(m, from, 501, b"Not Implemented", out),
+        }
+    }
+
+    /// A re-INVITE in call c's dialog (a session refresh, hold, the far end's audio moved): 200 with our SDP as it
+    /// stands (the answer to its offer, or our offer when it has none: the ACK's answer is ours already), sent until
+    /// the ACK. A new address for its audio goes to the application.
+    fn reinvite(&mut self, c: usize, m: &Msg, from: Addr, out: Send) {
+        if self.calls[c].reinvite_ok {
+            return; // a retransmission: our 200 goes on its own timer
+        }
+        if let Some(md) = sdp_media(m.body) {
+            if md.addr != self.calls[c].media.addr {
+                self.calls[c].media.addr = md.addr;
+                self.ev(Ev::Media(c, self.calls[c].media));
+            }
+        }
+        let md = self.calls[c].media;
+        let mut body = W::new();
+        sdp(&mut body, self.own().ip, self.rtp_port(c), self.calls[c].sess, md.pt, None, md.dtmf_pt);
+        let mut w = W::new();
+        w.s(b"SIP/2.0 200 OK\r\n");
+        for v in m.headers(b"via") {
+            w.s(b"Via: ").s(v).s(b"\r\n");
+        }
+        w.s(b"From: ").s(m.header(b"from").unwrap_or(b"")).s(b"\r\nTo: ").s(m.header(b"to").unwrap_or(b""));
+        w.s(b"\r\nCall-ID: ").s(m.call_id()).s(b"\r\nCSeq: ").s(m.header(b"cseq").unwrap_or(b"")).s(b"\r\n");
+        self.contact(&mut w);
+        Self::tail(&mut w, true, body.bytes());
+        if w.ok() {
+            let now = self.now;
+            Self::start_tx(&mut self.txs[c], &w, from, now, false, out);
+            self.calls[c].reinvite_ok = true;
         }
     }
 
@@ -1414,7 +1504,9 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         assert_eq!(out.len(), 1);
         let m = Msg::parse(&out[0]).unwrap();
         assert_eq!((m.method, m.uri), (&b"REGISTER"[..], &b"sip:sip.example.com"[..]));
-        let chal = "WWW-Authenticate: Digest realm=\"sip.example.com\", nonce=\"abc\", qop=\"auth\"\r\n";
+        // SHA-256 offered first (RFC 8760), MD5 after it: the MD5 one answered
+        let chal = "WWW-Authenticate: Digest realm=\"sip.example.com\", nonce=\"sha\", qop=\"auth\", \
+algorithm=SHA-256\r\nWWW-Authenticate: Digest realm=\"sip.example.com\", nonce=\"abc\", qop=\"auth\"\r\n";
         let r = resp(&out[0], "401 Unauthorized", chal, "");
         let out2 = run(|o| ua.rx(&r, SRV, 1100, o));
         assert_eq!(out2.len(), 1);
@@ -1632,25 +1724,50 @@ Content-Length: {}\r\n\r\n{body}",
         )
     }
 
-    /// An INVITE longer than a message we send, its headers too (proxies' Record-Routes, a long SDP): answered all
-    /// the same.
+    /// An INVITE longer than a message we send, its headers too (ones of its own, a long SDP): answered all the same,
+    /// its Record-Routes echoed (RFC 3261 12.1.1).
     #[test]
     fn takes_a_long_invite() {
         let mut ua = Ua::new(acct(), 12);
         let pad: std::string::String =
             (0..20).map(|i| std::format!("a=x-pad{i}:0123456789012345678901234\r\n")).collect();
         let rr: std::string::String = (0..24)
-            .map(|i| std::format!("Record-Route: <sip:edge-proxy-{i:02}.region.sip.example.com:5060;lr>\r\n"))
+            .map(|i| std::format!("X-Trace-{i:02}: hop {i} edge-proxy.region.sip.example.com 0123456789abcdef\r\n"))
+            .chain((0..2).map(|i| std::format!("Record-Route: <sip:proxy{i}.sip.example.com;lr>\r\n")))
             .collect();
         let inv = invite_with("long1", &pad).replacen("Contact: ", &(rr + "Contact: "), 1);
         assert!(inv.find("\r\n\r\n").unwrap() > MSG_MAX, "the headers alone over a message: {}", inv.len());
         let out = run(|o| ua.rx(inv.as_bytes(), SRV, 0, o));
         assert_eq!((out.len(), Msg::parse(&out[0]).unwrap().code), (1, 100));
+        let rrs = |d: &[u8]| Msg::parse(d).unwrap().headers(b"record-route").map(<[u8]>::to_vec).collect::<Vec<_>>();
+        let want = std::vec![b"<sip:proxy0.sip.example.com;lr>".to_vec(), b"<sip:proxy1.sip.example.com;lr>".to_vec()];
         let out = run(|o| ua.ring(0, o));
         assert_eq!(Msg::parse(&out[0]).unwrap().header(b"call-id").unwrap(), b"long1");
+        assert_eq!(rrs(&out[0]), want, "the 180's, in order");
         let mut md = None;
         let out = run(|o| md = ua.answer(0, o));
         assert!(md.is_some() && Msg::parse(&out[0]).unwrap().code == 200);
+        assert_eq!(rrs(&out[0]), want, "the 200's");
+    }
+
+    /// A long To keeps the tag we add at its end; a From too long to keep whole refuses the call, never cut.
+    #[test]
+    fn long_dialog_headers() {
+        let mut ua = Ua::new(acct(), 13);
+        let to = "\"Front Desk Line, Main Building\" <sip:+15551234567@pbx.example.com;user=phone;transport=udp;\
+x-routing=a1b2c3;x-context=0123456789abcdef0123456789abcdef;x-site=north-campus-01>";
+        assert!(to.len() > 160, "longer than the old buffer: {}", to.len());
+        let inv = invite_in("lh1").replace("To: <sip:1001@sip.example.com>", &std::format!("To: {to}"));
+        run(|o| ua.rx(inv.as_bytes(), SRV, 0, o));
+        let mut md = None;
+        let out = run(|o| md = ua.answer(0, o));
+        let t = Msg::parse(&out[0]).unwrap().header(b"to").unwrap().to_vec();
+        assert!(t.starts_with(to.as_bytes()) && param(&t, b"tag").is_some_and(|g| g.len() == 8), "{}", t.len());
+        let mut ua = Ua::new(acct(), 14);
+        let long = std::format!("From: \"{}\" <sip:5550100@sip.example.com>;tag=caller", "x".repeat(300));
+        let inv = invite_in("lh2").replace("From: <sip:5550100@sip.example.com>;tag=caller", &long);
+        let out = run(|o| ua.rx(inv.as_bytes(), SRV, 0, o));
+        assert_eq!((Msg::parse(&out[0]).unwrap().code, ua.next_ev()), (500, None));
     }
 
     #[test]
@@ -1676,7 +1793,8 @@ Content-Length: {}\r\n\r\n{body}",
         let ok = Msg::parse(&out[0]).unwrap();
         assert_eq!(ok.code, 200);
         assert_eq!(sdp_media(ok.body).unwrap().pt, 8, "the answer takes the offer's codec");
-        // retransmitted until the ACK
+        // retransmitted until the ACK; the INVITE again meanwhile gets nothing more (its 200 goes on its timer)
+        assert!(run(|o| ua.rx(invite_in("in1").as_bytes(), SRV, 550, o)).is_empty());
         let again = run(|o| ua.tick(600, o));
         assert_eq!(again.iter().filter(|d| Msg::parse(d).unwrap().code == 200).count(), 1);
         let ack = std::format!(
@@ -1686,6 +1804,28 @@ Content-Length: {}\r\n\r\n{body}",
         );
         run(|o| ua.rx(ack.as_bytes(), SRV, 700, o));
         assert!(run(|o| ua.tick(5000, o)).iter().all(|d| Msg::parse(d).unwrap().code != 200));
+        // a re-INVITE (hold, a session refresh, the audio moved): 200 with our SDP as it was, until its ACK
+        let to = std::str::from_utf8(ok.header(b"to").unwrap()).unwrap();
+        let body = "v=0\r\nc=IN IP4 192.0.2.61\r\nm=audio 22002 RTP/AVP 8 101\r\n";
+        let re = std::format!(
+            "INVITE sip:site1@192.0.2.100:5062 SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bKr1\r\nFrom: \
+<sip:5550100@sip.example.com>;tag=caller\r\nTo: {to}\r\nCall-ID: in1\r\nCSeq: 21 INVITE\r\n\
+Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let out = run(|o| ua.rx(re.as_bytes(), SRV, 6000, o));
+        let r = Msg::parse(&out[0]).unwrap();
+        assert_eq!((r.code, r.cseq().unwrap().0), (200, 21));
+        let line = |b: &[u8]| b.split(|&c| c == b'\n').find(|l| l.starts_with(b"o=")).map(<[u8]>::to_vec);
+        assert_eq!(line(r.body), line(ok.body), "the same session, unchanged");
+        let moved = Media { addr: Addr { ip: 0xC000_023D, port: 22002 }, pt: 8, dtmf_pt: 101 };
+        assert_eq!(ua.next_ev(), Some(Ev::Media(0, moved)));
+        assert!(run(|o| ua.rx(re.as_bytes(), SRV, 6100, o)).is_empty(), "its retransmission");
+        let oks = |v: Vec<Vec<u8>>| v.iter().filter(|d| Msg::parse(d).unwrap().code == 200).count();
+        assert_eq!(oks(run(|o| ua.tick(6600, o))), 1, "200 again until the ACK");
+        let ack2 = ack.replace("CSeq: 20 ACK", "CSeq: 21 ACK");
+        run(|o| ua.rx(ack2.as_bytes(), SRV, 6700, o));
+        assert_eq!(oks(run(|o| ua.tick(9000, o))), 0, "the ACK ends it");
         // we hang up: BYE to their Contact
         let out = run(|o| ua.hangup(0, o));
         let b = Msg::parse(&out[0]).unwrap();

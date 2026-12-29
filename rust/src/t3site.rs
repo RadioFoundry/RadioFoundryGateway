@@ -84,9 +84,9 @@ mod park;
 #[path = "t3phone.rs"]
 mod phone;
 pub use phone::{
-    bcd_blocks, bcd_digits, rdof_t3_phone_call, rdof_t3_phone_cli, rdof_t3_phone_end, rdof_t3_phone_progress, rdof_t3_phone_ready,
-    DIGITS_MAX, EV_PHONE, LINE_ANSWERED, LINE_REJECTED, LINE_RINGING, PH_ALERTING, PH_CANCEL, PH_CONNECT, PH_DIAL,
-    PH_END, PH_FAILED,
+    bcd_blocks, bcd_digits, rdof_t3_phone_call, rdof_t3_phone_cli, rdof_t3_phone_end, rdof_t3_phone_on,
+    rdof_t3_phone_progress, rdof_t3_phone_ready, DIGITS_MAX, EV_PHONE, LINE_ANSWERED, LINE_REJECTED, LINE_RINGING,
+    PH_ALERTING, PH_CANCEL, PH_CONNECT, PH_DIAL, PH_END, PH_FAILED,
 };
 use pcheck::PaCheck;
 pub use intr::{ACT_INTR, INTR_ACCEPTED, INTR_CEASED, INTR_GAVE_UP, INTR_TALKS, STATUS_ALS_END, STATUS_INTERRUPT};
@@ -1763,11 +1763,13 @@ impl Site {
                     best = Some((key, false, i));
                 }
             }
-            // a payload channel a phone call waits for doesn't go to the network (RF beats the network)
+            // a payload channel a phone call waits for doesn't go to the network (RF beats the network), but for an
+            // emergency call, which ranks first
             let phone_waits = !lent && self.pend.iter().any(|p| p.used && p.state == P_QUEUED && p.phone != 0);
             for (i, n) in self.net.iter().enumerate() {
                 let key = (n.emergency, 0, n.since_ms);
-                if n.used && !phone_waits && !(lent && n.bm && self.cfg.composite_bm == 0) && better(&key, &best) {
+                let bm_off_tscc = lent && n.bm && self.cfg.composite_bm == 0;
+                if n.used && (n.emergency || !phone_waits) && !bm_off_tscc && better(&key, &best) {
                     best = Some((key, true, i));
                 }
             }
