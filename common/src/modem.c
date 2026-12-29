@@ -207,16 +207,19 @@ bool rdof_modem_set_mode(rdof_modem_t *m, int mode)
     return request(m, RDOF_MMDVM_SET_MODE, &p, 1);
 }
 
-bool rdof_modem_send_cwid(rdof_modem_t *m, const char *text)
+static bool send_cwid(rdof_modem_t *m, const char *text, bool quiet_ok)
 {
     uint8_t p[40];
     size_t n = 0;
     for (; *text && n < sizeof p; text++)
         if ((unsigned char)*text < 0x80)
             p[n++] = (uint8_t)toupper((unsigned char)*text);
-    /* the site's modem answers SEND_CWID only to refuse it (a NAK); ours ACKs it */
-    return request_q(m, RDOF_MMDVM_SEND_CWID, p, n, true);
+    return request_q(m, RDOF_MMDVM_SEND_CWID, p, n, quiet_ok);
 }
+
+bool rdof_modem_send_cwid(rdof_modem_t *m, const char *text) { return send_cwid(m, text, false); }
+
+bool rdof_modem_send_cwid_unacked(rdof_modem_t *m, const char *text) { return send_cwid(m, text, true); }
 
 bool rdof_modem_write_dmr(rdof_modem_t *m, uint8_t control, const uint8_t burst[RDOF_BURST_BYTES], int slot)
 {
