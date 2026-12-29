@@ -150,8 +150,10 @@ Carrier A TS1 sends a CSBK or MBC block every slot (every 60 ms). The controller
    site's own, with nothing else between them (an Aloha at most; the TSCC's slot isn't lent meanwhile): an MS fixes
    its call timer at its grant, so a late entrant's ends with the call's and no new call's grant takes the short
    one (6.6.2.4.2). The time left rounds up: the late entrant's timer ending first would end the call for all with
-   its P_MAINT; the site's P_CLEAR ends it instead. A sequence cut short (the site withdrawn) sends the site's own
-   timers at the next chance. Test: `late_entrants_timer_ends_with_the_call` (rust t3tests).
+   its P_MAINT; the site's P_CLEAR ends it instead. The site's own go once more at the next broadcast, for an idle MS
+   that missed the one after the grant; with under 5 s left there is no sequence (the late entrant's timer outlasts
+   the call, and P_CLEAR ends it). A sequence cut short (the site withdrawn) sends the site's own timers at the next
+   chance. Test: `late_entrants_timer_ends_with_the_call` (rust t3tests).
 4. A broadcast that is due: MassReg while one runs, CallTimer_Parms every `call_timers_s`, Vote_Now per neighbor
    every `vote_now_s`, Ann_WD_TSCC every `ann_tscc_s` (section 3.11; all off by default), Adjacent_Site per neighbor
    every `adjacent_s` (default 5 s), Chan_Freq every `chan_freq_s` (the site's carriers and the neighbors' TSCC
@@ -339,7 +341,9 @@ under `emergency_call_s` (T_EMERG_TIMER) and its grants carry the Emergency flag
 talkgroup whose call is already open upgrades that call: its grants carry the flag from then on. The call keeps the
 timer it started with: an MS fixes its call timer at its grant and takes an emergency grant into the call it's in as
 the same call (6.6.2.3.2.4), so the parties' timers and the site's end together; the emergency MS, granted late,
-gets the time left (6.6.2.4.2). Test: `emergency_upgrades_an_open_group_call` (rust t3ctltests).
+gets the time left (6.6.2.4.2). The call ends no later than `emergency_call_s` from the upgrade: a late entrant on a
+plain Late_Entry grant fixes T_EMERG_TIMER from it, and its P_MAINT would end the call for all. Tests:
+`emergency_upgrades_an_open_group_call`, `an_upgraded_call_ends_by_the_emergency_timer` (rust t3ctltests).
 
 Pre-emption (6.4.14.3.1, "Emergency Pre-emption MS De-key"; `services.emergency_preempt`, off by default): when an
 emergency call waits and no payload channel is free or already being freed, the site picks a non-emergency call and

@@ -263,7 +263,11 @@ impl Site {
     /// the timers broadcast, the call's timer neither infinite nor past, and no such sequence under way.
     pub(super) fn timers_left(&self, ch: usize) -> bool {
         let end = self.chans[ch].call_end_ms;
-        self.cfg.call_timers_ms > 0 && end != i64::MAX && end > self.now && self.le_left == 0 && !self.withdrawn
+        self.cfg.call_timers_ms > 0
+            && end != i64::MAX
+            && end - self.now >= LE_MIN_LEFT_MS
+            && self.le_left == 0
+            && !self.withdrawn
     }
 
     /// Starts the time-left sequence for ch's grants (6.6.2.4.2): CallTimer_Parms with its time left, the grants,
@@ -281,6 +285,9 @@ impl Site {
     /// The time-left sequence's next block.
     pub(super) fn le_next(&mut self) -> [u8; 10] {
         self.le_left -= 1;
+        if self.le_left == 0 {
+            self.bc.next_timers_ms = self.now; // the site's own once more, at the next broadcast
+        }
         self.le_seq[self.le_n - 1 - self.le_left]
     }
 

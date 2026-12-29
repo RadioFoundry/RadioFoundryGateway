@@ -41,6 +41,11 @@ impl Site {
         if c.flags & F_EMERGENCY == 0 {
             c.flags |= F_EMERGENCY;
             c.preempt = false;
+            // a late entrant on a plain Late_Entry grant now fixes T_EMERG_TIMER from its grant: the call ends no
+            // later, so it never outlasts that MS's timer (its P_MAINT would end the call for all)
+            if self.cfg.emergency_call_ms > 0 {
+                c.call_end_ms = c.call_end_ms.min(self.now + i64::from(self.cfg.emergency_call_ms));
+            }
         }
     }
 

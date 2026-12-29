@@ -637,6 +637,9 @@ const CLEAR_CAP_TSCC_MS: i64 = 3000;
 const CLEAR_QUIET_MS: i64 = 200;
 /// A call's Late_Entry grant repeats go between its time left and the site's call timers this often at most.
 const LE_TIMERS_EVERY_MS: i64 = 6000;
+/// No time left goes out for a call with less than this left: an idle MS that missed the site's own timers after it
+/// could take the short one into its next call.
+pub(super) const LE_MIN_LEFT_MS: i64 = 5000;
 /// C_WACKD and C_QACKD repeats to a caller that waits (it gives up after its own TP or TNP otherwise).
 const WACK_EVERY_MS: i64 = 2000;
 const QACK_EVERY_MS: i64 = 4000;
