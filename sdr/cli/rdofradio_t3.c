@@ -192,11 +192,12 @@ static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t ds
 /* The login's statics from BrandMeister's API (tier3.md 5.11), read by curl on its own thread so the loop never
    waits: the device profile, every statics_h hours and at each login. RDOF_BM_API sets the API's base (a test's
    file:// directory). */
+#define BS_CAP (256 * 1024) /* a profile's JSON, at most (a login's lists are a few KB) */
 static struct {
     pthread_mutex_t mu;
     bool busy, done;
-    int len; /* -1: curl failed */
-    char text[16384];
+    int len;    /* -1: curl failed; -2: the profile was over BS_CAP */
+    char *text; /* the last read's (malloc'd), len bytes */
 } BS = {.mu = PTHREAD_MUTEX_INITIALIZER};
 
 static void *bm_statics_get(void *arg)
@@ -206,18 +207,26 @@ static void *bm_statics_get(void *arg)
     snprintf(cmd, sizeof cmd, "curl -s -f --max-time 20 '%s/device/%u/profile'",
              base && base[0] && !strchr(base, '\'') ? base : "https://api.brandmeister.network/v2",
              (unsigned)(uintptr_t)arg);
-    static char buf[sizeof BS.text];
+    char *buf = malloc(BS_CAP);
     int n = -1;
-    FILE *f = popen(cmd, "r");
+    FILE *f = buf ? popen(cmd, "r") : NULL;
     if (f) {
-        n = (int)fread(buf, 1, sizeof buf - 1, f);
+        n = (int)fread(buf, 1, BS_CAP, f);
+        bool over = false;
+        char rest[4096];
+        while (fread(rest, 1, sizeof rest, f) > 0) /* read to its end: curl exits on its own, not on a closed pipe */
+            over = true;
         if (pclose(f) != 0)
             n = -1;
+        else if (over || n == BS_CAP)
+            n = -2;
     }
     pthread_mutex_lock(&BS.mu);
-    if (n > 0)
-        memcpy(BS.text, buf, (size_t)n);
-    BS.len = n > 0 ? n : -1;
+    free(BS.text);
+    BS.text = n > 0 ? buf : NULL;
+    if (n <= 0)
+        free(buf);
+    BS.len = n > 0 ? n : n == -2 ? -2 : -1;
     BS.done = true;
     BS.busy = false;
     pthread_mutex_unlock(&BS.mu);
@@ -235,7 +244,11 @@ static void bm_statics_tick(int64_t now_ms)
         BS.done = false;
         const int n = rdof_t3unit_bm_statics(T.u, BS.len > 0 ? BS.text : NULL, BS.len > 0 ? (size_t)BS.len : 0);
         if (n < 0) {
-            tsay("brandmeister: its API didn't give the login's statics; asking again in 10 min");
+            if (BS.len == -2)
+                tsay("brandmeister: the login's profile is over %d KB: its statics not read; asking again in 10 min",
+                     BS_CAP / 1024);
+            else
+                tsay("brandmeister: its API didn't give the login's statics; asking again in 10 min");
             T.bm_statics_next = now_ms + 600000;
         }
     }
