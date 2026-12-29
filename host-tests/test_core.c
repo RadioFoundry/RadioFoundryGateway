@@ -708,6 +708,11 @@ static void t_modem(void)
     CHECK(!rdof_modem_status(&m, &st) && !strcmp(m.error, "short status reply"), "short status: %s", m.error);
     modem_on(&m, &p, P_SILENT);
     CHECK(!rdof_modem_status(&m, &st), "status: no reply");
+    modem_on(&m, &p, P_SILENT);
+    CHECK(rdof_modem_send_cwid(&m, "W1AW") && m.no_reply == 0 && !m.error[0], "CW ID: no reply is taken: %s", m.error);
+    modem_on(&m, &p, P_NAK);
+    CHECK(!rdof_modem_send_cwid(&m, "W1AW") && m.refused == 1 && strstr(m.error, "refused command 0x0a"),
+          "CW ID: a NAK refuses it: %s", m.error);
     /* what the modem hears, unasked */
     modem_on(&m, &p, P_SILENT);
     uint8_t d[36] = {0x42};

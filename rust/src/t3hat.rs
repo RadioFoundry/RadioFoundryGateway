@@ -1577,8 +1577,7 @@ impl Sim {
             }
             0x0A => {
                 self.cws += 1;
-                self.cw_until = t + SIM_CW_S;
-                self.reply(ACK, &[cmd]);
+                self.cw_until = t + SIM_CW_S; // taken: no reply (only a refusal has one)
             }
             _ => self.reply(ACK, &[cmd]),
         }
