@@ -6,7 +6,7 @@
  *
  *   fakebm [--dialect dl5di|homebrew] [--port 62030] [--password P] [--ids ID,ID...]
  *          [--nak-step login|auth|config] [--no-pong] [--reply-s 3] [--reply TEXT] [--no-tms-ack]
- *          [--min-preambles 12] [--log FILE] [--close-on-data]
+ *          [--min-preambles 12] [--log FILE] [--close-on-data] [--close-s S]
  *
  * It speaks the Homebrew login (RPTL, an acknowledgment + salt, RPTK checked against SHA-256(salt || password),
  * RPTC, ping / pong, MSTNAK, RPTCL), any number of logins at once, each by its ID and address, in one of two dialects
@@ -83,6 +83,7 @@ typedef struct {
     uint8_t salt[4];
     char salt_hex[9]; /* dl5di: the salt as sent, 8 hex characters */
     double last;
+    double up_at; /* when its login came up */
     uint8_t rptc[RDOF_RPTC_LEN];
     unsigned dmrd_in, dmrd_out;
     uint32_t last_src; /* who was heard here last: the SMS answers go to the peer that heard the radio */
@@ -118,6 +119,7 @@ static struct {
     int nak_step; /* -1 none, else ST_FREE (RPTL), ST_SALTED (RPTK), ST_AUTHED (RPTC) */
     int no_pong, no_tms_ack;
     int close_on_data; /* the first data header up closes its login (MSTCL) */
+    double close_s;    /* a login closed (MSTCL) this long after it came up, once; 0 never */
     int min_preambles;
     double reply_s;
     const char *reply;
@@ -770,6 +772,7 @@ static void received(const struct sockaddr_in *a, const uint8_t *d, size_t n, do
         }
         memcpy(p->rptc, d, RDOF_RPTC_LEN);
         p->state = ST_UP;
+        p->up_at = now;
         answer(a, "RPTACK", id, NULL, 0);
         char c[9], rx[10], tx[10], cc[3], loc[21], desc[20], sw[41], pkg[41];
         say("RPTC %u: up: %s rx %s tx %s cc %s slots %c \"%s\" \"%s\" sw \"%s\" pkg \"%s\"", (unsigned)id,
@@ -801,7 +804,7 @@ static void usage(void)
     fprintf(stderr, "usage: fakebm [--dialect dl5di|homebrew] [--port 62030] [--password P] [--ids ID,...]\n"
                     "              [--nak-step login|auth|config] [--no-pong] [--reply-s S] [--reply TEXT]\n"
                     "              [--no-tms-ack] [--min-preambles 12] [--log FILE]\n"
-                    "              [--static PEER:SLOT:TG ...] [--twin-sid] [--close-on-data]\n");
+                    "              [--static PEER:SLOT:TG ...] [--twin-sid] [--close-on-data] [--close-s S]\n");
     exit(2);
 }
 
@@ -836,6 +839,8 @@ int main(int argc, char **argv)
             F.no_pong = 1;
         else if (!strcmp(a, "--close-on-data"))
             F.close_on_data = 1;
+        else if (!strcmp(a, "--close-s") && v)
+            F.close_s = atof(v), i++;
         else if (!strcmp(a, "--min-preambles") && v)
             F.min_preambles = atoi(v), i++;
         else if (!strcmp(a, "--no-tms-ack"))
@@ -909,6 +914,13 @@ int main(int argc, char **argv)
         rdof_ipgw_tick(&F.gw, now);
         sms_answer_due(now);
         acks_due(now);
+        for (int i = 0; i < MAX_PEERS; i++)
+            if (F.close_s > 0 && F.peers[i].state == ST_UP && now - F.peers[i].up_at >= F.close_s) {
+                F.close_s = 0;
+                say("peer %u: closed (MSTCL)", (unsigned)F.peers[i].id);
+                answer(&F.peers[i].addr, "MSTCL", F.peers[i].id, NULL, 0);
+                F.peers[i].state = ST_FREE;
+            }
         for (int i = 0; i < MAX_PEERS; i++)
             if (F.peers[i].state != ST_FREE && now - F.peers[i].last > 60) {
                 say("peer %u: nothing for 60 s: dropped", (unsigned)F.peers[i].id);

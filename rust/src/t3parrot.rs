@@ -15,6 +15,7 @@ pub struct SiteParrot {
     caller: u32,     // the MS whose call the parrot took; 0 none
     hold_ms: i64,    // until when an accepted caller with no channel yet keeps it
     ch: c_int,       // the payload channel of the call to it; -1 none
+    muted: u64,      // channels whose call to it isn't the one it takes (a talkback in the hang time): kept off
     asks: [(u32, u32, u8, u8, u8); 2], // setups to answer at the next tick: (caller, request stream, svc, op, why)
     p: RdofParrot,
 }
@@ -34,6 +35,7 @@ pub unsafe extern "C" fn rdof_t3unit_parrot(u: *mut Unit, id: u32) {
     (*s).p.ctx = u.cast();
     (*s).id = id;
     (*s).caller = 0;
+    (*s).muted = 0;
     t3::rdof_t3_local_id((*u).site, id);
     (*s).ch = -1;
     if id != 0 {
@@ -54,6 +56,11 @@ pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
     if (*u).parrot.id == 0 || e.dst != (*u).parrot.id || e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 {
         return false;
     }
+    if e.op == t3::SETUP_CANCEL && (*u).parrot.caller == e.src && (*u).parrot.ch < 0 {
+        let s = &mut (*u).parrot;
+        s.caller = 0; // its caller gave up before keying
+        s.asks.iter_mut().filter(|a| a.0 == e.src).for_each(|a| a.1 = 0);
+    }
     if e.op == t3::SETUP_REQUEST {
         let take = !busy(u) || (*u).parrot.caller == e.src;
         let now = (*u).now_ms;
@@ -72,33 +79,69 @@ pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
 /// A frame of a call on payload channel ch: true when it's the parrot's (kept, not sent up).
 pub unsafe fn uplink(u: *mut Unit, ch: c_int, f: &RdofFrame) -> bool {
     let s = addr_of_mut!((*u).parrot);
-    if (*s).id == 0 {
-        return false;
+    match (*s).claim(ch, f) {
+        Claim::Up => false,
+        Claim::Off => true,
+        Claim::Keep => {
+            let control = match f.dt {
+                crate::ffi::RDOF_DT_VOICE_SYNC => SYNC_AUDIO,
+                crate::ffi::RDOF_DT_VOICE => (f.n & 0x0F) as u8,
+                dt => crate::mmdvm::RDOF_SYNC_DATA | (dt & 0x0F) as u8,
+            };
+            rdof_parrot_heard(addr_of_mut!((*s).p), 1, control, &f.burst, wall_s(u));
+            true
+        }
     }
-    if f.has_addr && (*s).ch == ch && (f.group || f.dst != (*s).id) {
-        (*s).ch = -1; // a new call on its channel: the parrot's is over
-        (*s).caller = 0;
-    }
-    if f.has_addr && !f.group && f.dst == (*s).id && f.src == (*s).caller && (*s).caller != 0 && (*s).ch < 0 {
-        (*s).ch = ch;
-    }
-    if (*s).ch != ch {
-        return false;
-    }
-    let control = match f.dt {
-        crate::ffi::RDOF_DT_VOICE_SYNC => SYNC_AUDIO,
-        crate::ffi::RDOF_DT_VOICE => (f.n & 0x0F) as u8,
-        dt => crate::mmdvm::RDOF_SYNC_DATA | (dt & 0x0F) as u8,
-    };
-    rdof_parrot_heard(addr_of_mut!((*s).p), 1, control, &f.burst, wall_s(u));
-    true
 }
 
 /// Channel ch closed: the call to the parrot on it is over.
 pub unsafe fn closed(u: *mut Unit, ch: c_int) {
-    if (*u).parrot.ch == ch {
-        (*u).parrot.ch = -1;
-        (*u).parrot.caller = 0;
+    (*u).parrot.closed(ch);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Claim {
+    Up,   // not the parrot's: to the networks
+    Off,  // to its ID, not the call it takes (a talkback in the hang time): to no network
+    Keep, // the call it takes: recorded
+}
+
+impl SiteParrot {
+    fn claim(&mut self, ch: c_int, f: &RdofFrame) -> Claim {
+        if self.id == 0 {
+            return Claim::Up;
+        }
+        if f.has_addr && self.ch == ch && (f.group || f.dst != self.id) {
+            self.ch = -1; // a new call on its channel: the parrot's is over
+            self.caller = 0;
+        }
+        if f.has_addr && !f.group && f.dst == self.id && f.src == self.caller && self.caller != 0 && self.ch < 0 {
+            self.ch = ch;
+        }
+        let bit = if (0..64).contains(&ch) { 1u64 << ch } else { 0 };
+        if f.has_addr {
+            self.muted &= !bit;
+            if !f.group && f.dst == self.id && self.ch != ch {
+                self.muted |= bit;
+            }
+        }
+        if self.muted & bit != 0 {
+            Claim::Off
+        } else if self.ch == ch {
+            Claim::Keep
+        } else {
+            Claim::Up
+        }
+    }
+
+    fn closed(&mut self, ch: c_int) {
+        if self.ch == ch {
+            self.ch = -1;
+            self.caller = 0;
+        }
+        if (0..64).contains(&ch) {
+            self.muted &= !(1u64 << ch);
+        }
     }
 }
 
@@ -130,4 +173,55 @@ pub unsafe fn tick(u: *mut Unit) {
         drain(u);
     }
     rdof_parrot_poll(addr_of_mut!((*u).parrot.p), wall_s(u));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit() -> *mut Unit {
+        use std::alloc::{alloc_zeroed, Layout};
+        unsafe { alloc_zeroed(Layout::new::<Unit>()).cast() }
+    }
+
+    fn frame(src: u32, dst: u32, group: bool, has_addr: bool) -> RdofFrame {
+        let mut f: RdofFrame = unsafe { core::mem::zeroed() };
+        (f.src, f.dst, f.group, f.has_addr, f.dt) = (src, dst, group, has_addr, crate::ffi::RDOF_DT_VOICE);
+        f
+    }
+
+    /// A call to its ID it didn't take (a talkback in the hang time): kept off the networks, its frames after the
+    /// header too, until the channel's next call or its close; its caller's call is kept.
+    #[test]
+    fn its_calls_never_go_up() {
+        let mut s: SiteParrot = unsafe { core::mem::zeroed() };
+        (s.id, s.ch, s.caller) = (9990999, -1, 1001);
+        assert_eq!(s.claim(3, &frame(1002, 9990999, false, true)), Claim::Off, "another MS's call to it");
+        assert_eq!(s.claim(3, &frame(0, 0, false, false)), Claim::Off, "and its next frames");
+        assert_eq!(s.claim(3, &frame(1002, 91, true, true)), Claim::Up, "a new call on the channel goes up");
+        assert_eq!(s.claim(3, &frame(1002, 9990999, false, true)), Claim::Off);
+        s.closed(3);
+        assert_eq!(s.claim(3, &frame(0, 0, false, false)), Claim::Up, "the channel closed");
+        assert_eq!(s.claim(5, &frame(1001, 9990999, false, true)), Claim::Keep, "its caller's is kept");
+        assert_eq!((s.ch, s.claim(5, &frame(0, 0, false, false))), (5, Claim::Keep));
+        assert_eq!(s.claim(5, &frame(1001, 91, true, true)), Claim::Up, "its channel's next call goes up");
+        assert_eq!(s.caller, 0);
+    }
+
+    /// Its caller cancelling before keying frees it for the next.
+    #[test]
+    fn a_cancel_frees_it() {
+        unsafe {
+            let u = unit();
+            let s = addr_of_mut!((*u).parrot);
+            ((*s).id, (*s).ch) = (9990999, -1);
+            let e = Event { op: t3::SETUP_REQUEST, src: 1001, dst: 9990999, stream: 7, ..Default::default() };
+            assert!(setup(u, &e) && (*s).caller == 1001);
+            assert!(setup(u, &Event { src: 1002, stream: 8, ..e }) && (*s).asks[1].3 == t3::SETUP_REJECT, "busy");
+            assert!(setup(u, &Event { op: t3::SETUP_CANCEL, r#ref: 7, ..e }));
+            assert!((*s).caller == 0 && (*s).asks[0].1 == 0, "its caller gave up");
+            assert!(setup(u, &Event { src: 1002, stream: 9, ..e }) && (*s).caller == 1002, "the next taken");
+            std::alloc::dealloc(u.cast(), std::alloc::Layout::new::<Unit>());
+        }
+    }
 }

@@ -50,10 +50,21 @@ check site "air MS 1000002: .*calls 0 done, 1 failed (reason 0x2e)" \
 check site "heard 9990999 -> 1000002" "the second MS's call once it's free comes back"
 none fakebm "9990999" "nothing of it goes to the master"
 none site "1000001 -> 9990999: not at a site here" "the master isn't asked"
+# the network gone during the playback: it goes on
+printf '6 1000001 private 9990999 1500\n' > "$D/alone.script"
+"$BIN/fakebm" --port $PORT --password passw0rd --close-s 10.4 > "$D/fakebm3" 2>&1 &
+FB=$!
+sleep 0.3
+"$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/site.json" --air-ms 2 --sim-id 1000001 \
+    --sim-tg 91 --sim-script "$D/alone.script" --seconds 13 > "$D/drop" 2>&1
+kill $FB 2>/dev/null
+wait $FB 2>/dev/null
+check fakebm3 "closed (MSTCL)" "fakebm closes the login"
+check drop "network down" "the site's network goes down"
+check drop "network call end: .* 9990999 -> 1000001 .*; [1-9][0-9] bursts in" "the playback plays out whole regardless"
 # a site with no network: the parrot needs none
 python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); del c["networks"], c["rules"]; json.dump(c, sys.stdout)' \
     "$D/site.json" > "$D/alone.json"
-printf '6 1000001 private 9990999 1500\n' > "$D/alone.script"
 "$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/alone.json" --air-ms 2 --sim-id 1000001 \
     --sim-tg 91 --sim-script "$D/alone.script" --seconds 12 > "$D/alone" 2>&1
 check alone "heard 9990999 -> 1000001" "with no network, the MS's call comes back"
