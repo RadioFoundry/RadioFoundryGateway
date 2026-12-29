@@ -257,11 +257,8 @@ fn preemption_off_and_emergency_calls_kept() {
     assert_eq!(air.ms[0].ceased(), 0);
 }
 
-/// An emergency request on a talkgroup whose call is open makes it an emergency call: the grants carry Emergency
-/// and the emergency call timer replaces the normal one.
 /// 6.6.2.3.1.6 b: a P_MAINT DISCON from any party clears the call: each MS sends them when its call timer runs out
-/// (6.6.2.3.2.9 c), a talkgroup call's listeners too. With no CallTimer_Parms broadcast the MSs run timers of their
-/// own, so a listener's doesn't: only the initiator's.
+/// (6.6.2.3.2.9 c), a talkgroup call's listeners too, with the CallTimer_Parms broadcast or without it.
 #[test]
 fn any_partys_discon_clears_the_call() {
     for bcast in [true, false] {
@@ -283,12 +280,7 @@ fn any_partys_discon_clears_the_call() {
         air.site.rx_pdu(ch, DT_CSBK, &m.encode());
         air.run(1000, &mut log.f());
         let why: Vec<u8> = log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect();
-        assert_eq!(why, if bcast { vec![CLOSE_DISCON] } else { vec![] }, "broadcast {bcast}");
-        if !bcast {
-            air.site.rx_pdu(ch, DT_CSBK, &Maint { source: 1001, ..m }.encode()); // the initiator's
-            air.run(1000, &mut log.f());
-            assert_eq!(log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect::<Vec<_>>(), [CLOSE_DISCON]);
-        }
+        assert_eq!(why, [CLOSE_DISCON], "broadcast {bcast}");
     }
 }
 

@@ -251,11 +251,12 @@ Group call (talkgroup, ALLMSID):
    gets one from the site first. A broadcast call and an all-call have no hang: P_CLEAR follows the talker's
    terminator (361-2 5.3.3.0, 5.3.3.1 "no call hangtime is to be generated"; 361-4 6.6.1.7 makes all-calls
    broadcasts). The call ends on
-   hang expiry, the call timer (`call_s`, default 300 s, T_MS-MS_TIMER), or P_MAINT DISCON from the initiator: the
+   hang expiry, the call timer (`call_s`, default 300 s, T_MS-MS_TIMER), or P_MAINT DISCON: the
    payload channel sends P_CLEAR (target ALLMSI, source TSI, channel 0 = back to the TSCC), then frees. P_MAINT
    DISCON from any party clears it, as every MS sends them when its call timer runs out (6.6.2.3.1.6 b,
-   6.6.2.3.2.9 c); with `broadcast.call_timers_s` 0 the MSs run timers of their own, and only the initiator's (or
-   a private call's called MS's) does (test: `any_partys_discon_clears_the_call`, rust t3ctltests). A talker
+   6.6.2.3.2.9 c), a talkgroup call's listeners too. With `broadcast.call_timers_s` 0 the MSs run timers of their
+   own, and a listener's may end the call before the site's (test: `any_partys_discon_clears_the_call`, rust
+   t3ctltests). A talker
    can't hear the outbound while it transmits, so P_CLEAR goes on while inbound bursts come in, and
    `clear_repeats` more after the last one (its terminator), for every cause of the clear (6.6.2.3.1.6,
    6.6.3.3.1.5); a talker that never stops holds the channel 60 s at most (TV_Item's largest), the composite TSCC's
