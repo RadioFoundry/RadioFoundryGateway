@@ -364,7 +364,7 @@ Settings (defaults; `common/src/config.c:roamer`, `rdof_txvr_init`; details in [
 | `csbk_preambles` | 2 | preambles before a CSBK on its own |
 | `answer_s` / `answer_max_s` | 0.75 / 5.0 | answer window, restart / cap |
 | `idle_after_s` | 0 | delay before going back to idle / scanning |
-| `cwid`, `cwid_every_s` | "" / 900 | CW ID after a call, per frequency |
+| `cwid`, `cwid_every_s` | "" / 600 | CW ID after a call, per frequency |
 | frequencies | every frequency the device `transmits` on (no app's) | allowed (freq, cc, power); the idle frequency is added if missing |
 | `hears.idle` | the first of them | its idle frequency; power 255 |
 | covered | derived | the frequencies the gateway's SDR hears, sorted, deduplicated |

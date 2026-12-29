@@ -917,7 +917,7 @@ impl Cx<'_> {
         cfg.answer_s = self.fget(r, c"answer_s", 0.75, where_)?;
         cfg.answer_max_s = self.fget(r, c"answer_max_s", 5.0, where_)?;
         cfg.idle_after_s = self.fget(r, c"idle_after_s", 0.0, where_)?;
-        cfg.cwid_every_s = self.fget(r, c"cwid_every_s", 900.0, where_)?;
+        cfg.cwid_every_s = self.fget(r, c"cwid_every_s", 600.0, where_)?;
         self.jitter(r, where_, cfg)?;
         cfg.csbk_preambles = self.iget(r, c"csbk_preambles", 2, where_)? as c_int;
         self.sget(r, c"cwid", b"", &mut cfg.cwid);
@@ -990,7 +990,7 @@ impl Cx<'_> {
         cfg.power = unsafe { rdof_txpower_level(&self.map, fo.power_dbm) };
         cfg.hang_s = self.fget(r, c"hang_s", 5.0, where_)?;
         cfg.call_hang_s = self.fget(r, c"call_hang_s", 3.0, where_)?;
-        cfg.cwid_every_s = self.fget(r, c"cwid_every_s", 900.0, where_)?;
+        cfg.cwid_every_s = self.fget(r, c"cwid_every_s", 600.0, where_)?;
         self.jitter(r, where_, cfg)?;
         self.sget(r, c"cwid", b"", &mut cfg.cwid);
         let apps = |p: c_int| if p >= 0 { s.path[p as usize].pol.apps } else { 0 };

@@ -1433,6 +1433,34 @@ static void ed_cwid(void)
     e->r.keyed = true, e->r.sent_since_id = false, e->r.last_id = -INFINITY;
     CHECK(poll_at(e, 1) && !e->r.keyed, "unkey");
     LOG_IS(e, "key0 K0");
+
+    /* owed: sent unkeyed once cwid_every_s has passed, with no unkey then */
+    e = ed_cw(-1, 0, false, false);
+    CHECK(poll_at(e, 6) && e->f.ncw == 1, "CW ID");
+    const double first = e->r.last_id;
+    e->r.keyed = true, e->r.sent_since_id = true;
+    CHECK(poll_at(e, 60) && !e->r.keyed && e->f.ncw == 1 && e->r.sent_since_id, "unkey, ID owed");
+    e->clock = first + e->r.cwid_every_s - 0.1;
+    CHECK(poll_at(e, 0) && e->f.ncw == 1, "not yet");
+    e->log[0] = 0;
+    CHECK(poll_at(e, 0.1) && e->f.ncw == 2 && !e->r.sent_since_id && e->r.last_id == e->clock, "owed ID");
+    LOG_IS(e, "st mode0 cw st mode2");
+    CHECK(poll_at(e, 1000) && e->f.ncw == 2, "nothing sent since");
+}
+
+/* R3.9: keyed a whole cwid_every_s, the repeater IDs with no call on, before its unkey; keyed less, at the unkey. */
+static void ed_cwid_busy(void)
+{
+    ed_t *e = ed_cw(-1, 0, false, false);
+    rdof_repeater_t *r = &e->r;
+    CHECK(poll_at(e, 6) && e->f.ncw == 1, "CW ID");
+    e->clock = r->last_id + r->cwid_every_s + 1; /* due */
+    r->keyed = true, r->sent_since_id = true, r->keyed_at = e->clock - 10, r->tx_until = e->clock + 5;
+    CHECK(poll_at(e, 0) && r->keyed && e->f.ncw == 1, "keyed 10 s: waits for the unkey");
+    r->keyed_at = e->clock - r->cwid_every_s;
+    e->log[0] = 0;
+    CHECK(poll_at(e, 0) && !r->keyed && e->f.ncw == 2 && !r->sent_since_id, "keyed all along: ID before the unkey");
+    LOG_IS(e, "key0 K0 st mode0 cw st mode2");
 }
 
 /* done[]: the last RDOF_RPT_DONE stream ids. */
@@ -1756,8 +1784,8 @@ static void ed_timers(void)
     CHECK(poll_at(e, 3) && !r->keyed, "unkeyed");
 
     e = ed_cw(-1, 0, false, false);
-    e->r.last_id = 106.0; /* 900 s before the unkey at 1006 */
-    CHECK(poll_at(e, 6) && e->f.ncw == 1, "CW ID at 900 s");
+    e->r.last_id = 406.0; /* 600 s before the unkey at 1006 */
+    CHECK(poll_at(e, 6) && e->f.ncw == 1, "CW ID at 600 s");
 }
 
 /* The quiet time after the inbound (Q, R12.3) and the network's echo (R8.4) end at their times exactly; the
@@ -2127,6 +2155,7 @@ void test_repeater_edges(void)
     ed_transmit();
     ed_fault();
     ed_cwid();
+    ed_cwid_busy();
     ed_done_ring();
     ed_basics();
     ed_queues();

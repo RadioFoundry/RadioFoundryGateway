@@ -432,7 +432,7 @@ repeater in `mode: dcdm` (§1.6).
 | `RDOF_TXVR_IDS` | 16 | frequencies with a CW ID time | `txvr.h` |
 
 Settings defaults (`txvr.c:rdof_txvr_init`): `listen_s` 0.3, `clear_s` 2.0, `prebuffer` 6 (fixed; the settings file's default is the auto jitter buffer, below), `csbk_preambles` 2,
-`answer_s` 0.75, `answer_max_s` 5.0, `cwid_every_s` 900. Scan defaults (`rdof_scan_defaults`): `dwell_s` 0.45,
+`answer_s` 0.75, `answer_max_s` 5.0, `cwid_every_s` 600. Scan defaults (`rdof_scan_defaults`): `dwell_s` 0.45,
 `hang_s` 3.0.
 
 ### 5.2 Call state machine
@@ -540,7 +540,7 @@ BPTC(196,96) coded, data type CSBK, MS data sync.
 
 ### 5.7 CW ID
 
-After a call (`txvr.c:after_call`), if `cwid` is set and this frequency's last ID is `cwid_every_s` (900 s) old or
+After a call (`txvr.c:after_call`), if `cwid` is set and this frequency's last ID is `cwid_every_s` (600 s) old or
 never: wait until not transmitting (status every 100 ms, at most 150 polls = 15 s), SET_MODE idle, SEND_CWID,
 wait again, SET_MODE DMR. Last ID times are kept for 16 frequencies (the oldest slot reused).
 
