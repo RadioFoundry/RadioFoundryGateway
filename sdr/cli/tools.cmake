@@ -253,6 +253,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
                 add_test(NAME rdofradio_e2e_t3_hat_alone COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_alone.sh
                          $<TARGET_FILE_DIR:rdofradio>)
                 set_tests_properties(rdofradio_e2e_t3_hat_alone PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+                # the CW ID: the site paused for each, the modem's CW from idle, the site back on the air
+                add_test(NAME rdofradio_e2e_t3_hat_cwid COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_cwid.sh
+                         $<TARGET_FILE_DIR:rdofradio>)
+                set_tests_properties(rdofradio_e2e_t3_hat_cwid PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
                 # and the modem failing in the middle of a call: started over, silent, its port gone
                 add_test(NAME rdofradio_e2e_t3_hat_faults COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_faults.sh
                          $<TARGET_FILE_DIR:rdofradio>)

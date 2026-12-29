@@ -395,6 +395,23 @@ C_ACKU with the standard header (LB 1, PF 0, FID 0) whose CRC is right. The site
 - The weights are that board's. The cure is still a radio on frequency: section 6's `damaged` and `repaired` counts.
 - It takes about 4 million instructions at most, once per control slot (60 ms), outside the site's lock.
 
+### 3.9 The CW ID
+
+The TSCC carrier is keyed all the time, so a site that must identify in CW stops the carrier for each ID. It is
+optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_every_s` (default 600 s; config-v3.md).
+
+- Due `cwid_every_s` after the last ID, and at the start. The site sends it at the first time no channel has a call,
+  call hang or clear, no call is queued and none of the site's packets is going (`rdof_t3unit_quiet`). A bench job
+  that has the modem holds it off.
+- The site pauses as for a bench job (section 1): nothing written, `DMR_START 0`. The modem goes idle (`SET_MODE`
+  0), sends `SEND_CWID`, and is waited for until it stops transmitting (60 s at most). Then it is set up on the
+  site's carrier again and the site places its slots anew.
+- Radios on the site see the TSCC go for the length of the ID plus about a second. A radio hunting in that time may
+  move on to another site, as for any short gap.
+- A call that starts or runs on past the due time delays the ID. The longest delay is the call timer and its hang. To
+  identify within 10 minutes, set `cwid_every_s` lower by that much.
+- Only the site on an MMDVM modem sends a CW ID. A site on the SDR or on split halves with `cwid` set doesn't start.
+
 ## 4. The simulated modem
 
 `rdof_t3hatsim` is the stock modem as section 2.2 has it, for the host tests. Its time is the host's; a frame takes
@@ -512,6 +529,10 @@ Both are for measuring, not left on.
   Left keyed by another run, and its transmitter not running: on the air again. Radios off its frequency, above and
   below: their requests repaired and counted, a group call goes through; damaged past repair: counted.
   The host held up between reading its two clocks: a site on the air is left alone.
+- `host-tests/e2e_t3_hat_cwid.sh` (ctest `rdofradio_e2e_t3_hat_cwid`): a CW ID every 8 s on the modem alone (3.9);
+  each sent from idle with no NAK, the site on the air again after it, a group call across a due ID holding that ID
+  to the call's end. The simulated modem NAKs `SEND_CWID` unless idle and unkeyed, and reports transmitting while it
+  sends.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
   each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.
