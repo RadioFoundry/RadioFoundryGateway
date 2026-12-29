@@ -1280,6 +1280,9 @@ The call is an individual voice call on one payload channel, in aligned timing:
 - The line ends it (BYE): P_CLEAR.
 - The line's vocoder stops answering, or its registration is lost: the line is down for new calls (2 in 3.23.1);
   a call on the air goes on until either end clears it.
+- The network (MQTT or BrandMeister) going down ends what waits on it, but a phone call's other party is PSTNI, on
+  the line: a call ringing or being set up goes on. Test: `the_network_going_down_leaves_a_phone_call` (rust
+  t3phtests).
 - The web page's activity shows each step (`phone` entries in `/api/trunk`: dial, alerting, connect, failed, end,
   cancel). In last heard, PSTNI shows as "Phone".
 
@@ -1302,6 +1305,16 @@ A minimal SIP user agent (RFC 3261, UDP only):
 - Every request goes to `sip.server`: no DNS SRV, no Route sets, no TLS. NAT: `rport` in the Via; the SDP and
   Contact carry the host's own address. A site behind NAT needs the server to fix up media (most do) or a public
   address.
+- The UA talks to its server alone: a message from any other address is dropped unanswered (a scanner's INVITE
+  would ring the site's radios, a forged BYE end a call), and logged at the first and each hundredth. RTP is taken
+  from the SDP's address or the server's (one relaying the media). Test: `talks_to_its_server_alone` (rust sip).
+- The server and the vocoder are looked up on a thread of their own (a lookup can take seconds): the line starts
+  once both resolve, tried every 30 s until they do (a host that boots before its network is up), and looked up
+  again every 15 minutes; on a new address the line starts again on it once no call is in hand (dynamic DNS).
+- The dialed digits go in the Request-URI and the To as the URI's user part, `#` escaped (`%23`, RFC 3261 25.1),
+  so a feature code such as `*98#` reaches the server. Test: `places_a_call` (rust sip).
+- A canceled call whose INVITE's 487 never comes (lost) is given up after 32 s (timer B), so it can't hold its slot
+  for good. Test: `busy_and_cancel` (rust sip).
 - SDP (RFC 4566) offers and answers PCMU (0) and PCMA (8), `codec` first, and telephone-event (101). RTP (RFC 3550)
   from `rtp_port`, RTCP from the next port: a sender report every 5 s and a BYE at the end. RFC 4733 events in
   (DTMF for 3.23.2); none out.
@@ -1370,7 +1383,11 @@ What the client sends:
   FEC, interleave and scrambling in place (the burst's bits 0-107 and 156-263 joined; frame f is bits 72f to
   72f+71, the first in byte 0's high bit).
 - A control answer's fields each carry a status byte (READY, 0x39, has none); any status other than 0 puts the
-  client down. A request not answered within 3 s puts it down; it probes again.
+  client down. A request not answered within 3 s gets a probe (PRODID): an answer lost on UDP leaves one owed for
+  good, and a vocoder still there answers the probe and stays up; one that doesn't is down, probed again every 2 s.
+- The line counts the frames it sent to be coded, in order, and pairs each answer with the oldest. One not answered
+  in a second is taken as lost, so the answers after it go with their own frames and the count never fills. Test:
+  `rdofradio_e2e_t3_phone_lossy` (a third of the answers lost).
 - RATET and INIT go again at each call's start: a server may have forgotten a client gone quiet.
 - The client sends no PKT_CHANNEL0 field and no SAMPLES field. A server that wants them should take the one-byte
   forms: PKT_CHANNEL0 (0x40) with no value byte, per the manual's table 32, though its prose and tables 97 and 105

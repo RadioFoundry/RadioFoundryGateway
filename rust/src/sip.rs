@@ -311,6 +311,18 @@ impl W {
         self
     }
 
+    /// A URI's user part (RFC 3261 25.1): what it can't hold as it is, such as a dialed '#', escaped (%23).
+    pub fn user(&mut self, x: &[u8]) -> &mut Self {
+        for &c in x {
+            if c.is_ascii_alphanumeric() || b"-_.!~*'()&=+$,;?/".contains(&c) {
+                self.s(&[c]);
+            } else {
+                self.s(&[b'%', b"0123456789ABCDEF"[usize::from(c >> 4)], b"0123456789ABCDEF"[usize::from(c & 15)]]);
+            }
+        }
+        self
+    }
+
     pub fn hex(&mut self, v: u32) -> &mut Self {
         let d: [u8; 8] = core::array::from_fn(|i| HEX[(v >> (28 - 4 * i) & 15) as usize]);
         self.s(&d)
@@ -587,6 +599,7 @@ pub struct Ua {
     evs: [Option<Ev>; EVS],
     nev: usize,
     session: u32,
+    pub strangers: u32, // messages from an address not the server's: dropped
 }
 
 /// Where a message goes: (address, bytes).
@@ -613,6 +626,7 @@ impl Ua {
             evs: [None; EVS],
             nev: 0,
             session: 0,
+            strangers: 0,
         };
         let (a, b) = (u.rand(), u.rand());
         let mut w = W::new();
@@ -894,7 +908,7 @@ impl Ua {
         w.s(b";tag=").hex(t);
         set(&mut c.local, w.bytes());
         let mut w = W::new();
-        w.s(b"sip:").s(number).s(b"@").s(z(&self.acct.domain));
+        w.s(b"sip:").user(number).s(b"@").s(z(&self.acct.domain));
         set(&mut c.uri, w.bytes());
         set(&mut c.target, w.bytes());
         let mut r = W::new();
@@ -1074,7 +1088,10 @@ impl Ua {
             self.txs[c].on = false;
             self.calls[c] = Call::default();
         } else if method == b"CANCEL" && m.code >= 200 {
-            self.txs[c].on = false; // the INVITE's 487 ends it
+            // the INVITE's 487 (or a 200 too late) ends it: waited on no more than timer B, so one lost can't hold
+            // the slot for good; nothing sent again meanwhile
+            self.txs[c].next = i64::MAX;
+            self.txs[c].until = self.now + TX_FOR;
             if m.code >= 300 {
                 self.calls[c].bye_after = true; // too late to cancel: the 200 comes
             }
@@ -1238,6 +1255,11 @@ impl Ua {
     /// A datagram from the network.
     pub fn rx(&mut self, d: &[u8], from: Addr, now: i64, out: Send) {
         self.now = now;
+        if from.ip != self.acct.server.ip {
+            // the UA talks to its server alone: anyone else could ring the site's radios, or end a call
+            self.strangers += 1;
+            return;
+        }
         let Some(m) = Msg::parse(d) else { return };
         if !m.method.is_empty() {
             return self.request(&m, d, from, out);
@@ -1496,6 +1518,12 @@ m=audio 30000 RTP/AVP 8 0 96\r\na=rtpmap:96 telephone-event/8000\r\n";
         let m = Msg::parse(inv).unwrap();
         assert_eq!(m.uri, b"sip:5550123@sip.example.com");
         assert_eq!(sdp_media(m.body).unwrap().addr, Addr { ip: 0xC000_0264, port: 40000 });
+        // a feature code: '#' escaped in the URI and the To, '*' as it is
+        let mut u2 = Ua::new(acct(), 4);
+        let o2 = run(|o| assert_eq!(Some(0), u2.invite(b"*98#", b"", o)));
+        let m2 = Msg::parse(&o2[0]).unwrap();
+        assert_eq!(m2.uri, b"sip:*98%23@sip.example.com");
+        assert_eq!(m2.header(b"to").unwrap(), b"<sip:*98%23@sip.example.com>");
         // a proxy's challenge: ACKed, the INVITE again with credentials
         let chal = "Proxy-Authenticate: Digest realm=\"sip.example.com\", nonce=\"z\"\r\n";
         let out = run(|o| ua.rx(&resp(inv, "407 Proxy Authentication Required", chal, ""), SRV, 10, o));
@@ -1558,6 +1586,19 @@ To: {}\r\nCall-ID: {}\r\nCSeq: 1 BYE\r\n\r\n",
         assert_eq!(Msg::parse(&out[0]).unwrap().method, b"ACK");
         assert_eq!(ua.next_ev(), None);
         assert!(ua.idle());
+        // the same with the 487 lost: nothing sent again, and the slot free once timer B runs out
+        let out = run(|o| assert_eq!(Some(0), ua.invite(b"5550199", b"", o)));
+        let inv = out[0].clone();
+        run(|o| ua.rx(&resp(&inv, "180 Ringing", "", ""), SRV, 100, o));
+        assert_eq!(ua.next_ev(), Some(Ev::Ringing(0)));
+        let out = run(|o| ua.hangup(0, o));
+        run(|o| ua.rx(&resp(&out[0], "200 OK", "", ""), SRV, 110, o));
+        let again = run(|o| ua.tick(110 + TX_FOR - 10, o));
+        assert!(again.iter().all(|d| Msg::parse(d).unwrap().method == b"REGISTER"), "nothing of the call's sent again");
+        assert!(!ua.idle());
+        run(|o| ua.tick(110 + TX_FOR, o));
+        assert!(ua.idle(), "the slot free");
+        assert_eq!(ua.next_ev(), None);
     }
 
     fn invite_in(call_id: &str) -> std::string::String {
@@ -1611,6 +1652,22 @@ Content-Length: {}\r\n\r\n{body}",
         assert_eq!(param(b.header(b"to").unwrap(), b"tag"), Some(&b"caller"[..]));
         run(|o| ua.rx(&resp(&out[0], "200 OK", "", ""), SRV, 800, o));
         assert!(ua.idle());
+    }
+
+    /// An INVITE or a BYE from anywhere but the server: dropped, no answer, no call rung or ended.
+    #[test]
+    fn talks_to_its_server_alone() {
+        let mut ua = Ua::new(acct(), 11);
+        let stranger = Addr { ip: 0xC633_6407, port: 5060 };
+        assert!(run(|o| ua.rx(invite_in("x1").as_bytes(), stranger, 0, o)).is_empty());
+        assert_eq!((ua.next_ev(), ua.strangers), (None, 1));
+        run(|o| ua.rx(invite_in("in1").as_bytes(), SRV, 1, o));
+        assert!(matches!(ua.next_ev(), Some(Ev::Incoming { c: 0, .. })));
+        let bye = "BYE sip:site1@192.0.2.100:5062 SIP/2.0\r\nVia: SIP/2.0/UDP 198.51.100.7;branch=z9hG4bKb\r\n\
+From: <sip:5550100@sip.example.com>;tag=caller\r\nTo: <sip:1001@sip.example.com>\r\nCall-ID: in1\r\n\
+CSeq: 21 BYE\r\n\r\n";
+        assert!(run(|o| ua.rx(bye.as_bytes(), stranger, 2, o)).is_empty());
+        assert_eq!((ua.next_ev(), ua.strangers, ua.idle()), (None, 2, false), "the call still up");
     }
 
     /// An account taking two calls: two in, each in its slot with its own RTP port, the third busy; placing one

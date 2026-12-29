@@ -140,6 +140,30 @@ fn ms_dials_line_answers_ms_hangs_up() {
     assert_eq!(air.ms[0].status().calls_done, 1);
 }
 
+/// The network (MQTT or BrandMeister) goes down while the line rings: the call's other party is PSTNI, not the
+/// network, so it goes on and the MS is granted when the line answers.
+#[test]
+fn the_network_going_down_leaves_a_phone_call() {
+    let mut s = site_with(|_| {});
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    assert!(air.ms[0].dial(b"5550123", 1500, now));
+    air.run(5000, &mut log.f());
+    let e = log.phone_op(PH_DIAL).expect("PH_DIAL");
+    air.site.phone_progress(e.r#ref, LINE_RINGING, 0);
+    air.run(500, &mut log.f());
+    air.site.set_link(false);
+    air.run(500, &mut log.f());
+    assert!(log.phone_op(PH_CANCEL).is_none() && log.phone_op(PH_END).is_none(), "the line not told to hang up");
+    air.site.phone_progress(e.r#ref, LINE_ANSWERED, 0);
+    air.run(600, &mut log.f());
+    assert!(log.phone_op(PH_CONNECT).is_some_and(|c| c.r#ref == e.r#ref), "PH_CONNECT");
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "the MS on its call");
+}
+
 /// A phone call's channel stays up past hang time with no one talking; the line's end clears it.
 #[test]
 fn line_hangs_up_a_quiet_call() {

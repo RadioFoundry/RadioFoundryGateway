@@ -91,8 +91,12 @@ static struct {
     /* the records file in --state-dir (tier3.md 6.2): the change it holds, and when the next is written */
     uint32_t rec_gen;
     int64_t rec_due;
-    /* phone calls' line (tier3.md 3.23): its sockets (RDOF_T3PHONE_SOCK_*) */
-    bool ph_on;
+    /* phone calls' line (tier3.md 3.23): its sockets (RDOF_T3PHONE_SOCK_*); its settings, wanted, and the addresses
+       it runs on, resolved again at ph_next (ph_tick) */
+    bool ph_on, ph_want, ph_said;
+    rdof_t3phone_cfg_t ph_cfg;
+    uint32_t ph_server_ip, ph_vocoder_ip;
+    int64_t ph_next;
     int ph_sock[RDOF_T3PHONE_SOCKS]; /* -1: not open (ph_stop at start sets them) */
 } T = {.mu = PTHREAD_MUTEX_INITIALIZER};
 
@@ -329,16 +333,36 @@ static void ph_stop(void)
     T.ph_on = false;
 }
 
-/* The line: its server and vocoder resolved, our address toward the server, the sockets bound. Not started: said,
-   and the site refuses phone calls (its line is down). */
-static void ph_start(const rdof_t3phone_cfg_t *pc)
+/* The line's server and vocoder resolved on a thread of their own: a lookup can take seconds, and the loop holds the
+   site meanwhile. */
+static struct {
+    pthread_mutex_t mu;
+    bool busy, done;
+    char server[64], vocoder[64];
+    uint32_t server_ip, vocoder_ip;
+} PR = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static void *ph_resolver(void *arg)
 {
-    rdof_t3phone_cfg_t c = *pc;
-    c.server_ip = ph_resolve(c.server), c.vocoder_ip = ph_resolve(c.vocoder);
-    if (!c.server_ip || !c.vocoder_ip) {
-        tsay("phone: %s doesn't resolve: phone calls refused", !c.server_ip ? c.server : c.vocoder);
-        return;
-    }
+    char s[64], v[64];
+    pthread_mutex_lock(&PR.mu);
+    memcpy(s, PR.server, sizeof s), memcpy(v, PR.vocoder, sizeof v);
+    pthread_mutex_unlock(&PR.mu);
+    const uint32_t si = ph_resolve(s), vi = ph_resolve(v);
+    pthread_mutex_lock(&PR.mu);
+    PR.server_ip = si, PR.vocoder_ip = vi;
+    PR.done = true, PR.busy = false;
+    pthread_mutex_unlock(&PR.mu);
+    return NULL;
+}
+
+/* The line on these addresses: our address toward the server, the sockets bound. Not started: said, and the site
+   refuses phone calls (its line is down). */
+static void ph_open(uint32_t server_ip, uint32_t vocoder_ip)
+{
+    rdof_t3phone_cfg_t c = T.ph_cfg;
+    c.server_ip = server_ip, c.vocoder_ip = vocoder_ip;
+    T.ph_server_ip = server_ip, T.ph_vocoder_ip = vocoder_ip;
     const int probe = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(c.port), .sin_addr.s_addr = htonl(c.server_ip)},
                        me;
@@ -366,6 +390,59 @@ static void ph_start(const rdof_t3phone_cfg_t *pc)
     if (!rdof_t3unit_phone(T.u, &c)) {
         tsay("phone: the line didn't start: phone calls refused");
         ph_stop();
+    }
+}
+
+#define PH_RETRY_MS 30000     /* a name that didn't resolve: tried again */
+#define PH_REFRESH_MS 900000  /* the line's addresses looked up again: a server on dynamic DNS moves */
+
+/* the loop's, T.mu held: the addresses looked up when due; the line started on them, or again on new ones when it
+   has no call in hand */
+static void ph_tick(int64_t now_ms)
+{
+    if (!T.ph_want)
+        return;
+    pthread_mutex_lock(&PR.mu);
+    const bool done = PR.done;
+    const uint32_t si = PR.server_ip, vi = PR.vocoder_ip;
+    PR.done = false;
+    pthread_mutex_unlock(&PR.mu);
+    if (done) {
+        const bool moved = T.ph_on && si && vi && (si != T.ph_server_ip || vi != T.ph_vocoder_ip);
+        if (!si || !vi) {
+            if (!T.ph_on && !T.ph_said)
+                tsay("phone: %s doesn't resolve: phone calls refused; trying again every %d s",
+                     !si ? T.ph_cfg.server : T.ph_cfg.vocoder, PH_RETRY_MS / 1000);
+            T.ph_said = true;
+        } else if (!T.ph_on || (moved && rdof_t3unit_phone_idle(T.u))) {
+            if (moved)
+                tsay("phone: %s or %s resolves to a new address: the line started again", T.ph_cfg.server,
+                     T.ph_cfg.vocoder);
+            ph_stop();
+            ph_open(si, vi);
+            T.ph_said = false;
+        }
+        T.ph_next = now_ms + (T.ph_on && !moved ? PH_REFRESH_MS : PH_RETRY_MS);
+    }
+    pthread_mutex_lock(&PR.mu);
+    const bool start = !PR.busy && !PR.done && now_ms >= T.ph_next;
+    if (start) {
+        PR.busy = true;
+        snprintf(PR.server, sizeof PR.server, "%s", T.ph_cfg.server);
+        snprintf(PR.vocoder, sizeof PR.vocoder, "%s", T.ph_cfg.vocoder);
+    }
+    pthread_mutex_unlock(&PR.mu);
+    if (!start)
+        return;
+    T.ph_next = INT64_MAX; /* set again when it answers */
+    pthread_t th;
+    if (pthread_create(&th, NULL, ph_resolver, NULL) == 0)
+        pthread_detach(th);
+    else {
+        pthread_mutex_lock(&PR.mu);
+        PR.busy = false;
+        pthread_mutex_unlock(&PR.mu);
+        T.ph_next = now_ms + PH_RETRY_MS;
     }
 }
 
@@ -796,8 +873,8 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
     }
     rdof_t3unit_set_now(T.u, wall_ms());
     records_load();
-    if (t->phone.on)
-        ph_start(&t->phone);
+    if (t->phone.on) /* started once its addresses resolve (ph_tick) */
+        T.ph_cfg = t->phone, T.ph_want = true, T.ph_said = false, T.ph_next = 0;
     cache_load();
     if (c->has_ipgw && c->ipgw.on && !rdofgw_on() && !rdofgw_start(&c->ipgw, t3_gw_send, NULL))
         tsay("ip gateway: no memory: packet data to the site goes unanswered");
@@ -1052,6 +1129,7 @@ static void poll_locked(int64_t now_ms)
     }
     bm_statics_tick(now_ms);
     standby_tick();
+    ph_tick(now_ms);
     ph_poll();
     rdof_t3unit_tick(T.u, now_ms);
     records_tick(now_ms, false);
@@ -1066,6 +1144,7 @@ static void stop_common(void)
         pthread_mutex_unlock(&T.mu);
         records_flush();
     }
+    T.ph_want = false;
     ph_stop();
     if (T.bm_on) {
         pthread_mutex_lock(&T.mu); /* the web publisher reads the peer */
