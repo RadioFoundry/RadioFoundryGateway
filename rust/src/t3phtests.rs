@@ -364,7 +364,8 @@ fn two_calls_on_the_line() {
     assert!(log.phone_op(PH_DIAL).is_none());
     // one ends: the third gets through
     air.site.phone_end(refs[0]);
-    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE));
+    // it talks (20 s) deaf to the P_CLEARs, and hears the ones after its terminator (6.6.2.3.1.6 c)
+    assert!(air.until(20_000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE));
     let now = air.now();
     assert!(air.ms[2].dial(b"5550124", 2000, now));
     log.0.clear();
@@ -438,11 +439,12 @@ fn refused_without_a_line_and_cancel() {
     assert_eq!(c.r#ref, e.r#ref);
 }
 
-/// The CallTimer_Parms carries T_MS-LINE_TIMER when the site has phone calls (table 7.70), and the call ends on it.
+/// The CallTimer_Parms carries T_MS-LINE_TIMER (table 7.70), and the call ends on it (6.6.2.3.1.6 a).
 #[test]
 fn line_timer() {
-    let b = crate::t3site::call_timers(true, 3, 0x1234, 300_000, 180_000, 60_000);
-    assert_ne!(b.parms2 & 0xFFF, 0, "T_MS-LINE_TIMER set");
+    let t = crate::t3site::CallTimers { emergency_ms: 300_000, packet_ms: 300_000, call_ms: 180_000, line_ms: 60_000 };
+    let b = crate::t3site::call_timers(true, 3, 0x1234, &t);
+    assert_eq!(crate::t3site::call_timers_of(&b)[3], Some(60), "T_MS-LINE_TIMER set");
     let mut s = site_with(|c| c.line_ms = 3000);
     let mut log = Log::default();
     let mut air = Air::new(&mut s, [ms(1001)], T0);

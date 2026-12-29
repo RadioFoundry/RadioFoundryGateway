@@ -107,8 +107,9 @@ typedef struct {
     uint32_t ack_gap_ms; /* with ack_first: the grant no sooner than this after the C_ACKD goes out */
     uint8_t phone;       /* 1: calls to and from the PSTN gateway (tier3.md 3.23); 0 refused */
     uint8_t pad3[3];
-    uint32_t line_ms;    /* T_MS-LINE_TIMER: a phone call's call timer; 0 the MS's own */
+    uint32_t line_ms;    /* T_MS-LINE_TIMER: a phone call's call timer; 0 infinity */
     uint32_t ring_ms;    /* how long an MS's phone call waits for the line to answer */
+    uint32_t packet_ms;  /* T_PACKET_TIMER: a packet data channel's call timer; 0 infinity */
 } rdof_t3_cfg_t;
 
 #define RDOF_T3_AUTH_OFF 0          /* none */

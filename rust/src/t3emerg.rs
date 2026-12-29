@@ -32,13 +32,14 @@ impl Site {
         self.cfg.preempt != 0 && svc & SO_EMERGENCY != 0
     }
 
-    /// An emergency request for a talkgroup whose call is open: the call becomes an emergency call, with the
-    /// emergency call timer from its start, and its grants carry the Emergency flag.
+    /// An emergency request for a talkgroup whose call is open: the call becomes an emergency call and its grants
+    /// carry the Emergency flag. Its call timer stays the one it started with: an MS fixes its timer at its grant,
+    /// and one already in the call takes the emergency grant as the same call (6.6.2.3.2.4), so the parties' timers
+    /// and the site's end together; a late entrant gets the time left (6.6.2.4.2).
     pub(super) fn emergency_upgrade(&mut self, ch: usize) {
         let c = &mut self.chans[ch];
         if c.flags & F_EMERGENCY == 0 {
             c.flags |= F_EMERGENCY;
-            c.call_end_ms = c.since_ms + self.cfg.emergency_call_ms as i64;
             c.preempt = false;
         }
     }
@@ -84,7 +85,7 @@ impl Site {
         }
         let waiting = self.pend.iter().filter(|p| p.used && p.state == P_QUEUED && p.svc & SO_EMERGENCY != 0).count()
             + self.net.iter().filter(|n| n.used && n.emergency).count();
-        let going = self.chans.iter().filter(|c| (c.r#use == USE_CLEAR && !c.held) || (c.preempt && Self::live(c))).count();
+        let going = (0..CHANNELS).filter(|&i| self.clearing_soon(i) || (self.chans[i].preempt && Self::live(&self.chans[i]))).count();
         if waiting == 0 {
             for c in self.chans.iter_mut().filter(|c| c.preempt && Self::live(c)) {
                 c.preempt = false; // nothing waits any more: the call goes on
