@@ -991,10 +991,14 @@ static void dm_out(void *ctx, const uint8_t *pkt, size_t len)
     DM.src[DM.n] = x.src, DM.dst[DM.n] = x.dst, DM.slot[DM.n] = x.slot, DM.sid[DM.n] = sid, DM.n++;
 }
 
+static int DM_UNPLAYED, DM_STATIC; /* the master's answers to the site's TG 4000 not played; statics found */
+
 static void dm_log(void *ctx, const char *text)
 {
     if (getenv("RDOF_TEST_VERBOSE"))
         printf("[bm] %s\n", text);
+    DM_UNPLAYED += strstr(text, "the master's answer to the site's TG 4000, not played") != NULL;
+    DM_STATIC += strstr(text, "at the master: dropping the site's dynamic") != NULL;
 }
 
 static int dm_keyed(uint32_t tg, uint32_t *src) /* key-ups on tg; src: the last one's source */
@@ -1016,6 +1020,16 @@ static void dm_down(rdof_t3unit_t *u, uint32_t sid, uint32_t tg, int slot)
     rdof_dmrd_packet(0, 3199999, tg, 0, slot, true, 1, 0, sid, burst, 0, 0, pkt);
     rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
     rdof_dmrd_packet(1, 3199999, tg, 0, slot, true, 2, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+}
+
+/* a private call down from the master, src to dst on slot: its header, then its terminator */
+static void dm_down_private(rdof_t3unit_t *u, uint32_t sid, uint32_t src, uint32_t dst, int slot)
+{
+    uint8_t burst[RDOF_BURST_BYTES] = {0}, pkt[RDOF_DMRD_LEN];
+    rdof_dmrd_packet(0, src, dst, 0, slot, false, 1, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+    rdof_dmrd_packet(1, src, dst, 0, slot, false, 2, 0, sid, burst, 0, 0, pkt);
     rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
 }
 
@@ -1084,6 +1098,9 @@ static void test_bm_statics(void)
         rdof_t3ms_status(ms[i], &st);
         CHECK(st.registered, "BM: MS %d registered", i);
     }
+    /* a radio's call on 94 meanwhile isn't sent either: a slot of its own choosing could double a static */
+    rdof_t3ms_do(ms[1], RDOF_T3MS_DO_GROUP, 94, 2000, 0, T0 + k * 30);
+    bm_run(u, &sim, &k, 4000);
     CHECK(!dm_keyed(93, NULL) && !dm_keyed(94, NULL), "BM: nothing keyed while the statics are read (93 %d, 94 %d)",
           dm_keyed(93, NULL), dm_keyed(94, NULL));
     const char *prof = "{\"staticSubscriptions\":[{\"talkgroup\":\"93\",\"slot\":\"1\"}]}";
@@ -1138,6 +1155,28 @@ static void test_bm_statics(void)
     CHECK(dm_keyed(96, NULL) >= 2, "BM: 96, a dynamic, renewed (%d)", dm_keyed(96, NULL));
     bm_close(u, mem, ms);
 
+    /* the same while a radio talks on 95 the whole time: its call keeps the site's key-up fresh, and the static on the
+       other slot is still found */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 95, 96, false, false);
+    bm_run(u, &sim, &k, 4000);
+    s95 = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 95)
+            s95 = DM.slot[i];
+    DM_STATIC = 0;
+    rdof_t3ms_do(ms[0], RDOF_T3MS_DO_GROUP, 95, 20000, 0, T0 + k * 30);
+    bm_run(u, &sim, &k, 2000);
+    CHECK(DM_STATIC == 0 && dm_keyed(95, &src) == 2 && src == 3100500, "BM: 95's call up (%d key-ups, from %u)",
+          dm_keyed(95, NULL), src);
+    for (int i = 0; i < 6; i++) {
+        dm_down(u, 0x5160000u + (uint32_t)i, 95, 3 - s95);
+        bm_run(u, &sim, &k, 2000);
+    }
+    CHECK(s95 && DM_STATIC == 1, "BM: 95 static on slot %d found during a call up on %d (%d)", 3 - s95, s95,
+          DM_STATIC);
+    bm_close(u, mem, ms);
+
     /* a talkgroup static on both slots: calls down on either aren't a stray dynamic (no TG 4000); clusters and
        autoStatic count as statics too, timed subscriptions (only in their window) don't */
     k = 0;
@@ -1154,11 +1193,56 @@ static void test_bm_statics(void)
     CHECK(!dm_keyed(4000, NULL) && !dm_keyed(97, NULL) && !dm_keyed(98, NULL),
           "BM: no TG 4000 for a static on both slots, 97 and 98 never keyed (4000 %d, 97 %d, 98 %d)",
           dm_keyed(4000, NULL), dm_keyed(97, NULL), dm_keyed(98, NULL));
+    /* a radio's call on 97 while 98 comes down on slot 1: up on slot 2, 97's other static */
+    rdof_t3ms_do(ms[0], RDOF_T3MS_DO_GROUP, 97, 2000, 0, T0 + k * 30);
+    for (int i = 0; i < 12; i++) {
+        uint8_t burst[RDOF_BURST_BYTES] = {0}, pkt[RDOF_DMRD_LEN];
+        rdof_dmrd_packet(i, 3199999, 98, 0, 1, true, 1, 0, 0x5171000u, burst, 0, 0, pkt);
+        rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+        bm_run(u, &sim, &k, 300);
+    }
+    int s97 = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 97)
+            s97 = DM.slot[i];
+    CHECK(s97 == 2, "BM: 97, static on both, up on slot 2 while slot 1 is busy (%d)", s97);
+    bm_close(u, mem, ms);
+    /* the site's TG 4000 (a dynamic doubling a pinned talkgroup): the master's answer to it isn't played, once; the
+       radio's own TG 4000 soon after gets its answer */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 97, 98, true, false);
+    CHECK(rdof_t3unit_bm_pin(u, 77, 1), "BM: 77 pinned to slot 1");
+    bm_run(u, &sim, &k, 4000);
+    DM_UNPLAYED = 0;
+    dm_down(u, 0x5177000u, 77, 2);
+    bm_run(u, &sim, &k, 2000);
+    int u4000 = -1;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 4000)
+            u4000 = i;
+    CHECK(u4000 >= 0 && DM.slot[u4000] == 2, "BM: the site's TG 4000 on slot 2");
+    const uint32_t un = u4000 >= 0 ? DM.src[u4000] : 0;
+    dm_down_private(u, 0x5178000u, 4000, un, 2);
+    bm_run(u, &sim, &k, 1000);
+    CHECK(DM_UNPLAYED == 1, "BM: the master's answer to the site's TG 4000 not played (%d)", DM_UNPLAYED);
+    const int who = un == 3100500 ? 0 : 1;
+    rdof_t3ms_do(ms[who], RDOF_T3MS_DO_GROUP, 4000, 1000, 0, T0 + k * 30);
+    bm_run(u, &sim, &k, 3000);
+    CHECK(dm_keyed(4000, NULL) == 2, "BM: the radio's own TG 4000 up (%d)", dm_keyed(4000, NULL));
+    dm_down_private(u, 0x5179000u, 4000, un, 2);
+    bm_run(u, &sim, &k, 1000);
+    CHECK(DM_UNPLAYED == 1, "BM: the answer to the radio's own TG 4000 played (%d not)", DM_UNPLAYED);
     bm_close(u, mem, ms);
     const char *none = "{\"autoStatic\":null,\"staticSubscriptions\":[],\"clusters\":[]}";
     u = bm_site(&mem, ms, &sim, 97, 98, true, false);
     CHECK(rdof_t3unit_bm_statics(u, none, strlen(none)) == 0, "BM: an empty profile");
     CHECK(rdof_t3unit_bm_statics(u, "{\"clusters\":[]}", 15) == -1, "BM: not a profile");
+    /* objects that hold arrays and objects of their own, and brackets in strings: every static read, and only an
+       object's own talkgroup and slot */
+    const char *nest = "{\"staticSubscriptions\":[{\"talkgroup\":91,\"slot\":1,\"tags\":[1,2],\"x\":\"a]}\"},"
+                       "{\"by\":{\"talkgroup\":5,\"slot\":2},\"talkgroup\":92,\"slot\":2}],"
+                       "\"clusters\":[{\"talkgroup\":93,\"members\":[{\"id\":1}],\"slot\":1}]}";
+    CHECK(rdof_t3unit_bm_statics(u, nest, strlen(nest)) == 3, "BM: 3 statics in nested objects");
     bm_close(u, mem, ms);
 }
 

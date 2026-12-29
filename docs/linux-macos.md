@@ -173,7 +173,8 @@ A `tier3` app in the settings file makes `rdofradio` a DMR Tier III trunked site
 - `--state-dir DIR` keeps the site's registrations through a restart (`<node>.records.json`) and its cache of settings from the
   network's manager. With no network it's the only place the registrations are kept: `--state-dir /tmp/rdofradio`
   keeps them until the host reboots. rdofradio makes the directory (mode 0700); one already there is used only when
-  it's the service user's and no one else can write in it (made 0700 if only its group could); never `/tmp` itself.
+  no one but the service user and root can write in it (one of the service user's made 0700 if only its group
+  could; a link is followed); never `/tmp` itself.
 - `--config FILE --sim-air N` runs the site with no radio: N simulated radios on a simulated air. `--air-ms N` adds
   N simulated radios beside the real ones on a device.
 - It needs cargo: a build with `-DRDOF_TIER3=OFF`, or without cargo, has no trunked site.

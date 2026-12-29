@@ -4,8 +4,8 @@
 # No RF, no network: a trunked site with --state-dir keeps its registrations through a restart (tier3.md 6.2). Two
 # simulated MSs register and the site writes its <node>.records.json; the site restarts with a third MS and reads the
 # two back, with their registration times, leaving out a record that has expired and a line that isn't one. A
-# directory of its own only its group can write in is made 0700 and used; one anyone can write in (as /tmp), or a
-# link, isn't. Two sites in one directory each keep their own file.
+# directory of its own only its group can write in is made 0700 and used, a link to one of its own too; one anyone
+# can write in (as /tmp), or a link to it, isn't. Two sites in one directory each keep their own file.
 #
 #   sh host-tests/e2e_t3_records.sh <dir with rdofradio>
 set -u
@@ -66,10 +66,22 @@ sed 's/"name": "t3rec"/"name": "t3other"/' "$D/site.json" > "$D/other.json"
 grep -q '"id":4000001,' "$S/t3other.records.json" 2>/dev/null || { echo "FAIL: the other site's own file"; fail=1; }
 grep -q '"id":4000001,' "$S/t3rec.records.json" && { echo "FAIL: the other site's radio in this one's file"; fail=1; }
 grep -q "registrations from $S/t3rec" "$D/other.log" && { echo "FAIL: the other site read this one's"; fail=1; }
-# a link to a directory: not used, nothing written through it
+# a link to a directory of its own: used; one to a directory anyone can write in: not used
 ln -s "$S" "$D/link"
-"$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000003 --state-dir "$D/link" --seconds 3 > "$D/link.log" 2>&1
-grep -q "state-dir $D/link: not a directory of this user's" "$D/link.log" || { echo "FAIL: the link not refused"; fail=1; }
-grep -q '"id":3000003,' "$S/t3rec.records.json" && { echo "FAIL: written through the link"; fail=1; }
+"$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000003 --state-dir "$D/link" --seconds 4 \
+    > "$D/link.log" 2>&1
+grep -q '"id":3000003,' "$S/t3rec.records.json" || { echo "FAIL: the link to its own directory not used"; fail=1; }
+ln -s "$D/shared" "$D/link2"
+"$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000005 --state-dir "$D/link2" --seconds 3 \
+    > "$D/link2.log" 2>&1
+grep -q "state-dir $D/link2: a directory anyone can write in; nothing kept" "$D/link2.log" ||
+    { echo "FAIL: the link to shared not refused"; fail=1; }
+ls "$D/shared" | grep -q . && { echo "FAIL: written in shared through the link"; fail=1; }
+# a file in place of a directory: not used
+: > "$D/afile"
+"$BIN/rdofradio" --config "$D/site.json" --sim-air 1 --sim-id 3000006 --state-dir "$D/afile" --seconds 3 \
+    > "$D/afile.log" 2>&1
+grep -q "state-dir $D/afile: not a directory of this user's or root's" "$D/afile.log" ||
+    { echo "FAIL: a file not refused"; fail=1; }
 [ $fail = 0 ] && echo "a site's registrations through a restart: all passed" ||
     { cat "$D/a.log" "$D/b.log" "$D/open.log"; exit 1; }
