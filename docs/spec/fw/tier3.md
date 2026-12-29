@@ -1302,13 +1302,15 @@ records and `cmd/res`) and nothing under another node.
 - Written on every change, and at most once a minute for a refresh; deleted (empty retained) on de-registration,
   expiry, Reg_Denied after a policy change, or when `where/{id}` names another node with a newer time.
 - On a restart the site reads its own records back (the broker keeps them) and serves those MSs at once.
-- With `--state-dir DIR`, rdofradio also keeps them in `DIR/records.json`: the same JSON, one record a line, rewritten
-  (a temporary file, then renamed) a second after a record changes and when the site stops. At start the site reads
-  them back, leaving out the expired ones, before the broker's. So a site with no network keeps its registrations
-  through a restart; a directory on a RAM file system (`/tmp`) keeps them until the host reboots. The directory must
-  be the service user's: one that's a link or another user's isn't used (nothing kept); one others can write in is
-  made 0700. The files in it are opened without following links. A record keeps
-  when its MS registered (`reg`); one without it shows its last heard time instead.
+- With `--state-dir DIR`, rdofradio also keeps them in `DIR/<node>.records.json` (the site's name: two sites can
+  share a directory): the same JSON, one record a line, rewritten (a temporary file, then renamed, by a thread of its
+  own so a slow card never holds the site) a second after a record changes and when the site stops. At start the
+  site reads them back, leaving out the expired ones, before the broker's. So a site with no network keeps its
+  registrations through a restart; a directory on a RAM file system (under `/tmp`) keeps them until the host
+  reboots. The directory must be the service user's: one that's a link or another user's isn't used (nothing kept),
+  nor one anyone can write in or with the sticky bit (`/tmp` itself), which is left as it is; one only its group can
+  write in is made 0700. The files in it are opened without following links. A record keeps when its MS registered
+  (`reg`); one without it shows its last heard time instead.
 
 The router treats a record as a sighting with `source: "reg"`, at the record's time, that doesn't expire before
 `exp`. A newer sighting anywhere (registration or heard traffic) wins; ties go to the registration.
@@ -1968,7 +1970,7 @@ burst's family, CC, slot and position), not through the modem's 34-byte DMR_DATA
   carrier A's modem and 0.6 ms for carrier B's with the sum, 2.4 and 2.9% of real time; at 384 kS/s 0.46 and 0.57 ms,
   4.3 and 5.4%. A Zynq-7010's A9 at 667 MHz is several times slower; not yet measured there.
 - `--state-dir DIR` (made if missing, mode 0700): the `cfg` cache (`cfg-cache.json`, one document a line, rewritten on each
-  change) and the registration records (`records.json`, 5.3).
+  change) and the registration records (`<node>.records.json`, 5.3).
 - `--sim-air N`: no SDR, no split radio: the Tier III unit runs against the MS simulator (`rdof/t3sim.h`, in Rust
   `rust/src/t3sim.rs`: N radios, `--sim-id`, `--sim-tg`, `--sim-talk S`, timed actions from `--sim-script FILE`),
   through the full burst path (the simulator's PDUs are built into bursts and parsed back), with real mqtt-net, slot
