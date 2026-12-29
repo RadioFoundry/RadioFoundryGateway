@@ -1222,7 +1222,9 @@ static int queue_lead(rdof_sdrmodem_t *m, int64_t pos, int n)
     if (m->lead_hdr > pos + n + two)
         return 0;
     int cach_k;
-    const unsigned flags = rdof_keylead_header(l, &cach_k);
+    unsigned flags = rdof_keylead_header(l, &cach_k);
+    if (m->sx_hold)
+        flags &= ~(unsigned)RDOF_MOD_RAMP_DOWN; /* the held key goes on from the header's end, no gap */
     uint8_t c3[3];
     if (cach_k >= 0)
         rdof_sdrmodem_cach(m, cach_k, c3);
@@ -1244,6 +1246,10 @@ static int queue_lead(rdof_sdrmodem_t *m, int64_t pos, int n)
     m->tx_bursts++;
     m->lead_i = -1;
     m->lead.kind = RDOF_LEAD_NONE;
+    if (m->sx_hold) { /* the header is the held call's slot 0 */
+        const int64_t cach = rdof_mod_samples(&m->mod, CACH_SYMBOLS);
+        m->sx_base = m->lead_hdr - cach, m->sx_k = 1, m->sx_last = 0, m->sx_on = true;
+    }
     return 1;
 }
 #endif
@@ -1315,6 +1321,10 @@ static bool queue_simplex_held(rdof_sdrmodem_t *m, int64_t pos, int n)
 static void queue_simplex(rdof_sdrmodem_t *m, int64_t pos, int n)
 {
     const int64_t lead = rdof_mod_samples(&m->mod, LEAD_SYMBOLS), two = 2 * rdof_mod_slot_samples(&m->mod);
+#if RDOF_SDRMODEM_LEAD
+    if (m->lead_i >= 0 && (!m->qn[1] || !m->q[1][m->qh[1]].lead)) /* its burst was dropped (an abort) */
+        m->lead_i = -1, m->lead.kind = RDOF_LEAD_NONE;
+#endif
     if (m->sx_hold && (m->sx_on || !m->qn[1]
 #if RDOF_SDRMODEM_LEAD
                        || !m->q[1][m->qh[1]].lead
@@ -1323,15 +1333,15 @@ static void queue_simplex(rdof_sdrmodem_t *m, int64_t pos, int n)
         queue_simplex_held(m, pos, n);
         return;
     }
-#if RDOF_SDRMODEM_LEAD
-    if (m->lead_i >= 0 && (!m->qn[1] || !m->q[1][m->qh[1]].lead)) /* its burst was dropped (an abort) */
-        m->lead_i = -1, m->lead.kind = RDOF_LEAD_NONE;
-#endif
     while (m->qn[1]) {
 #if RDOF_SDRMODEM_LEAD
         if (m->q[1][m->qh[1]].lead) {
             if (!queue_lead(m, pos, n))
                 break;
+            if (m->sx_on) {
+                queue_simplex_held(m, pos, n);
+                return;
+            }
             continue;
         }
 #endif

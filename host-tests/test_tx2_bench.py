@@ -101,16 +101,17 @@ def keyed(path):
         elif not on and start is not None:
             spans.append((start / 100, i / 100))
             start = None
-    # the duplex calibration's 20 ms pulses (the sim never hears them, so they repeat while no job has the
-    # transmitter) aren't keys
-    spans = [(s, e) for s, e in spans if e - s > 0.05]
-    # a loaded host's sim runs dry for tens of ms (zeros in the file): one key, the keys being 0.3 s or more apart
+    # one key: a loaded host's sim runs dry for tens of ms (zeros in the file), and a call as a radio keys has a carrier
+    # per 30 ms burst, 60 ms apart; the keys are 0.3 s or more apart
     merged = []
     for s, e in spans:
         if merged and s - merged[-1][1] < 0.15:
             merged[-1] = (merged[-1][0], e)
         else:
             merged.append((s, e))
+    # the duplex calibration's 20 ms pulses (the sim never hears them, so they repeat while no job has the
+    # transmitter) aren't keys
+    merged = [(s, e) for s, e in merged if e - s > 0.05]
     return merged, len(x) // 2
 
 

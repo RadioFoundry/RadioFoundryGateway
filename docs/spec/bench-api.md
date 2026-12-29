@@ -806,7 +806,8 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   `ts1`, `ts2`: voice bursts sent; `late`). The log has a line a call (its slot, from, to, bursts, first slot).
 - `family` on `voice`, `csbk` and `data` (`ms`, `bs`, `ts1`, `ts2`), a voice job's `headers`, `terminators` and
   `late` go out as asked: every job takes the raw SDR modem (a roamer's parked, given back after). `outbound` is BS
-  only.
+  only. On rdofradio's SDR modem in DMO, `bs` holds one carrier through a call and the others key each burst on its
+  own, as a radio does; a `raw` job follows its first burst with a sync (none: one carrier).
 - A carrier offset, for a receiver's bit errors against frequency error: `offset_hz` (`--offset-hz`, ±2500 Hz at
   most, so a 12.5 kHz channel's signal stays inside it) sends a `voice`, `csbk` or `data` job's bursts that far
   from `freq`; the claim, the lease and the plan check stay on `freq`. `offset_sweep` (`--offset-sweep FROM:TO:STEP`,
@@ -828,7 +829,8 @@ tool's own `ambe` (its bytes come as `ambe_hex`), `port` and `verbose` pass.
   job's `cc`) in the job's `family`: `bs` on both slots every 30 ms with the CACH, as `outbound` sends (the header
   follows on TS1 with its own CACH); `ms`, `ts1`, `ts2` one in the call's slot every 60 ms, each keyed on its own as a
   radio keys each burst. The header follows the lead's end with no gap; the rest of the call goes as without a lead
-  (on the SDR modem in DMO each burst is its own key-up). The lead as sent is `lead_ms` rounded to a symbol
+  (on rdofradio's SDR modem in DMO a `bs` call stays on one carrier from its header on; in the other families each
+  burst is its own key-up). The lead as sent is `lead_ms` rounded to a symbol
   (carrier), 30 ms (`bs` idle) or 60 ms (idle in one slot). `lead_ms` 0: the header is the key-up's first burst, as
   without a lead. With `calls` above 1 each call gets the lead: each call is its own key-up, `gap_ms` (120) after the
   last one's bursts went out. Leaving both out is the job as before. Refused before anything keys: `lead` without
@@ -1727,8 +1729,8 @@ two modes (`mode`):
   unconfirmed rate 1/2 packet (SAP 4, MS data sync, TTL less one), after `preambles` data preamble CSBKs (0, the
   default, to 16: a radio saving its battery wakes on them, and a key-up's start loses them, not the header), from
   `id` (9999999 when 0), on
-  `freq` at `cc` and the arm's power, one key-up each (`tx_open` as built, as a `raw` job's), at most 2 a second
-  (`down_pps`). A radio heard on `freq` lately gets its packet with the color code it was heard with. A packet
+  `freq` at `cc` and the arm's power, one key-up each, on one carrier (`tx_open` as built, as a `raw` job's), at
+  most 2 a second (`down_pps`). A radio heard on `freq` lately gets its packet with the color code it was heard with. A packet
   waits for the modem behind any running or queued job (2 s at most: then dropped, `tx.waited_out`), and jobs wait
   for its key-up. There is no listen-before-talk: the leases and the session are the bound.
 - **Up:** data packets heard on `freq`'s channel (any destination) are put together, checked and sent on as whole

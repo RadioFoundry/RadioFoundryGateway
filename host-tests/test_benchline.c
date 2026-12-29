@@ -22,6 +22,7 @@
 #include "rdof/benchline.h"
 #include "fake_chs.h"
 #include "rdof/benchnet.h"
+#include "rdof/duplex.h"
 #include "rdof/ipgw.h"
 #include "rdof/jsonp.h"
 #include "rdof/layer2.h"
@@ -208,6 +209,7 @@ static struct {
     double next;
     uint8_t aired[600][34];
     int naired, keyups;
+    int held;           /* tx_hold: -1 not asked */
     bool refuse_at_end; /* all in, then refused (a routed call's transceiver that found the channel busy) */
 } tx;
 static bool f_tx_open(void *ctx, uint32_t f, int cc, rdof_bench_power_t power, bool as_built, char *why, size_t cap)
@@ -218,13 +220,14 @@ static bool f_tx_open(void *ctx, uint32_t f, int cc, rdof_bench_power_t power, b
     }
     tx.open = true, tx.freq = f, tx.cc = cc, tx.power = power.level, tx.power_dbm = power.dbm, tx.qn = 0;
     tx.dev_scale = rdof_bench_dev_scale(power);
-    tx.unkeyed = false, tx.as_built = as_built;
+    tx.unkeyed = false, tx.as_built = as_built, tx.held = -1;
     if (isnan(power.dbm))
         snprintf(why, cap, "power %d noted", power.level);
     else
         snprintf(why, cap, "power_dbm %.1f noted", power.dbm);
     return true;
 }
+static void f_tx_hold(void *ctx, bool held) { tx.held = held; }
 static int f_tx_space(void *ctx, char *why, size_t cap)
 {
     pthread_mutex_lock(&txmu);
@@ -438,6 +441,7 @@ static void f_tx_limits(void *ctx, double *max_key_s, double *max_dbm, int *powe
 static const rdof_bl_platform_t PLAT = {.device = f_device, .window = f_window, .freqs = f_freqs, .tx_bands = f_tx_bands,
                                         .iq_read = f_iq_read, .iq_filled = f_iq_filled, .utc = f_utc,
                                         .ppm_hold = f_ppm_hold, .sc_utc = f_sc_utc, .can_tx = f_can_tx, .tx_open = f_tx_open, .tx_space = f_tx_space,
+                                        .tx_hold = f_tx_hold,
                                         .tx_push = f_tx_push, .tx_unkey = f_tx_unkey, .tx_idle = f_tx_idle,
                                         .tx_close = f_tx_close, .rpt_open = f_rpt_open, .rpt_state = f_rpt_state,
                                         .rpt_event = f_rpt_event, .rpt_wake = f_rpt_wake, .rpt_close = f_rpt_close,
@@ -2586,6 +2590,12 @@ static void test_raw(void)
     snprintf(job, sizeof job, "{\"tool\":\"bench_tx\",\"cmd\":\"raw\",\"freq\":438.1125,\"cc\":2,\"bursts\":%s}", arr);
     decode_job(job, got, &n);
     CHECK(n == nref && !memcmp(got[n - 1].burst, ref[n - 1].burst, 33), "raw as an array: %d", n);
+    /* keyed as its first burst with a sync: a radio's each on its own, a base station's (or with none) on a carrier */
+    rdof_bj_job_t raw = {.cmd = RDOF_BJ_RAW, .family = RDOF_FAMILY_MS};
+    rdof_bj_burst_t two[2] = {{0}, got[0]};
+    CHECK(!rdof_bj_held(&raw, two, 2) && rdof_bj_held(&raw, two, 1), "raw: an MS burst after one with no sync");
+    rdof_duplex_idle(2, two[1].burst);
+    CHECK(rdof_bj_held(&raw, two, 2), "raw: a BS burst");
 
     /* refused: none, short, no sync */
     static rdof_jnode_t nodes[64];
@@ -3111,6 +3121,7 @@ static void test_outbound(void)
             tx_air(bl, now, -1);
         }
         CHECK(tx.open && tx.as_built, "%s: as built (%d %d)", FAM[k], tx.open, tx.as_built);
+        CHECK(tx.held == (k == 0), "%s: one carrier for a base station's only (%d)", FAM[k], tx.held);
         rdof_bl_closed(bl, c, now);
     }
     c = ask(bl, "{\"op\":\"run\",\"job\":{\"tool\":\"bench_tx\",\"cmd\":\"data\",\"freq\":438.1125,"
@@ -4848,6 +4859,7 @@ static void test_ipgw_op(void)
     CHECK(tx.naired == 4 && tx.freq == 438112500 && tx.cc == 2 && tx.as_built && !tx.open &&
               (tx.aired[0][0] & 0x0F) == RDOF_DT_DATA_HEADER && (tx.aired[3][0] & 0x0F) == RDOF_DT_RATE_12,
           "ipgw: one key-up of 4 bursts: %d aired, %u Hz, cc %d, open %d", tx.naired, tx.freq, tx.cc, tx.open);
+    CHECK(tx.held == -1, "ipgw: keyed the transmitter's own way, not as a radio's bench_tx job (%d)", tx.held);
     /* the radio answers; its packet goes up from the socket to where the host sent from */
     uint8_t r[256];
     const size_t rn = rdof_ipgw_udp_datagram(IG_R77, 4001, IG_HOST, 5000, 2, (const uint8_t *)"pong", 4, r, sizeof r);

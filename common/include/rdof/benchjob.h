@@ -123,6 +123,9 @@ int rdof_bj_build(const rdof_bj_job_t *j, int k, rdof_bj_burst_t *out, int cap, 
 int rdof_bj_max_bursts(const rdof_bj_job_t *j);
 /* Whether the job moves its carrier (--offset-hz, --offset-sweep). */
 bool rdof_bj_offsets(const rdof_bj_job_t *j);
+/* Whether the job is a base station's, one carrier through a call (true), or a radio's, each burst its own key-up: its
+ * family, a raw job's from the first of its n bursts with a sync (none: a base station's). */
+bool rdof_bj_held(const rdof_bj_job_t *j, const rdof_bj_burst_t *b, int n);
 /* The sweep's step that burst i of a key-up (as built) belongs to (headers: the first; terminators: the last), and step
  * k's offset (Hz). Without a sweep: step 0, offset_hz. */
 int rdof_bj_step_of(const rdof_bj_job_t *j, int i);
