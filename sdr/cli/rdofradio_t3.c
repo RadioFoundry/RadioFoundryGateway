@@ -1551,6 +1551,7 @@ static bool source_slotx(void *ctx, int64_t k, uint8_t burst[RDOF_BURST_BYTES], 
     rdof_t3unit_set_now(T.u, wall_ms());
     const int64_t tk = trunk_k(&x->s, &x->m, k, x->c);
     const bool ok = rdof_t3unit_slot(T.u, x->c - 1, tk, burst, &control, at, slc28);
+    rdof_t3unit_carrier_sent(T.u, x->c - 1); /* its modem holds the key between calls (key_carrier1) */
     air_out(x->c - 1, tk, burst, ok);
     pthread_mutex_unlock(&T.mu);
     return ok;
@@ -3121,7 +3122,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
 {
     const rdofradio_t3_cfg_t *t = &c->t;
     if (t->cwid[0]) { /* the SDR's modem and the split halves send no CW */
-        snprintf(err, cap, "%s: cwid: only a site on an MMDVM modem sends a CW ID (rdofradio --mmdvm)", t->name);
+        snprintf(err, cap, "%s: cwid: only a site on an MMDVM modem sends it in CW: set cwid_mode to dmr", t->name);
         return false;
     }
     all_split = !t->car[0].tx_sdr;

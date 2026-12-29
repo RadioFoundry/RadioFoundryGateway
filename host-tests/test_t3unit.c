@@ -945,6 +945,159 @@ static void test_web(void)
     CHECK(m > 0 && m < 540 && strstr(j, "\"radios_left_out\":1,") && !strcmp(j + m - 2, "]}"), "cut: %s", j);
 }
 
+/* The voice CW ID (tier3.md 3.23), read off the outbound: each carrier's voice LC and its AMBE frames, a tone frame
+ * the key down, back to text. */
+static struct {
+    char text[64];       /* the last ID's Morse as heard */
+    int ids, terms, on, off, grants;
+    uint32_t src, dst;
+    int64_t last_k, gap_max; /* the longest time without an ID's end, slots */
+    char el[8];
+    bool in_id;
+    int slot;
+} V[2];
+
+static void vid_char(int c)
+{
+    static const char *const M[] = {".-", "-...", "-.-.", "-..", ".", "..-.", "--.", "....", "..", ".---", "-.-",
+        ".-..", "--", "-.", "---", ".--.", "--.-", ".-.", "...", "-", "..-", "...-", ".--", "-..-", "-.--", "--..",
+        "-----", ".----", "..---", "...--", "....-", ".....", "-....", "--...", "---..", "----.", "-..-."};
+    if (!V[c].el[0])
+        return;
+    char ch = '?';
+    for (int i = 0; i < 37; i++)
+        if (!strcmp(M[i], V[c].el))
+            ch = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/"[i];
+    const size_t n = strlen(V[c].text);
+    if (n + 1 < sizeof V[c].text)
+        V[c].text[n] = ch, V[c].text[n + 1] = 0;
+    V[c].el[0] = 0;
+}
+
+static void vid_out(void *ctx, int64_t k, const rdof_t3sim_out_t *out, int ncar, int at_next,
+                    const rdof_t3sim_in_t *in, int nin)
+{
+    for (int c = 0; c < ncar && c < 2; c++) {
+        const rdof_t3sim_out_t *o = &out[c];
+        const uint8_t op = o->pdu[0] & 0x3F;
+        const uint32_t tgt = (uint32_t)o->pdu[4] << 16 | (uint32_t)o->pdu[5] << 8 | o->pdu[6];
+        if (c == 0 && o->pdu_ok && o->dt == RDOF_DT_CSBK && op >= 48 && op <= 55 && tgt == 9999999)
+            V[0].grants++;
+        rdof_full_lc_t lc;
+        if ((o->dt == RDOF_DT_VOICE_LC_HEADER || o->dt == RDOF_DT_TERMINATOR_WITH_LC) &&
+            rdof_decode_voice_lc(o->burst, o->dt, &lc) && lc.dst_id == 9999999) {
+            if (o->dt == RDOF_DT_VOICE_LC_HEADER) {
+                V[c].in_id = true, V[c].slot = (int)(k & 1), V[c].text[0] = V[c].el[0] = 0, V[c].on = V[c].off = 0;
+                V[c].src = (uint32_t)lc.src_id, V[c].dst = (uint32_t)lc.dst_id;
+            } else if (V[c].in_id) {
+                vid_char(c);
+                V[c].in_id = false, V[c].ids++, V[c].terms++;
+                if (V[c].ids > 1 && k - V[c].last_k > V[c].gap_max)
+                    V[c].gap_max = k - V[c].last_k;
+                V[c].last_k = k;
+            }
+            continue;
+        }
+        uint8_t f[3][9], p[49];
+        if (!V[c].in_id || o->dt >= 0 || (k & 1) != V[c].slot)
+            continue;
+        rdof_ambe_frames(o->burst, f);
+        CHECK(!memcmp(f[0], f[1], 9) && !memcmp(f[1], f[2], 9), "one frame three times");
+        CHECK(rdof_ambe_decode_frame(f[0], p) == 0, "its FEC");
+        static const uint8_t tone[9] = {0x9b, 0xcc, 0x8c, 0x86, 0xdd, 0x26, 0xcc, 0x4c, 0x0c};
+        static const uint8_t silence[9] = {0xb9, 0xe8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2a, 0x6b};
+        const bool down = !memcmp(f[0], tone, 9);
+        CHECK(down || !memcmp(f[0], silence, 9), "the tone or silence");
+        if (down) {
+            if (V[c].off >= 3)
+                vid_char(c);
+            V[c].on++, V[c].off = 0;
+        } else {
+            if (V[c].on)
+                strcat(V[c].el, V[c].on >= 3 ? "-" : ".");
+            V[c].on = 0, V[c].off++;
+        }
+    }
+}
+
+static void test_voice_id(void)
+{
+    rdof_t3_cfg_t cfg;
+    rdof_t3_policy_t pol;
+    rdof_t3cfg_default(&cfg, &pol);
+    cfg.ncarriers = 2;
+    cfg.carriers[1] = (rdof_t3_carrier_t){438625000u, 431025000u, 2, 0, 1};
+    cfg.cwid_dmr = 1;
+    snprintf(cfg.voice_id, sizeof cfg.voice_id, "Q4ABC/R");
+    cfg.voice_id_src = 312345;
+    cfg.voice_id_early_s = 200; /* the call timer (180 s) and a little: no call holds an ID past cwid_every_s */
+    const rdof_t3unit_io_t io = {quiet_publish, NULL, NULL, NULL, NULL, NULL};
+    rdof_t3unit_t *u = calloc(1, rdof_t3unit_size());
+    void *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
+    char err[120] = "";
+    CHECK(rdof_t3unit_init(u, mem, &cfg, &pol, &io, NULL, NULL, -1, NULL, err, sizeof err), "init: %s", err);
+    enum { N = 4 }; /* four talkgroups' calls: more than the three payload channels take */
+    rdof_t3ms_t *ms[N];
+    uint32_t id[N];
+    const uint16_t chans[2] = {1, 2};
+    const uint32_t tgs[N] = {10, 11, 12, 13};
+    for (int i = 0; i < N; i++) {
+        id[i] = 3100500 + (uint32_t)i;
+        ms[i] = malloc(rdof_t3ms_size());
+        rdof_t3ms_init(ms[i], id[i], &tgs[i], 1, chans, 2, 190 + (uint32_t)i);
+        rdof_t3ms_do(ms[i], RDOF_T3MS_DO_REGISTER, tgs[i], 0, 0, T0 + 300 + 250 * i);
+    }
+    static rdof_t3sim_t sim;
+    rdof_t3sim_init(&sim, u, N, ms, id);
+    sim.ext_out = vid_out;
+    memset(V, 0, sizeof V);
+    int64_t k = 0;
+#define RUN(msec)                                                                                                  \
+    for (int64_t end_ = k + (msec) / 30; k < end_; k++)                                                            \
+    rdof_t3sim_slot(&sim, k, T0 + k * 30)
+    const uint32_t tscc0 = rdof_t3unit_rf(u)->tscc_sent;
+    RUN(20000);
+    CHECK(V[0].ids == 1 && !strcmp(V[0].text, "Q4ABC/R"), "the TSCC's carrier: %d, %s", V[0].ids, V[0].text);
+    CHECK(V[0].src == 312345 && V[0].dst == 9999999, "from %u to %u", V[0].src, V[0].dst);
+    CHECK(V[1].ids == 0, "carrier 2 has sent nothing: no ID");
+    CHECK(rdof_t3unit_rf(u)->tscc_sent - tscc0 >= 20000 / 60 - 2, "the TSCC never stopped (%u)",
+          rdof_t3unit_rf(u)->tscc_sent - tscc0);
+    rdof_t3ms_status_t st;
+    for (int i = 0; i < N; i++) {
+        rdof_t3ms_status(ms[i], &st);
+        CHECK(st.registered && st.state == RDOF_T3MS_IDLE && st.ch == 0, "MS %d stays on the TSCC", i);
+    }
+    /* an hour of long calls over one another, 170 s each: every carrier within 10 minutes */
+    for (int m = 0; m < 24; m++) {
+        for (int i = 0; i < N; i++)
+            rdof_t3ms_do(ms[i], RDOF_T3MS_DO_GROUP, tgs[i], 140000, 0, T0 + k * 30 + 700 * i);
+        RUN(150000);
+    }
+    for (int c = 0; c < 2; c++) {
+        CHECK(V[c].ids >= 6 && !strcmp(V[c].text, "Q4ABC/R"), "carrier %d: %d IDs, %s", c + 1, V[c].ids, V[c].text);
+        CHECK(V[c].gap_max * 30 <= 600000 && (k - V[c].last_k) * 30 <= 600000, "carrier %d: %lld s at most", c + 1,
+              (long long)V[c].gap_max * 30 / 1000);
+    }
+    uint32_t done = 0;
+    for (int i = 0; i < N; i++) {
+        rdof_t3ms_status(ms[i], &st);
+        done += st.calls_done;
+    }
+    CHECK(done > 60, "the calls went on (%u)", done);
+    CHECK(V[0].grants == 0, "no grant for an ID");
+    /* quiet: the TSCC's carrier goes on, carrier 2 sends its last and stays down */
+    RUN(700000);
+    const int a = V[0].ids, b = V[1].ids;
+    RUN(1300000);
+    CHECK(V[0].ids >= a + 2 && V[1].ids == b, "quiet: %d and %d more", V[0].ids - a, V[1].ids - b);
+    CHECK(sim.out_bad == 0, "no bad outbound blocks (%u)", sim.out_bad);
+#undef RUN
+    for (int i = 0; i < N; i++)
+        free(ms[i]);
+    free(mem);
+    free(u);
+}
+
 int main(void)
 {
     test_sim_embedded();
@@ -954,6 +1107,7 @@ int main(void)
     test_carriers4();
     test_duplex();
     test_composite();
+    test_voice_id();
     test_interrupt();
     site_ip_upload = 1; /* the data to IPI below uploads the IP address first (6.6.3.2.4 b 2) */
     site_open(&A, 0, "site-a", 3, 3100001, T0);

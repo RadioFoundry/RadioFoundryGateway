@@ -603,12 +603,17 @@ fn regenerate(control: u8, out: &mut Burst, cc: c_int, voice: u64) {
 }
 
 /// The on-air AMBE+2 silence frame (72 bits, FEC coded), three to a silence burst.
-const AMBE_SILENCE: [u8; 9] = [0xb9, 0xe8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2a, 0x6b];
+pub const AMBE_SILENCE: [u8; 9] = [0xb9, 0xe8, 0x81, 0x52, 0x61, 0x73, 0x00, 0x2a, 0x6b];
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_silence_burst(n: c_int, cc: c_int, bs: bool, embedded32: *const u8, out: &mut Burst) -> u8 {
+    frame_burst(&AMBE_SILENCE, n, cc, bs, embedded32, out)
+}
+
+/// A voice burst of one AMBE+2 frame three times over, framed as rdof_silence_burst's.
+pub unsafe fn frame_burst(frame: &[u8; 9], n: c_int, cc: c_int, bs: bool, embedded32: *const u8, out: &mut Burst) -> u8 {
     // three frames over bits 0-107 and 156-263; the 48 bits between are the sync or EMB + embedded field
-    let frames: [u8; 27] = core::array::from_fn(|i| AMBE_SILENCE[i % 9]);
+    let frames: [u8; 27] = core::array::from_fn(|i| frame[i % 9]);
     *out = [0; RDOF_BURST_BYTES];
     set_field(out, 0, 64, crate::bits::get_field(&frames, 0, 64));
     set_field(out, 64, 44, crate::bits::get_field(&frames, 64, 44));

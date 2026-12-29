@@ -105,6 +105,13 @@ typedef struct {
     uint8_t ack_first;   /* 1: a group call from RF: C_ACKD(Message_Accepted) on the TSCC before its grant (3.22) */
     uint8_t pad2[3];
     uint32_t ack_gap_ms; /* with ack_first: the grant no sooner than this after the C_ACKD goes out */
+    uint8_t cwid_dmr; /* cwid_mode "dmr": the ID goes in a voice call (tier3.md 3.23), as below; 0: a modem's CW */
+    uint8_t pad3[3];
+    char voice_id[16];         /* the voice CW ID's text (cwid, with cwid_dmr), NUL ended; empty: none */
+    uint32_t voice_id_every_s; /* from a carrier's ID to when its next is due (cwid_every_s) */
+    uint32_t voice_id_early_s; /* a free slot this long before that takes it (cwid_early_s) */
+    uint32_t voice_id_tg;      /* its group call's talkgroup */
+    uint32_t voice_id_src;     /* and source: the site's DMR ID */
 } rdof_t3_cfg_t;
 
 #define RDOF_T3_AUTH_OFF 0          /* none */
@@ -208,6 +215,7 @@ typedef struct {
 #define RDOF_T3_EV_SD 20         /* short data for the site, or the result of one it sent (rdof_t3_sd_of_event) */
 #define RDOF_T3_EV_NET_SD 21     /* short data or a result to publish (mqtt-net sdata, tier3.md 5.9) */
 #define RDOF_T3_EV_PD 22         /* packet data: op RDOF_T3_PD_OPEN (ch, src, dst; kind RDOF_T3_PARTY_*) or _FAILED */
+#define RDOF_T3_EV_VOICE_ID 23   /* a voice CW ID on ch: op 1 starts (src, dst), 2 ends, 3 is cut (the unit's) */
 
 #define RDOF_T3_CLOSE_HANG 1     /* hang time expired */
 #define RDOF_T3_CLOSE_TIMER 2    /* call timer */

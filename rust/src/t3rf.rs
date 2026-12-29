@@ -59,7 +59,7 @@ const DMR_START: u8 = 0x1D;
 const MAX_FRAME: usize = 512;
 
 extern "C" {
-    fn rdof_duplex_idle(cc: c_int, out: *mut u8); // duplex.c
+    pub(crate) fn rdof_duplex_idle(cc: c_int, out: *mut u8); // duplex.c
     fn rdof_short_lc(lc5: *const u8, out9: *mut u8); // duplex.c
     fn dmrShortLcEncode(slc: u32, rows: *mut u32); // radiofoundry/dmrCach.c
     fn dmrShortLcDecode(rows: *const u32, slc: *mut u32) -> bool;
@@ -487,6 +487,23 @@ pub unsafe extern "C" fn rdof_t3rf_open(
     true
 }
 
+/// A burst of the site's voice CW ID (tier3.md 3.23) on channel ch, which stays closed: nothing heard there is
+/// repeated. False: no room.
+pub(crate) fn id_push(t: &mut T3rf, ch: c_int, control: u8, b: &Burst) -> bool {
+    match channel(t, ch) {
+        Some(c) if !c.open && c.qn < QUEUE as c_int => {
+            push(c, control, false, b);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Bursts still to go out on channel ch.
+pub(crate) fn queued(t: &T3rf, ch: c_int) -> c_int {
+    t.ch[ch as usize].qn
+}
+
 fn close(t: &mut T3rf, ch: c_int) {
     let Some(c) = channel(t, ch) else { return };
     flush(c);
@@ -543,7 +560,7 @@ pub unsafe extern "C" fn rdof_t3rf_control(
 
 /// The LC the site makes for a call it joins without one (late entry, network voice): the call's Service Options
 /// kept (361-2 5.3.2.1, 5.3.3.1, table 7.11: Emergency, Broadcast).
-fn lc_of(src: u32, dst: u32, group: bool, so: u8) -> [u8; 9] {
+pub(crate) fn lc_of(src: u32, dst: u32, group: bool, so: u8) -> [u8; 9] {
     let mut lc9 = [0u8; 9];
     rdof_group_lc(src, dst, group, c_int::from(so), &mut lc9);
     lc9

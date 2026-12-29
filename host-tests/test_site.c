@@ -864,6 +864,33 @@ static void test_trunk(const char *dir)
           "composite_tscc: %s", err);
     CHECK(!apply_text("{\"services\": {\"composite_tscc\": 1}}", "x", &c, &pol, err, sizeof err), "composite_tscc 1");
     rdof_t3cfg_default(&c, &pol);
+    CHECK(!c.cwid_dmr && c.voice_id[0] == 0 && c.voice_id_every_s == 600 && c.voice_id_early_s == 0 &&
+              c.voice_id_tg == 9999999,
+          "no voice ID by default");
+    CHECK(apply_text("{\"cwid\": \"W1AW\", \"cwid_every_s\": 8}", "x", &c, &pol, err, sizeof err) && !c.cwid_dmr &&
+              c.voice_id[0] == 0,
+          "the modem's CW: %s", err);
+    CHECK(apply_text("{\"cwid_mode\": \"dmr\", \"cwid\": \"VE3/W1AW\", \"cwid_every_s\": 480, "
+                     "\"cwid_early_s\": 60, \"cwid_tg\": 77, \"cwid_src\": 312345}",
+                     "x", &c, &pol, err, sizeof err) &&
+              c.cwid_dmr && !strcmp(c.voice_id, "VE3/W1AW") && c.voice_id_every_s == 480 && c.voice_id_early_s == 60 &&
+              c.voice_id_tg == 77 && c.voice_id_src == 312345,
+          "cwid_mode dmr: %s", err);
+    CHECK(!apply_text("{\"cwid\": \"w1aw\"}", "x", &c, &pol, err, sizeof err) &&
+              !strcmp(err, "x.cwid: with cwid_mode dmr, 1 to 12 of A-Z, 0-9, / and -"),
+          "%s", err);
+    CHECK(!apply_text("{\"cwid\": \"ABCDEFGHIJKLM\"}", "x", &c, &pol, err, sizeof err), "13 characters");
+    CHECK(!apply_text("{\"cwid_every_s\": 60}", "x", &c, &pol, err, sizeof err), "every 60 s");
+    CHECK(!apply_text("{\"cwid_early_s\": -1}", "x", &c, &pol, err, sizeof err), "early -1");
+    CHECK(!apply_text("{\"cwid_tg\": 0}", "x", &c, &pol, err, sizeof err), "talkgroup 0");
+    CHECK(!apply_text("{\"cwid_mode\": \"voice\"}", "x", &c, &pol, err, sizeof err) &&
+              !strcmp(err, "x.cwid_mode: cw or dmr"),
+          "%s", err);
+    CHECK(apply_text("{\"cwid\": \"\"}", "x", &c, &pol, err, sizeof err) && c.voice_id[0] == 0, "off: %s", err);
+    CHECK(apply_text("{\"cwid\": \"W1AW\"}", "x", &c, &pol, err, sizeof err) && c.voice_id[0], "on again: %s", err);
+    CHECK(apply_text("{\"cwid_mode\": \"cw\"}", "x", &c, &pol, err, sizeof err) && !c.cwid_dmr && c.voice_id[0] == 0,
+          "back to CW: %s", err);
+    rdof_t3cfg_default(&c, &pol);
     CHECK(c.composite_le == 0 &&
               apply_text("{\"services\": {\"composite_late_entry\": true}}", "x", &c, &pol, err, sizeof err) &&
               c.composite_le == 1,

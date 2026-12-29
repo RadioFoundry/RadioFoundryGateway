@@ -304,6 +304,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         }
         if (yn)
             t->cwid_early_s = yn->num;
+        if (t->cfg.cwid_dmr) /* the site's own, in a voice call (tier3.md 3.23): the modem sends none */
+            t->cwid[0] = 0;
     }
     /* the IP gateway app beside the site: the site's packet data goes to it (tier3.md 3.16) */
     o->has_ipgw = false;

@@ -134,7 +134,8 @@ static const char *const TIER3_KEYS[] = {"name", "type", "carriers", "system", "
                                          "require_registration", "refuse_unlisted", "private", "tg", "wide_tg",
                                          "static_tg", "foacsu", "dgna_from_ms", "ambient_listening",
                                          "call_diversion", "data_gateway", "timers", "broadcast", "services", "auth",
-                                         "standby", "cwid", "cwid_every_s", "cwid_early_s", NULL};
+                                         "standby", "cwid", "cwid_every_s", "cwid_early_s", "cwid_mode",
+                                         "cwid_tg", "cwid_src", NULL};
 static const char *const CARRIER_KEYS[] = {"out", "in", "chan", "tscc", NULL};
 static const char *const IPGW_KEYS[] = {"name", "type", "tg", "pc", "radio_net", "tx", "ack", "max_bytes",
                                         "up_pps", "down_pps", "idle_s", "max_flows", "preambles", "routes", "nat",

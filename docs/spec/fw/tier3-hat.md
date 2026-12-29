@@ -412,7 +412,9 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
   60, the first quiet time after 9 minutes.
 - A call that starts or runs on past the due time delays the ID. The longest delay is the call timer and its hang. To
   identify within 10 minutes, set `cwid_every_s` lower by that much, or set `cwid_early_s`.
-- Only the site on an MMDVM modem sends a CW ID. A site on the SDR or on split halves with `cwid` set doesn't start.
+- Only a site on an MMDVM modem sends its ID this way. Any site can send it in a DMR voice call instead, with
+  `cwid_mode` `dmr` ([tier3.md](tier3.md) 3.23). A site on the SDR or on split halves with `cwid` set and no `dmr` mode
+  doesn't start.
 
 ## 4. The simulated modem
 

@@ -1174,6 +1174,56 @@ Off by default; for a radio to meet on the bench what it met at a site (`rust/sr
 The TSCC's carrier's C_BCAST Chan_Freq (`broadcast.chan_freq_s`) already names every carrier, the TSCC's included.
 Host tests `t3ctltests::parked_call_protects_then_acks_and_clears`, `t3ctltests::ack_before_grant`.
 
+### 3.23 The voice CW ID
+
+The `tier3` app's `cwid` (a callsign) with `cwid_mode` `dmr`; off by default. For a station that must identify: each
+carrier sends the text as Morse inside a DMR voice call, on a free payload slot. The transmitter stays in DMR and the
+TSCC never stops.
+Code: `rust/src/t3voiceid.rs` (when, and the Morse), `t3unit.rs` (the bursts).
+
+**On the air.** 4 idle bursts, 2 voice LC headers, voice superframes, a Terminator with LC. The LC is a group call from
+`cwid_src` (default the gateway's `id`) to `cwid_tg` (default 9999999). The voice starts with a silent
+superframe and ends in silence on a superframe's end. A dit is one voice burst: three AMBE+2 frames, 60 ms, 20 words
+a minute. A six-character callsign takes about 5 s.
+
+**The two frames.** Key up is the AMBE+2 silence frame. Key down is a fixed AMBE+2 frame of a 750 Hz tone at
+-30 dBFS, 10 dB under average speech (`t3unit.rs:VID_TONE`). Both are constants: no vocoder is needed. A
+decoder that has no tone frames (older mbelib) plays them as silence; the LC still names the source.
+
+**No grant.** The TSCC says nothing about the call, so idle MSs stay on the TSCC. A receiver on the carrier as a
+conventional channel hears it if it takes any talkgroup. Nothing heard on the slot's inbound is repeated meanwhile, and
+nothing of the ID goes to a network.
+
+**When.** Each carrier has its own last ID and its own activity. It owes an ID once it has sent anything since its
+last one, idle bursts too:
+
+- The TSCC's carrier always sends.
+- An SDR keeps its other carriers keyed between calls, so they always send too (`rdof_t3unit_carrier_sent`).
+- A payload carrier on a split half keys up for calls only, so it owes one after a call.
+
+The timing is the settings', as for the CW ID (tier3-hat.md 3.9): the first free slot of the carrier from
+`cwid_every_s` (600) less `cwid_early_s` (0) after its last ID's start takes the ID. An ID never cuts a call, so calls
+that hold all the carrier's payload slots delay it, by up to the call timer and hang. To identify within 10 minutes,
+set `cwid_early_s`: 60 starts at 9 minutes, and only calls that fill the carrier for all of the last minute make it
+late; `timers.call_s` (180) and 20 s more covers those too, emergency calls aside. The log says "voice ID late" when
+`cwid_every_s` passes with no free slot.
+
+A due carrier's free slots are kept from calls until its ID starts; then only the ID's slot is. One carrier identifies
+at a time. A call that finds no slot waits in the queue, or takes a composite TSCC's slot.
+
+- An emergency call that waits cuts the ID, which goes again after 10 s.
+- An ID the radio layer didn't send whole (a split half not up yet) goes again after 10 s.
+- The first ID goes 5 s after the start.
+- A network call that waits longer than `timers.net_queue_s` (2 s) for the ID's slot is dropped, as for any busy site.
+
+With `cwid_mode` `cw`, the default, a site on an MMDVM modem sends the ID in CW from idle instead
+([tier3-hat.md](tier3-hat.md) 3.9). A `cfg` document that changes the mode to `dmr` gives `cwid` too.
+
+Whether this meets a country's identification rules is for the licensee to judge. Not tested on air.
+
+Host tests: `t3voiceid::tests::keying`, `t3tests::voice_id_*`, and `test_t3unit.c:test_voice_id`, which reads the
+Morse back off both carriers through an hour of calls.
+
 ## 4. Settings (config-v3 `tier3` app)
 
 The app takes the place reserved for it in config-v3.md section 6 ("a control frequency and a pool; it assigns its own

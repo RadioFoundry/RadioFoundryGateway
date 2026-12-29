@@ -51,4 +51,10 @@ awk '/air MS 1000002: payload, registered on ch 1/ { on = 1 } /tier3: CW ID N0CA
 grep "rdofradio exited\|tier3: CW ID: " "$D/log2" && fail=1
 n2=$(grep -c "tier3: CW ID N0CALL" "$D/log2")
 [ "$n2" = 3 ] || { echo "FAIL: early: $n2 CW IDs in 14 s, want 3 (about 0, 5 and 10 s)"; fail=1; }
-[ $fail = 0 ] && echo "CW ID on a modem site: all passed" || { grep "air MS\|tier3\|modem\|sim-hat" "$D/log" "$D/log2" | head -120; exit 1; }
+# cwid_mode dmr: the first ID in a voice call 5 s after the start, and none from the modem
+sed 's/"cwid_every_s": 8/"cwid_every_s": 600, "cwid_mode": "dmr"/' "$D/site.json" > "$D/dmr.json"
+"$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box.json" --tier3 "$D/dmr.json" --air-ms 1 --sim-tg 1 \
+    --sim-script "$D/none" --seconds 16 > "$D/log3" 2>&1 || { echo "FAIL: dmr: rdofradio failed"; fail=1; }
+grep -q "tier3: voice ID N0CALL on carrier 1 slot 2: sent" "$D/log3" || { echo "FAIL: dmr: no voice ID"; fail=1; }
+grep -q "sim-hat: .* 0 NAKs, 0 CW IDs" "$D/log3" || { echo "FAIL: dmr: the modem sent CW"; fail=1; }
+[ $fail = 0 ] && echo "CW ID on a modem site: all passed" || { grep "air MS\|tier3\|modem\|sim-hat" "$D/log" "$D/log2" "$D/log3" | head -160; exit 1; }

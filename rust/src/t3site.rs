@@ -79,6 +79,13 @@ mod pcheck;
 // field-site behaviors on a payload channel, each off by default (tier3.md 3.22)
 #[path = "t3park.rs"]
 mod park;
+// the voice CW ID on each carrier (tier3.md 3.23)
+#[path = "t3voiceid.rs"]
+mod voiceid;
+pub use voiceid::{
+    vid_bursts, vid_key, vid_text, vid_text_ok, vid_voice, VID_CUT, VID_END, VID_HEADERS, VID_IDLES, VID_LEAD,
+    VID_START, VID_TEXT, VID_TG,
+};
 use pcheck::PaCheck;
 pub use intr::{ACT_INTR, INTR_ACCEPTED, INTR_CEASED, INTR_GAVE_UP, INTR_TALKS, STATUS_ALS_END, STATUS_INTERRUPT};
 use duplex::KIND_DUPLEX;
@@ -189,6 +196,13 @@ pub struct Cfg {
     pub ack_first: u8,   // 1: a group call from RF: C_ACKD(Message_Accepted) on the TSCC before its grant (t3park.rs)
     pub pad2: [u8; 3],
     pub ack_gap_ms: u32, // with ack_first: the grant no sooner than this after the C_ACKD goes out
+    pub cwid_dmr: u8, // cwid_mode "dmr": the ID goes in a voice call, as below; 0: a modem's CW (tier3-hat.md 3.9)
+    pub pad3: [u8; 3],
+    pub voice_id: [u8; 16], // the voice CW ID's text (t3voiceid.rs), NUL ended; empty: none
+    pub voice_id_every_s: u32, // from a carrier's ID to when its next is due (cwid_every_s)
+    pub voice_id_early_s: u32, // a free slot this long before that takes it (cwid_early_s)
+    pub voice_id_tg: u32,  // its group call's talkgroup
+    pub voice_id_src: u32, // and source: the site's DMR ID
 }
 
 #[repr(C)]
@@ -412,6 +426,7 @@ pub const EV_NET_DROP: u8 = 8;
 pub const EV_LOG: u8 = 9;
 pub const EV_SD: u8 = 20; // short data for the site, or the result of one it sent (SdMsg::of_event)
 pub const EV_NET_SD: u8 = 21; // short data or a result to publish (mqtt-net sdata)
+pub const EV_VOICE_ID: u8 = 23; // a voice CW ID on ch: op VID_*, src, dst (t3voiceid.rs)
 pub const EV_PD: u8 = 22; // a data channel opened (PD_OPEN), or the site's own data call failed (PD_FAILED)
 
 pub const CLOSE_HANG: u8 = 1;
@@ -811,6 +826,7 @@ pub struct Site {
     pd: pdata::PdState,
     tgl: tglist::TglState,
     supp: supp::SuppState,
+    vid: voiceid::VidState,
 }
 
 /// Text into a fixed buffer, NUL terminated, cut when full (LOG events, errors).
@@ -882,6 +898,8 @@ pub fn cfg_default() -> Cfg {
         vote_blk: 6,
         ps_hold_ms: 2000,
         ack_gap_ms: 120,
+        voice_id_every_s: 600,
+        voice_id_tg: VID_TG,
         ..Default::default()
     };
     c.carriers[0] = Carrier { tx_hz: 438_750_000, rx_hz: 438_250_000, chan: 1, tscc: 1, enabled: 1 };
@@ -1034,6 +1052,23 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
     }
     if c.ip_upload > 1 {
         no!("ip_address_upload: true or false");
+    }
+    if c.voice_id[0] != 0 {
+        if !vid_text_ok(vid_text(&c.voice_id)) {
+            no!("cwid: with cwid_mode dmr, 1 to {} of A-Z, 0-9, / and -", VID_TEXT);
+        }
+        if !(120..=3600).contains(&c.voice_id_every_s) {
+            no!("cwid_every_s: with cwid_mode dmr, 120 to 3600");
+        }
+        if c.voice_id_early_s >= c.voice_id_every_s {
+            no!("cwid_early_s: 0 or more, less than cwid_every_s");
+        }
+        if !(1..=0xFF_FCDF).contains(&c.voice_id_tg) {
+            no!("cwid_tg: 1 to 16776415");
+        }
+        if !(1..=0xFF_FCDF).contains(&c.voice_id_src) {
+            no!("cwid_src: the site's DMR ID, 1 to 16776415");
+        }
     }
     if c.auth > AUTH_REQUIRED {
         no!("auth: off, registration or required");
@@ -1521,7 +1556,7 @@ impl Site {
     fn free_channel(&self) -> Option<usize> {
         let keyed = |i: usize| matches!(self.chans[i ^ 1].r#use, USE_CALL | USE_HANG | USE_CLEAR | USE_TSCC);
         (0..CHANNELS)
-            .filter(|&i| self.chans[i].r#use == USE_IDLE)
+            .filter(|&i| self.chans[i].r#use == USE_IDLE && !self.vid_holds(i))
             .min_by_key(|&i| (!keyed(i), i))
             .or_else(|| {
                 // a payload channel sending its P_CLEAR is free in a few slots (clear_repeats): the call waits in
@@ -3009,6 +3044,7 @@ impl Site {
         self.supp_timers();
         self.channel_timers();
         self.reg_timers();
+        self.vid_tick();
         let mut out = SlotOut::default();
         let rc_on_tscc = self.preempt_tick(&mut out) | self.intr_tick(&mut out);
         let rev = self.reverted();
