@@ -1206,6 +1206,42 @@ fn provisioning_changes() {
     assert!(air.site.record(1001).is_none());
 }
 
+/// The unit's own ID (its parrot): a call to it needs no network, and its playback, set up as a network call to the
+/// MS in its hang time, isn't cut when the network goes down (tier3.md 3.24).
+#[test]
+fn the_parrots_calls_outlast_the_network() {
+    let mut s = site_with(|c| c.hang_ms = 5000);
+    unsafe { rdof_t3_local_id(&mut *s, 9990999) };
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_PRIVATE, 9990999, 1000, 0, now);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::WAITING), "no network: the unit's call");
+    let rq = *log.setups(SETUP_REQUEST).last().unwrap();
+    let now = air.now();
+    let m = Setup { op: SETUP_ACCEPT, src: 1001, dst: 9990999, stream: 900, r#ref: rq.stream, ..Default::default() };
+    air.site.net_setup_in(&m, now);
+    assert!(air.until(2000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
+    air.until(2000, &mut log.f(), |_| false); // the MS's call over, its channel in its hang time
+    air.site.set_link(true);
+    // the playback: from the parrot's ID to the MS, onto the caller's channel
+    let now = air.now();
+    let m = Setup { op: SETUP_REQUEST, src: 9990999, dst: 1001, stream: 500, ..Default::default() };
+    air.site.net_setup_in(&m, now);
+    air.until(3000, &mut log.f(), |_| false);
+    assert!(log.setups(SETUP_ACCEPT).iter().any(|e| e.r#ref == 500), "the MS takes it");
+    let now = air.now();
+    air.site.net_private_in(600, 9990999, 1001, now);
+    assert!(log.take(&mut air).of(EV_CH_STREAM).iter().any(|e| e.stream == 600));
+    let ch = (0..4).find(|&i| air.site.status().ch[i].r#use == USE_CALL).expect("the playback's channel");
+    air.site.set_link(false);
+    air.until(200, &mut log.f(), |_| false);
+    assert_eq!(air.site.status().ch[ch].r#use, USE_CALL, "the playback goes on");
+    air.site.net_end_in(600);
+    assert!(air.until(9000, &mut log.f(), all_idle));
+}
+
 #[test]
 fn link_loss() {
     let mut s = site_with(|_| {});

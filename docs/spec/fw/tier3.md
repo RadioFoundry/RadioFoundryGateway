@@ -1483,7 +1483,9 @@ network up; neither it nor its playback is dropped when one goes down: `rdof_t3_
   which regenerates its voice), then played back 2.5 s after it ends: a private call from the parrot's ID to the MS,
   through the network call path (the MS's check, then its grant), as a call from the network comes.
 - One call at a time (one recording): another MS's call to it, until the first's playback ends, is refused busy
-  (`WHY_BUSY`). An accepted caller that cancels, or hasn't keyed in 10 s, lets it go.
+  (`WHY_BUSY`). The parrot takes its caller's channel at the grant. A caller that cancels, whose channel closes before
+  it keys, or that has no channel 10 s after the accept, lets it go; a grant after that (a long queue) is taken while
+  the parrot is free.
 - A call to its ID on a channel it isn't taking (an MS talking back in the playback's hang time) goes to no network,
   its frames after the header too, until the channel's next call.
 - The playback is the site's own: no network rule (config-v3.md 8.1) keeps it off.
@@ -1492,7 +1494,7 @@ network up; neither it nor its playback is dropped when one goes down: `rdof_t3_
 - Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master, though the rules
   keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; the login
   closed during the playback; a site with no network; a `tg` parrot refused); rust `t3parrot` (a talkback kept off
-  the networks, a cancel).
+  the networks, a cancel, the grant), `the_parrots_calls_outlast_the_network` (rust).
 
 ## 4. Settings (config-v3 `tier3` app)
 

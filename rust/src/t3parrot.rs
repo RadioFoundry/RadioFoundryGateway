@@ -94,6 +94,19 @@ pub unsafe fn uplink(u: *mut Unit, ch: c_int, f: &RdofFrame) -> bool {
     }
 }
 
+/// Channel ch opened (EV_CH_OPEN) for a call from src to dst: the parrot takes it at its grant, so its close frees
+/// the parrot though the MS never keyed. A grant after the hold ran out (a long queue) is taken while it's free.
+pub unsafe fn opened(u: *mut Unit, ch: c_int, src: u32, dst: u32, group: bool) {
+    let free = !busy(u);
+    let s = &mut (*u).parrot;
+    if s.id != 0 && !group && dst == s.id && (src == s.caller && s.caller != 0 || free) {
+        (s.caller, s.ch) = (src, ch);
+        if (0..64).contains(&ch) {
+            s.muted &= !(1u64 << ch);
+        }
+    }
+}
+
 /// Channel ch closed: the call to the parrot on it is over.
 pub unsafe fn closed(u: *mut Unit, ch: c_int) {
     (*u).parrot.closed(ch);
@@ -206,6 +219,30 @@ mod tests {
         assert_eq!((s.ch, s.claim(5, &frame(0, 0, false, false))), (5, Claim::Keep));
         assert_eq!(s.claim(5, &frame(1001, 91, true, true)), Claim::Up, "its channel's next call goes up");
         assert_eq!(s.caller, 0);
+    }
+
+    /// Its channel taken at the grant: closed without a word from the MS, it's free at once; a grant after the hold
+    /// ran out is taken while it's free.
+    #[test]
+    fn its_grant_holds_it() {
+        unsafe {
+            let u = unit();
+            let s = addr_of_mut!((*u).parrot);
+            ((*s).id, (*s).ch) = (9990999, -1);
+            let e = Event { op: t3::SETUP_REQUEST, src: 1001, dst: 9990999, stream: 7, ..Default::default() };
+            assert!(setup(u, &e) && (*s).caller == 1001);
+            opened(u, 4, 9990999, 1001, false); // another call's (its playback's): not this
+            assert_eq!((*s).ch, -1);
+            opened(u, 4, 1001, 9990999, false);
+            assert_eq!(((*s).ch, (*s).caller), (4, 1001));
+            closed(u, 4);
+            assert_eq!(((*s).ch, (*s).caller), (-1, 0), "closed, the MS never keyed: free");
+            opened(u, 6, 1002, 9990999, false);
+            assert_eq!(((*s).ch, (*s).caller), (6, 1002), "a late grant, the parrot free: taken");
+            opened(u, 2, 1003, 9990999, false);
+            assert_eq!(((*s).ch, (*s).caller), (6, 1002), "busy: not taken");
+            std::alloc::dealloc(u.cast(), std::alloc::Layout::new::<Unit>());
+        }
     }
 
     /// Its caller cancelling before keying frees it for the next.
