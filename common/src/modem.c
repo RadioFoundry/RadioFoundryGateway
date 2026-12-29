@@ -219,7 +219,16 @@ static bool send_cwid(rdof_modem_t *m, const char *text, bool quiet_ok)
 
 bool rdof_modem_send_cwid(rdof_modem_t *m, const char *text) { return send_cwid(m, text, false); }
 
-bool rdof_modem_send_cwid_unacked(rdof_modem_t *m, const char *text) { return send_cwid(m, text, true); }
+#define CWID_NAK_MS 250 /* a refusal comes at once: waited on no longer, so the caller sees a short ID on its status */
+
+bool rdof_modem_send_cwid_unacked(rdof_modem_t *m, const char *text)
+{
+    const int t = m->timeout_ms;
+    m->timeout_ms = t < CWID_NAK_MS ? t : CWID_NAK_MS;
+    const bool ok = send_cwid(m, text, true);
+    m->timeout_ms = t;
+    return ok;
+}
 
 bool rdof_modem_write_dmr(rdof_modem_t *m, uint8_t control, const uint8_t burst[RDOF_BURST_BYTES], int slot)
 {

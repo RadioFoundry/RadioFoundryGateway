@@ -8890,7 +8890,7 @@ static bool hat_modem_up(void)
 /* tier3-hat.md 3.9: the site's CW ID, every cwid_every_s (from cwid_early_s before) at the first time with no call on
  * the site and no bench job. The site pauses as for a job, the modem goes idle for the CW, then it is set up on the
  * site's carrier again. */
-#define HAT_CW_START_S 3.0 /* for the modem to key for the CW, from the send (a second of it waiting for a NAK) */
+#define HAT_CW_START_S 3.0 /* for the modem to key for the CW, from the send */
 #define HAT_CW_MAX_S 60.0  /* 40 characters at the slowest speed in use, with room */
 #define HAT_CW_RETRY_S 30.0 /* an ID that didn't go out: tried again this much later, once a period */
 static double hat_last_id = -INFINITY;

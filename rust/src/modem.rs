@@ -405,11 +405,18 @@ pub unsafe extern "C" fn rdof_modem_send_cwid(m: *mut RdofModem, text: *const c_
     send_cwid(m, text, false)
 }
 
-/// The same to a modem that answers SEND_CWID only to refuse it (a Tier III site's): no reply is taken, a NAK isn't.
+/// The same to a modem that answers SEND_CWID only to refuse it (a Tier III site's): no reply in CWID_NAK_MS is
+/// taken, a NAK isn't. Waited on no longer, so the caller sees a short ID on its status.
 #[no_mangle]
 pub unsafe extern "C" fn rdof_modem_send_cwid_unacked(m: *mut RdofModem, text: *const c_char) -> bool {
-    send_cwid(m, text, true)
+    let t = (*m).timeout_ms;
+    (*m).timeout_ms = t.min(CWID_NAK_MS);
+    let ok = send_cwid(m, text, true);
+    (*m).timeout_ms = t;
+    ok
 }
+
+const CWID_NAK_MS: c_int = 250;
 
 unsafe fn send_cwid(m: *mut RdofModem, text: *const c_char, quiet_ok: bool) -> bool {
     let mut p = [0u8; 40];

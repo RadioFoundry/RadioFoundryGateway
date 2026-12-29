@@ -588,7 +588,7 @@ enum {
 
 typedef struct {
     rdof_modem_t *m;
-    int mode, writes, waits, sleeps, replies, rx, lost, nak_cmd, nak_err, rssi;
+    int mode, writes, waits, sleeps, replies, rx, lost, nak_cmd, nak_err, rssi, wait_ms;
 } port_t;
 
 static void feed_frame(port_t *p, uint8_t cmd, const uint8_t *pl, size_t n)
@@ -638,6 +638,7 @@ static bool p_wait(void *ctx, int ms)
 {
     port_t *p = ctx;
     p->waits++;
+    p->wait_ms = ms;
     if (p->mode == P_UNPLUG_WAITING)
         rdof_modem_fail(p->m, "unplugged");
     if (p->mode == P_LATE) {
@@ -713,6 +714,8 @@ static void t_modem(void)
     modem_on(&m, &p, P_SILENT);
     CHECK(rdof_modem_send_cwid_unacked(&m, "W1AW") && m.no_reply == 0 && !m.error[0],
           "CW ID unacked: no reply is taken: %s", m.error);
+    CHECK(p.wait_ms == 250 && m.timeout_ms == 1000, "CW ID unacked: a refusal waited on 250 ms (%d), then %d again",
+          p.wait_ms, m.timeout_ms);
     modem_on(&m, &p, P_ACK);
     CHECK(rdof_modem_send_cwid_unacked(&m, "W1AW"), "CW ID unacked: an ACK is taken");
     modem_on(&m, &p, P_NAK);
