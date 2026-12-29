@@ -352,12 +352,38 @@ impl Site {
         self.phone_ev(PH_CANCEL, p.phone, p.caller, p.called, R_MESSAGE_ACCEPTED, WHY_OK);
     }
 
-    /// A phone call granted on ch: the channel knows its call; no hang time, the line call timer.
+    /// A phone call answered with no payload channel idle: the network call on one (not the TSCC's slot) is cleared
+    /// for it, as RF beats the network; a local call isn't. One already clearing will do.
+    pub(super) fn phone_preempt(&mut self) {
+        let tscc = self.tscc_carrier * 2;
+        if (0..CHANNELS).any(|i| i != tscc && self.chans[i].r#use == USE_CLEAR) {
+            return;
+        }
+        let victim = (0..CHANNELS).find(|&i| {
+            let c = &self.chans[i];
+            i != tscc
+                && Self::live(c)
+                && c.net_last
+                && !(c.talking && !c.talking_net)
+                && c.phone == 0
+                && c.flags & (F_EMERGENCY | F_DATA) == 0
+        });
+        let Some(ch) = victim else { return };
+        let (src, dst) = (self.chans[ch].src, self.chans[ch].dst);
+        self.log(format_args!("phone: the network call {src} -> {dst} on ch {ch} cleared for a phone call"));
+        self.clear(ch, CLOSE_PREEMPT);
+    }
+
+    /// A phone call granted on ch: the channel knows its call; no hang time (its outbound is the line's voice from
+    /// answer to clear, so nothing goes between its bursts: no Late_Entry grant, check or P_PROTECT), the line call
+    /// timer.
     pub(super) fn phone_open(&mut self, p: &Pend, ch: usize) {
         self.phone.calls += 1;
         let line = self.cfg.line_ms;
         let c = &mut self.chans[ch];
         c.phone = p.phone;
+        c.r#use = USE_CALL;
+        c.park_until_ms = 0;
         if line != 0 {
             c.call_end_ms = self.now + line as i64;
         }
