@@ -312,7 +312,7 @@ pub unsafe extern "C" fn rdof_txvr_init(t: *mut RdofTxvr, radio: *mut RdofRadio,
     (*t).csbk_preambles = 2;
     (*t).answer_s = 0.75;
     (*t).answer_max_s = 5.0;
-    (*t).cwid_every_s = 900.0;
+    (*t).cwid_every_s = 600.0;
     (*t).tuned_at = f64::NEG_INFINITY;
     (*t).air_until = f64::NEG_INFINITY;
     (*t).last_status = f64::NEG_INFINITY;

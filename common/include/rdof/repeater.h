@@ -195,9 +195,10 @@ typedef struct rdof_repeater {
     rdof_jb_t jb;     /* the network's jitter buffer: fixed at prebuffer unless jb.adaptive */
     uint8_t preempt[4]; /* a network stream that takes its slot from another network stream (rdof_repeater_preempt) */
     bool has_preempt;
+    double keyed_at; /* its last key-up: keyed a whole cwid_every_s, it IDs in a call hang (R3.9) */
 } rdof_repeater_t;
 
-/* Defaults: both slots, T_MSInactiv 5 s, call hang 3 s, prebuffer 6 (the jitter buffer fixed), CW ID every 900 s. */
+/* Defaults: both slots, T_MSInactiv 5 s, call hang 3 s, prebuffer 6 (the jitter buffer fixed), CW ID every 600 s. */
 void rdof_repeater_init(rdof_repeater_t *r, rdof_radio_t *radio, uint32_t peer_id, uint32_t rx_freq, uint32_t tx_freq,
                       int cc);
 void rdof_repeater_set_call_hang(rdof_repeater_t *r, double call_hang_s);
