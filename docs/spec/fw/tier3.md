@@ -1306,8 +1306,9 @@ A minimal SIP user agent (RFC 3261, UDP only):
   sip).
 - Behind NAT: the server's responses to REGISTER say where it saw the site (Via `received=`, `rport=`, RFC 3581).
   When that isn't the site's own address, the Contact and the SDP carry it (the RTP port as `rtp_port`, taken as
-  kept by the NAT), so a server that sends RTP where the SDP says (no symmetric RTP, Asterisk's `nat=no`) reaches the
-  site; on air, the line's audio never came back until it did. Test: `learns_its_public_address` (rust sip).
+  kept by the NAT), so a server that sends RTP where the SDP says (no symmetric RTP: a PBX with its NAT handling
+  off) reaches the site; on air, the line's audio never came back until it did. Test: `learns_its_public_address`
+  (rust sip).
 - INVITE, ACK, CANCEL and BYE both ways; OPTIONS answered 200. A second INVITE during a call gets 486. A
   re-INVITE in an established call (a session refresh, hold, the far end's audio moved) gets 200 with the call's SDP
   as it stands, sent until its ACK; a new address for the far end's audio is taken (0.0.0.0, on hold: no audio
