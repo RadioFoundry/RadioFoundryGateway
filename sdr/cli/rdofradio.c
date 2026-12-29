@@ -3506,7 +3506,7 @@ static int owner_yield_(double now, double asked)
     if (hat_on) { /* the site stops writing; what it queued plays out in a few slots */
         if (!RP.on) {
             RP.on = true;
-            rdofradio_t3_hat_pause(true);
+            rdofradio_t3_hat_pause(true, "a bench job has the modem");
             rdof_modem_dmr_start(&R.client, false);
             say("bench: a job pauses the trunked site on the modem\n");
         }
@@ -3577,7 +3577,7 @@ static void owner_resume_now(bool txvr)
             say("bench: the modem didn't go back to the trunked site: %s\n", R.client.error);
         else
             say("bench: the modem is the trunked site's again\n");
-        rdofradio_t3_hat_pause(false);
+        rdofradio_t3_hat_pause(false, NULL);
         return;
     }
 #endif
@@ -8887,6 +8887,46 @@ static bool hat_modem_up(void)
     return mm_unkey() && rdof_radio_tune_duplex(&R.radio, t->car[0].rx_hz, t->car[0].tx_hz, t->cfg.cc, 255);
 }
 
+/* tier3-hat.md 3.9: the site's CW ID, every cwid_every_s at the first time with no call on the site and no bench job.
+ * The site pauses as for a job, the modem goes idle for the CW, then it is set up on the site's carrier again. */
+#define HAT_CW_START_S 2.0 /* for the modem to key for the CW */
+#define HAT_CW_MAX_S 60.0  /* 40 characters at the slowest speed in use, with room */
+static double hat_last_id = -INFINITY;
+
+static bool hat_cw_done(void)
+{
+    const double t0 = now_s();
+    bool on = false;
+    while (!stop && !P.gone && now_s() - t0 < HAT_CW_MAX_S) {
+        rdof_mmdvm_status_t st = {0};
+        if (rdof_modem_status(&R.client, &st)) {
+            on = on || st.transmitting;
+            if (!st.transmitting && (on || now_s() - t0 >= HAT_CW_START_S))
+                return true;
+        }
+        p_sleep(NULL, 50);
+    }
+    snprintf(R.client.error, sizeof R.client.error, "still sending the CW ID after %.0f s", HAT_CW_MAX_S);
+    return false;
+}
+
+static void hat_cwid(double now)
+{
+    const rdofradio_t3_cfg_t *t = &t3cfg.t;
+    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s || !rdofradio_t3_hat_quiet())
+        return;
+    hat_last_id = now;
+    rdofradio_t3_hat_pause(true, "the CW ID");
+    if (rdof_modem_dmr_start(&R.client, false) && mm_unkey() && rdof_modem_send_cwid(&R.client, t->cwid) &&
+        hat_cw_done())
+        say("tier3: CW ID %s\n", t->cwid);
+    else
+        say("tier3: CW ID: %s\n", R.client.error);
+    if (!rdof_modem_start(&R.client, 1) || !hat_modem_up())
+        say("tier3: the modem didn't go back to the trunked site after the CW ID: %s\n", R.client.error);
+    rdofradio_t3_hat_pause(false, NULL);
+}
+
 /* what the port read, while the site has the modem: GET_STATUS replies to the site (the client drops them unasked);
  * with no receiver, what the modem heard too (each frame at the time its last byte was read) */
 static void hat_frame_in(void *ctx, uint8_t cmd, const uint8_t *p, size_t len)
@@ -9080,6 +9120,8 @@ static int mmdvm_main(int argc, char **argv, const char *port, int baud, double 
             rdofradio_t3_poll();
             if (rdofradio_t3_hat_down(now))
                 rdofradio_t3_hat_again(hat_modem_up());
+            else
+                hat_cwid(now);
         }
 #endif
         if (now - last_poll >= POLL_S) {

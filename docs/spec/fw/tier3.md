@@ -498,6 +498,8 @@ Not built, and why:
 - A withdraw that drops the carrier: `withdraw` stops the TSCC's PDUs and short LC but keys idle bursts (each TX
   path, SDR, modem and split half, takes the TSCC carrier as always on). An MS hunting then dwells on a carrier with
   no TSCC, as on air on 2026-11-14 (it moved on after a dwell), where a failed site would leave nothing.
+- A CW ID (`cwid`, a site on an MMDVM modem): the carrier stops for each ID, at a time with no call on the site
+  ([tier3-hat.md](tier3-hat.md) 3.9). A site on the SDR sends none.
 
 ### 3.13 Full-duplex individual calls
 

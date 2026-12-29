@@ -562,6 +562,8 @@
         "broadcast": {"type": "object"},
         "services": {"type": "object"},
         "auth": {"enum": ["off", "registration", "required"]},
+        "cwid": {"type": "string"},
+        "cwid_every_s": {"type": "number", "exclusiveMinimum": 0},
         "standby": {"oneOf": [{"type": "boolean"},
                               {"type": "object", "additionalProperties": false,
                                "properties": {"takeover_s": {"type": "number", "minimum": 12, "maximum": 120},

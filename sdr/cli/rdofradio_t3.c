@@ -2767,7 +2767,7 @@ static double raw_s(void)
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-void rdofradio_t3_hat_pause(bool pause)
+void rdofradio_t3_hat_pause(bool pause, const char *why)
 {
     if (!H.on)
         return;
@@ -2778,9 +2778,22 @@ void rdofradio_t3_hat_pause(bool pause)
         H.slc_sent = false;
         H.state = -1;
         H.up_t = DEV.now();
-        tsay("carrier 1 (modem): %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
+        if (pause)
+            tsay("carrier 1 (modem): %s: paused", why);
+        else
+            tsay("carrier 1 (modem): the modem is back: on again");
     }
     pthread_mutex_unlock(&T.mu);
+}
+
+bool rdofradio_t3_hat_quiet(void)
+{
+    if (!H.on || !T.u)
+        return false;
+    pthread_mutex_lock(&T.mu);
+    const bool q = rdof_t3unit_quiet(T.u);
+    pthread_mutex_unlock(&T.mu);
+    return q;
 }
 
 bool rdofradio_t3_hat_down(double now)
@@ -3092,10 +3105,12 @@ void rdofradio_t3_hat_sim_stop(void)
     HS.quit = true;
     pthread_join(HS.thread, NULL);
     close(HS.fd);
-    uint32_t c[5];
+    uint32_t c[6];
     rdof_t3hatsim_counts(HS.s, c);
-    fprintf(stderr, "sim-hat: %u key-ups, %u unkeys, %u watchdog drops, %u short LC cycles Null while written, %u NAKs\n",
-            c[0], c[1], c[2], c[3], c[4]);
+    fprintf(stderr,
+            "sim-hat: %u key-ups, %u unkeys, %u watchdog drops, %u short LC cycles Null while written, %u NAKs, "
+            "%u CW IDs\n",
+            c[0], c[1], c[2], c[3], c[4], c[5]);
     free(HS.s);
     HS.on = false;
 }
@@ -3105,6 +3120,10 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
                            const rdofradio_t3_dev_t *dev, char *err, size_t cap)
 {
     const rdofradio_t3_cfg_t *t = &c->t;
+    if (t->cwid[0]) { /* the SDR's modem and the split halves send no CW */
+        snprintf(err, cap, "%s: cwid: only a site on an MMDVM modem sends a CW ID (rdofradio --mmdvm)", t->name);
+        return false;
+    }
     all_split = !t->car[0].tx_sdr;
     for (int k = 0; all_split && k < t->ncar; k++)
         if (t->car[k].tx_sdr || !t->car[k].port[0] || (!t->car[k].rx_sdr && !t->car[k].rx_port[0])) {

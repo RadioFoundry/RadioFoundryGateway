@@ -129,6 +129,9 @@ bool rdof_t3unit_data_tx(rdof_t3unit_t *u, uint32_t src, uint32_t dst, bool grou
 /* True while the site's packet (rdof_t3unit_data_tx) waits for its channel or goes down: the next one waits. A
  * response doesn't count. */
 bool rdof_t3unit_data_busy(const rdof_t3unit_t *u);
+/* No call, call hang or clear on any channel, no call queued and no packet of the site's going: the carrier may stop
+ * for a CW ID (tier3-hat.md 3.9) without cutting anything. */
+bool rdof_t3unit_quiet(const rdof_t3unit_t *u);
 
 /* An MQTT message (any topic the subscriptions bring). */
 void rdof_t3unit_message(rdof_t3unit_t *u, const char *topic, const void *data, size_t len);

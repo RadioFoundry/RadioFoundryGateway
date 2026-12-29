@@ -1574,6 +1574,19 @@ pub unsafe extern "C" fn rdof_t3unit_data_busy(u: *const Unit) -> bool {
     !u.is_null() && (*u).dl.on
 }
 
+/// No call, call hang or clear on any channel, no call queued and none of the site's packets going: the carrier may
+/// stop for a while (a CW ID, tier3-hat.md 3.9) without cutting anything.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_quiet(u: *const Unit) -> bool {
+    if u.is_null() || (*u).dl.on {
+        return false;
+    }
+    let mut s = Status::default();
+    t3::rdof_t3_status((*u).site, &mut s);
+    let busy = |u: u8| u == t3::USE_CALL || u == t3::USE_HANG || u == t3::USE_CLEAR;
+    s.queue == 0 && !s.ch.iter().take(usize::from(s.nch)).any(|x| busy(x.r#use))
+}
+
 /// The site sends a packet (a data header and its blocks, as the IP gateway builds them: control as MMDVM's
 /// DMR_DATA) from src to dst (an MS or, group, a talkgroup): a channel is asked for and the packet goes once it is
 /// open. A response (an ACK, up to RESP_BURSTS) goes at once and only on the open data channel it answers, beside a

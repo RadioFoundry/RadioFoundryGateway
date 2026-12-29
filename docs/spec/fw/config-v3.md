@@ -310,7 +310,7 @@ them. An SFR or DCDM frequency takes `prebuffer`, the jitter buffer and the CW I
 | `jitter_min_ms`, `jitter_max_ms` | ms | 180, 480 | auto's bounds: 60 ≤ min ≤ max ≤ 3000, each rounded up to whole bursts |
 | `prebuffer` | int | 6 | the older fixed size, in bursts; set, it turns auto off. Not with `jitter_buffer` |
 | `cwid` | str, ≤ 40 | `""` | the CW ID; empty: none |
-| `cwid_every_s` | number | 900 | |
+| `cwid_every_s` | number | 600 | |
 
 `jitter_buffer: 300` is a fixed 5 bursts (300 / 60); `310` is 6, since milliseconds round up. `prebuffer: 4` is the
 same as `jitter_buffer: 240`.
@@ -444,7 +444,7 @@ and the one that sends `out` ([../repeater.md](../repeater.md)).
 | `policy`, policy keys | | | §8, for both slots |
 | `hang_s` | number, > 0 | 5.0 | the repeater's hang |
 | `call_hang_s` | number, ≥ 0 | 3.0 | a call's hang |
-| `cwid`, `cwid_every_s` | | `""`, 900 | the CW ID |
+| `cwid`, `cwid_every_s` | | `""`, 600 | the CW ID (repeater.md R3.9) |
 | `short_lc_ts1_low` | bool | false | |
 | `active_slots` | `[1]`, `[2]`, `[1, 2]` | `[1, 2]` | the slots it repeats |
 | `slot_timing` | object | the top level's, on a split or the SDR | `utc` only on a split or the SDR |
@@ -516,6 +516,7 @@ tier3.md section 4 and 3.8; the manager's `cfg` documents override them (tier3.m
 | `broadcast` | object | 5, 10, 6, 0, 0, 0, 6, 0 | `adjacent_s`, `chan_freq_s`, `local_time_s`, `call_timers_s`, `vote_now_s`, `ann_tscc_s`: 0 (off) or 1-600; `vote_blk`: 2-10 TDMA frames; `priority`: 0-7 (tier3.md 3.11) |
 | `services` | object | | `emergency_preempt` (bool, false): clear a running call for a waiting emergency (tier3.md 3.9); `power_save` (0-7, 0), `power_save_awake_s` (0.1-60, 1), `power_save_group_hold_s` (0-10, 2), `mass_reg_at_start_s` (0-200000, 0) (tier3.md 3.11); `hibernate_s` (0 or 1-300, 0) (tier3.md 3.12); `duplex` (bool, false) (tier3.md 3.13); `composite_tscc` (bool, false): the TSCC's slot carries a call when no payload channel is free (tier3.md 3.19); `composite_late_entry` (bool, false): while that slot is lent, Late_Entry grants as P_GRANTs on it in its call's hang time (tier3.md 3.19); `transmit_interrupt` (bool, false): a listener may interrupt the talker, an ALS caller end the call, and an expired call timer de-keys the talker first (tier3.md 3.20) |
 | `auth` | `off`, `registration`, `required` | `off` | MS authentication (tier3.md 3.14): challenge MSs with a key (`cfg/ms` `auth_k`) at registration, or every MS |
+| `cwid`, `cwid_every_s` | str ≤ 40, number > 0 | `""`, 600 | the CW ID: the text (such as a callsign), sent every `cwid_every_s` at a time with no call on the site (tier3-hat.md 3.9). Off when empty. A site on an MMDVM modem only |
 | `standby` | bool or object | false | two hosts with these settings, one on the air, the other taking over (tier3.md 6.2): `true`, or `{"takeover_s": 13, "fence_s": 9}` (`fence_s` 9-60, `takeover_s` at least `fence_s` + 3, at most 120). Needs the site's mqtt network; rdofradio only |
 
 Its frequencies are its own: no other app, gateway, transceiver or receiver uses them, and every carrier's color

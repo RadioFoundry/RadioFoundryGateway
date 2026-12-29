@@ -276,6 +276,27 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
             return false;
         }
     }
+    /* "cwid", "cwid_every_s" (tier3-hat.md 3.9): off unless set */
+    t->cwid[0] = 0, t->cwid_every_s = 600;
+    {
+        const rdof_jdoc_t *d = rdof_plan_doc(p);
+        const int a = rdof_plan_app_node(p, u->app);
+        const int ci = a >= 0 ? rdof_jget(d, a, "cwid") : -1, ei = a >= 0 ? rdof_jget(d, a, "cwid_every_s") : -1;
+        const rdof_jnode_t *cn = ci >= 0 ? rdof_jnode(d, ci) : NULL, *en = ei >= 0 ? rdof_jnode(d, ei) : NULL;
+        const char *where = s->app[u->app].name;
+        if (cn && cn->type == RDOF_JSTR) {
+            snprintf(t->cwid, sizeof t->cwid, "%s", cn->str);
+        } else if (cn && cn->type != RDOF_JNULL) {
+            snprintf(err, cap, "apps.%s.cwid: the text to send in CW, such as a callsign", where);
+            return false;
+        }
+        if (en && (en->type != RDOF_JNUM || !(en->num > 0))) {
+            snprintf(err, cap, "apps.%s.cwid_every_s: a number of seconds over 0", where);
+            return false;
+        }
+        if (en)
+            t->cwid_every_s = en->num;
+    }
     /* the IP gateway app beside the site: the site's packet data goes to it (tier3.md 3.16) */
     o->has_ipgw = false;
     if (rdof_site_app_of(s, RDOF_APP_IPGW) >= 0) {

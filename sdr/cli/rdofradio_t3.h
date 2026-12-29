@@ -109,8 +109,12 @@ typedef struct {
 } rdofradio_t3_hat_t;
 bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, const rdofradio_t3_dev_t *dev,
                             const rdofradio_t3_hat_t *hat, char *err, size_t cap);
-/* A bench job has the modem (true; nothing written, the grid dropped), or it's back (false: set up again first). */
-void rdofradio_t3_hat_pause(bool pause);
+/* A bench job or the CW ID has the modem (true; nothing written, the grid dropped; why for the log), or it's back
+ * (false: set up again first; why unused). */
+void rdofradio_t3_hat_pause(bool pause, const char *why);
+/* No call on the site, none queued and no packet of the site's going: the modem may stop for a CW ID (tier3-hat.md
+ * 3.9). */
+bool rdofradio_t3_hat_quiet(void);
 /* Whether the modem has been off the air some seconds at now (it started over, or doesn't answer): it wants its setup
  * again. True once per try, and the site lets go of it: rdofradio_t3_hat_again() once it is set up. */
 bool rdofradio_t3_hat_down(double now);
