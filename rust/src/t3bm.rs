@@ -580,6 +580,10 @@ pub unsafe fn bm_setup_out(u: *mut Unit, e: &Event) {
     if e.op != t3::SETUP_REQUEST || e.flags & t3::SETUP_F_ALS != 0 {
         return; // ambient listening stays on the MQTT network
     }
+    // a new call between the two: whichever network takes it carries its data (the master's take is kept anew)
+    for d in b.data_ok.iter_mut().filter(|d| d.0 == e.src && d.1 == e.dst) {
+        *d = (0, 0, 0);
+    }
     if denied(u, NET_BM, false, e.dst) {
         return; // the site's rules keep calls to it off the master
     }
@@ -676,7 +680,7 @@ pub unsafe fn bm_data_out(u: *mut Unit, nd: &NetData) -> bool {
                     o.bytes(b" waits to go up");
                 });
             }
-            None => data_lost(u, nd, b"dropped: the queue to the master is full"),
+            None => data_lost(u, nd.head.src, nd.head.dst, b"dropped: the queue to the master is full"),
         }
         return true;
     }
@@ -685,13 +689,13 @@ pub unsafe fn bm_data_out(u: *mut Unit, nd: &NetData) -> bool {
 }
 
 /// A message the site took from an MS (acknowledged on the air) that can't go up: said and counted.
-unsafe fn data_lost(u: *mut Unit, nd: &NetData, why: &[u8]) {
+unsafe fn data_lost(u: *mut Unit, src: u32, dst: u32, why: &[u8]) {
     (*bm(u)).n.data_dropped += 1;
     log(u, |o| {
         o.bytes(b"tier3: brandmeister: packet data ");
-        o.int(i64::from(nd.head.src), 0);
+        o.int(i64::from(src), 0);
         o.bytes(b" -> ");
-        o.int(i64::from(nd.head.dst), 0);
+        o.int(i64::from(dst), 0);
         o.bytes(b" ");
         o.bytes(why);
     });
@@ -705,7 +709,7 @@ unsafe fn data_next(u: *mut Unit) {
         let w = b.data_q[0];
         b.data_q.rotate_left(1);
         b.data_q[DATA_WAITS - 1].used = false;
-        data_lost(u, &w.nd, b"dropped: no slot to the master for 20 s");
+        data_lost(u, w.nd.head.src, w.nd.head.dst, b"dropped: no slot to the master for 20 s");
     }
     let b = &mut *bm(u);
     if b.data.on || !b.data_q[0].used || slot_for(b, None, now) == 0 {
@@ -720,7 +724,9 @@ unsafe fn data_next(u: *mut Unit) {
 /// A message starts up on a free slot.
 unsafe fn data_start(u: *mut Unit, nd: &NetData) {
     let now = (*u).now_ms;
-    let Some(msg) = nd.msg() else { return data_lost(u, nd, b"dropped: not a message the site can send") };
+    let Some(msg) = nd.msg() else {
+        return data_lost(u, nd.head.src, nd.head.dst, b"dropped: not a message the site can send");
+    };
     let slot = slot_for(&*bm(u), None, now);
     let mut pre = [[0u8; 33]; DATA_PRE];
     let cc = c_int::from((*u).cfg.cc);
@@ -1052,6 +1058,20 @@ pub unsafe extern "C" fn rdof_t3unit_bm_link(u: *mut Unit, up: bool) {
     if !b.on || b.up == up {
         return;
     }
+    if !up {
+        // the messages going up and waiting are lost with the login
+        if b.data.on {
+            let h = b.data.msg.head;
+            data_lost(u, h.src, h.dst, b"dropped: the login went down");
+        }
+        for i in 0..DATA_WAITS {
+            let w = (*bm(u)).data_q[i];
+            if w.used {
+                data_lost(u, w.nd.head.src, w.nd.head.dst, b"dropped: the login went down");
+            }
+        }
+    }
+    let b = &mut *bm(u);
     // whatever the master had is unknown after a new login: key again what's wanted
     for t in b.tgs.iter_mut() {
         *t = BmTg::default();

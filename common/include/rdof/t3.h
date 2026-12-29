@@ -391,6 +391,9 @@ void rdof_t3_net_setup(rdof_t3_site_t *s, const rdof_t3_setup_t *m, int64_t now_
 void rdof_t3_net_private(rdof_t3_site_t *s, uint32_t stream, uint32_t src, uint32_t dst, int64_t now_ms);
 void rdof_t3_net_private_end(rdof_t3_site_t *s, uint32_t stream);
 void rdof_t3_net_link(rdof_t3_site_t *s, bool connected);
+/* An ID the unit answers itself (its parrot): a private call to it goes the network's way, with no network up; 0
+ * none. */
+void rdof_t3_local_id(rdof_t3_site_t *s, uint32_t id);
 void rdof_t3_neighbors(rdof_t3_site_t *s, const rdof_t3_neighbor_t *n, int count);
 /* C_SYScode from its parts (model 0-3, par 1-3); 0 when they don't fit the model */
 uint16_t rdof_t3_syscode(uint8_t model, uint16_t net, uint16_t site, uint8_t par);

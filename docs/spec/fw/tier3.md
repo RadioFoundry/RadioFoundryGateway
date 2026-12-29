@@ -1474,7 +1474,8 @@ slot"; 6.6.1.6.1; 6.6.2.1 c: "the corresponding full duplex gateways"). What it 
 ### 3.24 The site's parrot
 
 A `parrot` app beside the site (config-v3.md 6, one ID in `pc`; a `tg` or a range is refused) is answered by the
-site itself: no network carries the call, and the parrot needs none.
+site itself: no network carries the call, and the parrot needs none (a call to its ID goes the network's way with no
+network up, and isn't dropped when one goes down: `rdof_t3_local_id`).
 
 - A private voice call to its ID: the setup request (`EV_NET_SETUP`) isn't sent to the MQTT network or the master;
   the unit accepts it at its next tick, and the controller grants the call as one to the network.
@@ -1487,8 +1488,8 @@ site itself: no network carries the call, and the parrot needs none.
 - Only voice calls are the parrot's: packet data and ambient listening to its ID go where they would without it
   (radios send IP data to 9999999, the IP gateway's any-gateway ID: ipgw.md).
 - Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master, though the rules
-  keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; a `tg` parrot
-  refused).
+  keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; a site with no
+  network; a `tg` parrot refused).
 
 ## 4. Settings (config-v3 `tier3` app)
 
@@ -1959,8 +1960,11 @@ it on the air (5.10's relay), then sends it up as DMRD data bursts: 15 preamble 
 blocks, one every 60 ms, on the slot a new private call would take. The master answers data only after a long
 preamble (brandmeister.md 7). One message goes up at a time, and never on a slot carrying a call: up to 2 more
 wait their turn, each for 20 s. One that can't wait (the queue full, or 20 s gone) is said in the log and counted in
-`data_dropped`. Its answers down (a link ACK, a reply text) aren't carried yet: `data_dropped`. Test:
-`e2e_t3_bm_data`.
+`data_dropped`, as are the message going up and those waiting when the login goes down. A call the master took
+keeps its data going up for 30 s after its last message; a new setup between the two IDs asks again, so a call the
+MQTT network takes after carries its data there. Data a call keeps off the MQTT network by the rules never goes there
+when the login is down. Its answers down (a link ACK, a reply text) aren't carried yet: `data_dropped`. Test:
+`e2e_t3_bm_data` (two messages at once; the login closed while they go up).
 
 **Talkgroups (`activate`, on by default).** The master carries a dynamic talkgroup to a login once a call is keyed
 on it there, for 15 minutes after the last. So:

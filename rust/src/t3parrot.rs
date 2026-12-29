@@ -34,6 +34,7 @@ pub unsafe extern "C" fn rdof_t3unit_parrot(u: *mut Unit, id: u32) {
     (*s).p.ctx = u.cast();
     (*s).id = id;
     (*s).caller = 0;
+    t3::rdof_t3_local_id((*u).site, id);
     (*s).ch = -1;
     if id != 0 {
         log(u, |o| (o.bytes(b"tier3: parrot: private calls to "), o.int(i64::from(id), 0), o.bytes(b" come back")).2);
