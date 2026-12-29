@@ -55,7 +55,8 @@ printf '6 1000001 private 9990999 1500\n' > "$D/alone.script"
 "$BIN/fakebm" --port $PORT --password passw0rd --close-s 10.4 > "$D/fakebm3" 2>&1 &
 FB=$!
 sleep 0.3
-"$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/site.json" --air-ms 2 --sim-id 1000001 \
+sed 's/"hang_s": 2/"hang_s": 4/' "$D/site.json" > "$D/hang4.json" # the playback on the caller's channel, in its hang
+"$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/hang4.json" --air-ms 2 --sim-id 1000001 \
     --sim-tg 91 --sim-script "$D/alone.script" --seconds 13 > "$D/drop" 2>&1
 kill $FB 2>/dev/null
 wait $FB 2>/dev/null

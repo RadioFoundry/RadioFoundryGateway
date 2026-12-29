@@ -3010,7 +3010,7 @@ impl Site {
         }
         let (now, own) = (self.now, self.local_net);
         for c in self.chans.iter_mut() {
-            if Self::live(c) && c.talking_net && (c.src != own || own == 0) {
+            if Self::live(c) && c.talking_net && (c.talker != own || own == 0) {
                 c.talking = false;
                 c.talking_net = false;
                 c.stream = 0;
