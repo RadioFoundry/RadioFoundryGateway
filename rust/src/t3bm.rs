@@ -18,10 +18,10 @@
 //!   radio registers to a talkgroup in wide_tg that isn't on the login yet, the site keys it: voice headers and a
 //!   terminator, no voice, from a radio registered to it (radio_src: the master takes a radio's call, not the
 //!   login's). A stream down with no voice before its end (another site's key-up) isn't played. When no radio wants a
-//!   talkgroup any more and none called on it for UNLINK_AFTER_MS, the site keys TG 4000 on its slot (it drops every dynamic talkgroup on
-//!   that slot: Homebrew has no way to drop one) and keys the slot's others again. renew_s keys a wanted talkgroup
-//!   again when nothing was keyed on it for that long (the master's dynamic timer). A talkgroup pinned to a slot
-//!   (ts1_tg / ts2_tg) is the login's static there: never keyed.
+//!   talkgroup any more and none called on it for unlink_s, the site keys TG 4000 on its slot (it drops every
+//!   dynamic talkgroup on that slot: Homebrew has no way to drop one) and keys the slot's others again. renew_s keys
+//!   a wanted talkgroup again when nothing was keyed on it for that long (the master's dynamic timer). A talkgroup
+//!   pinned to a slot (ts1_tg / ts2_tg) or listed by the master's API is the login's static there: never keyed.
 
 use super::*;
 use crate::hblink::{rdof_dmrd_packet, rdof_hb_sink_init, rdof_hb_sink_on_frame, rdof_parse_dmrd, RdofHbSink};
@@ -139,9 +139,9 @@ pub struct Bm {
     ups: [UpSlot; 2],
     downs: [DownSlot; 2],
     pins: [(u32, u8); BM_PINS], // (talkgroup, slot) from the settings: statics at the master, never keyed
-    statics: [(u32, u8); BM_STATICS], // (talkgroup, slot): the login's statics as the master's API lists them (the same)
-    statics_known: bool,              // the API's list was read: a talkgroup down on a slot not keyed isn't taken as static
-    statics_hold_ms: i64,             // no talkgroup keyed until then: the first read after a login is under way
+    statics: [(u32, u8); BM_STATICS], // (talkgroup, slot): the login's statics as the master's API lists them
+    statics_known: bool,  // the API's list was read: a talkgroup down on a slot not keyed isn't taken as static
+    statics_hold_ms: i64, // no talkgroup keyed until then: the first read after a login is under way
     twins: [u32; 4],            // streams dropped as another network's copy of a call
     heads: [[RdofNetBurst; HEADS]; 2], // per slot: a new stream's headers, held until its voice comes
     nheads: [usize; 2],
@@ -950,14 +950,15 @@ pub unsafe extern "C" fn rdof_t3unit_bm_statics_wait(u: *mut Unit) {
 fn statics_of(t: &[u8]) -> Option<([(u32, u8); BM_STATICS], usize)> {
     let (mut out, mut n, mut more) = ([(0u32, 0u8); BM_STATICS], 0, 0);
     let mut add = |tg: u64, slot: u64| {
-        if tg == 0 || tg > u64::from(u32::MAX) || !(1..=2).contains(&slot) || out[..n].contains(&(tg as u32, slot as u8)) {
+        let p = (tg as u32, slot as u8);
+        if tg == 0 || tg > u64::from(u32::MAX) || !(1..=2).contains(&slot) || out[..n].contains(&p) {
             return;
         }
         if n == BM_STATICS {
             more += 1;
             return;
         }
-        out[n] = (tg as u32, slot as u8);
+        out[n] = p;
         n += 1;
     };
     // what the master carries to the login with no key-up: its statics, the clusters it's in, the timed ones

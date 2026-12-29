@@ -1106,7 +1106,8 @@ static void test_bm_statics(void)
     static char big[4096];
     int n = snprintf(big, sizeof big, "{\"staticSubscriptions\":[");
     for (int i = 0; i < 70; i++)
-        n += snprintf(big + n, sizeof big - (size_t)n, "%s{\"talkgroup\":%d,\"slot\":%d}", i ? "," : "", 1000 + i, 1 + i % 2);
+        n += snprintf(big + n, sizeof big - (size_t)n, "%s{\"talkgroup\":%d,\"slot\":%d}", i ? "," : "", 1000 + i,
+                      1 + i % 2);
     snprintf(big + n, sizeof big - (size_t)n, "]}");
     CHECK(rdof_t3unit_bm_statics(u, big, strlen(big)) == 64, "BM: 64 of 70 statics kept");
     bm_close(u, mem, ms);
