@@ -3240,14 +3240,9 @@ impl Site {
             self.pa_answer(ch, &a); // P_ACKU to a radio check or a selective clear (t3pcheck.rs)
         } else if let Some(m) = Maint::decode(pdu) {
             let c = self.chans[ch];
-            // 6.6.2.3.1.6 b: any party's, as each MS sends them when its call timer runs out (6.6.2.3.2.9 c); with
-            // no CallTimer_Parms the MSs run timers of their own, so only the initiator's (or the called MS's)
-            let party = if self.cfg.call_timers_ms > 0 {
-                m.source != 0
-            } else {
-                m.source == c.src || (c.kind == KIND_PRIVATE && m.source == c.dst)
-            };
-            if m.kind == MAINT_DISCON && Self::live(&c) && party {
+            // 6.6.2.3.1.6 b: any party's, as each MS sends them when its call timer runs out (6.6.2.3.2.9 c), a
+            // talkgroup call's listeners too (P_MAINT's target is the TSI, table 7.32: it can't name the call)
+            if m.kind == MAINT_DISCON && Self::live(&c) && m.source != 0 {
                 self.heard(m.source);
                 self.clear(ch, CLOSE_DISCON);
             }
