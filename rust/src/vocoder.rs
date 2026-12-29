@@ -36,7 +36,8 @@ pub trait Vocoder {
     fn tick(&mut self, now: i64, send: &mut dyn FnMut(&[u8]));
     /// A new call: both directions from a clean state.
     fn reset(&mut self, now: i64, send: &mut dyn FnMut(&[u8]));
-    fn encode(&mut self, pcm: &[i16; SAMPLES], now: i64, send: &mut dyn FnMut(&[u8]));
+    /// False: not sent (the vocoder isn't up), so no answer comes for it.
+    fn encode(&mut self, pcm: &[i16; SAMPLES], now: i64, send: &mut dyn FnMut(&[u8])) -> bool;
     fn decode(&mut self, bits: &[u8; FRAME_BYTES], now: i64, send: &mut dyn FnMut(&[u8]));
     /// An answer; send for what it asks next (the configuration after a probe's answer).
     fn rx(&mut self, d: &[u8], now: i64, send: &mut dyn FnMut(&[u8])) -> Out;
@@ -108,6 +109,7 @@ pub struct Ambe3000 {
     next_ms: i64,
     owed: u32,     // requests unanswered
     owed_ms: i64,  // since when
+    checking: bool, // up, an answer not come in ANSWER_MS: a probe asks whether it's still there
     last_rx_ms: i64,
     pub prodid: [u8; 16],
     pub errors: u32, // answers it couldn't take: bad parity, a field refused
@@ -122,7 +124,17 @@ impl Default for Ambe3000 {
 
 impl Ambe3000 {
     pub fn new() -> Self {
-        Ambe3000 { state: S_DOWN, next_ms: 0, owed: 0, owed_ms: 0, last_rx_ms: 0, prodid: [0; 16], errors: 0, lost: 0 }
+        Ambe3000 {
+            state: S_DOWN,
+            next_ms: 0,
+            owed: 0,
+            owed_ms: 0,
+            checking: false,
+            last_rx_ms: 0,
+            prodid: [0; 16],
+            errors: 0,
+            lost: 0,
+        }
     }
 
     fn ask(&mut self, now: i64, d: &[u8], send: &mut dyn FnMut(&[u8])) {
@@ -191,11 +203,18 @@ impl Vocoder for Ambe3000 {
 
     fn tick(&mut self, now: i64, send: &mut dyn FnMut(&[u8])) {
         if self.owed > 0 && now - self.owed_ms > ANSWER_MS {
+            self.owed = 0;
+            if self.state == S_UP && !self.checking {
+                // an answer lost on UDP leaves one owed for good: a probe tells that from a vocoder gone
+                self.checking = true;
+                self.probe(now, send);
+                return;
+            }
             if self.state == S_UP {
                 self.lost += 1;
             }
             self.state = S_DOWN;
-            self.owed = 0;
+            self.checking = false;
             self.next_ms = now;
         }
         if self.owed == 0 && now >= self.next_ms {
@@ -219,9 +238,9 @@ impl Vocoder for Ambe3000 {
         }
     }
 
-    fn encode(&mut self, pcm: &[i16; SAMPLES], now: i64, send: &mut dyn FnMut(&[u8])) {
+    fn encode(&mut self, pcm: &[i16; SAMPLES], now: i64, send: &mut dyn FnMut(&[u8])) -> bool {
         if self.state != S_UP {
-            return;
+            return false;
         }
         let mut s = [0u8; 2 + 2 * SAMPLES];
         s[0] = F_SPEECHD;
@@ -232,6 +251,7 @@ impl Vocoder for Ambe3000 {
         let mut b = [0u8; 8 + 2 + 2 * SAMPLES];
         let n = packet(TYPE_SPEECH, &[&s], &mut b);
         self.ask(now, &b[..n], send);
+        true
     }
 
     fn decode(&mut self, bits: &[u8; FRAME_BYTES], now: i64, send: &mut dyn FnMut(&[u8])) {
@@ -255,6 +275,7 @@ impl Vocoder for Ambe3000 {
         self.owed = self.owed.saturating_sub(1);
         self.owed_ms = now;
         self.last_rx_ms = now;
+        self.checking = false;
         match ty {
             TYPE_CONTROL => {
                 self.control(f, now, send);
@@ -369,15 +390,30 @@ pub mod tests {
         assert_eq!(out.remove(0), [0x61, 0x00, 0x06, 0x00, 0x09, 0x21, 0x0B, 0x03, 0x2F, x]);
         v.rx(&[0x61, 0x00, 0x04, 0x00, F_RATET, 0x00, F_INIT, 0x00], t, &mut sent(&mut out));
         assert!(v.up());
-        // it stops answering: down, then probing again
-        v.encode(&pcm, t, &mut sent(&mut out));
+        // one answer lost (UDP), then nothing more to code: a probe, answered, and it stays up
+        assert!(v.encode(&pcm, t, &mut sent(&mut out)));
         out.clear();
         v.tick(t + 3500, &mut sent(&mut out));
+        assert!(v.up() && v.lost == 0, "one answer missing isn't a vocoder gone");
+        let probe = out.remove(0);
+        assert_eq!(parse(&probe).map(|p| p.1.to_vec()), Some(std::vec![F_PRODID]));
+        v.rx(&fake(&probe, bits, 0).unwrap(), t + 3510, &mut sent(&mut out));
+        v.tick(t + 7500, &mut sent(&mut out));
+        assert!(v.up() && v.lost == 0);
+        // it stops answering, the probe too: down, then probing again
+        let t = t + 7600;
+        out.clear();
+        assert!(v.encode(&pcm, t, &mut sent(&mut out)));
+        out.clear();
+        v.tick(t + 3500, &mut sent(&mut out));
+        assert!(v.up(), "a probe first");
+        out.clear();
+        v.tick(t + 7000, &mut sent(&mut out));
         assert!(!v.up());
         assert_eq!(v.lost, 1);
         assert_eq!(parse(&out[0]).map(|p| p.1.to_vec()), Some(std::vec![F_PRODID]));
         out.clear();
-        v.encode(&pcm, t + 3600, &mut sent(&mut out));
+        assert!(!v.encode(&pcm, t + 7100, &mut sent(&mut out)));
         assert!(out.is_empty(), "nothing coded while it's down");
     }
 

@@ -98,6 +98,7 @@ const DIGIT_GAP_MS: i64 = 4000; // or this long after the last digit
 const RTCP_EVERY_MS: i64 = 5000;
 const FRAMES: usize = 12;
 const LOUD: usize = 64;
+const LOUD_AGE_MS: i64 = 1000; // a frame's answer not come in this long: lost
 
 #[derive(Clone, Copy)]
 struct Pcm {
@@ -190,7 +191,7 @@ struct Leg {
     up_started: bool,
     bits: [[u8; FRAME_BYTES]; FRAMES],
     nbits: usize,
-    loud: [bool; LOUD], // each frame sent to be coded: whether the line was talking (in the order asked)
+    loud: [(bool, i64); LOUD], // each frame sent to be coded: whether the line was talking, when (in order)
     loud_r: usize,
     loud_n: usize,
     pc: PerCall, // this call's audio, for its end's log line
@@ -215,7 +216,7 @@ impl Leg {
             up_started: false,
             bits: [[0; FRAME_BYTES]; FRAMES],
             nbits: 0,
-            loud: [false; LOUD],
+            loud: [(false, 0); LOUD],
             loud_r: 0,
             loud_n: 0,
             pc: PerCall::default(),
@@ -394,6 +395,11 @@ pub unsafe fn start(u: *mut Unit, c: &PhoneCfg) -> bool {
         }
     });
     true
+}
+
+/// No call in hand.
+pub unsafe fn idle(u: *mut Unit) -> bool {
+    (0..CALLS).all(|k| !(*leg(u, k)).call.on)
 }
 
 /// Whether the line can take calls now: registered and the vocoder answering (the first call's session: the server
@@ -799,23 +805,34 @@ unsafe fn line_frame(u: *mut Unit, k: usize, pcm: &[i16; SAMPLES]) {
     if now < (*l).vox_until {
         (*l).pc.loud += 1;
     }
+    loud_age(l, now);
     if (*l).loud_n == LOUD {
         return; // the vocoder's behind: this frame dropped
     }
-    let i = ((*l).loud_r + (*l).loud_n) % LOUD;
-    (*l).loud[i] = now < (*l).vox_until;
-    (*l).loud_n += 1;
-    (*l).voc.encode(pcm, now, &mut voc_out(u, k));
+    if (*l).voc.encode(pcm, now, &mut voc_out(u, k)) {
+        let i = ((*l).loud_r + (*l).loud_n) % LOUD;
+        (*l).loud[i] = (now < (*l).vox_until, now);
+        (*l).loud_n += 1;
+    }
+}
+
+/// Frames sent to be coded LOUD_AGE_MS ago or more: their answers were lost (UDP), and those to come are later ones'.
+unsafe fn loud_age(l: *mut Leg, now: i64) {
+    while (*l).loud_n > 0 && now - (*l).loud[(*l).loud_r].1 >= LOUD_AGE_MS {
+        (*l).loud_r = ((*l).loud_r + 1) % LOUD;
+        (*l).loud_n -= 1;
+    }
 }
 
 /// A frame coded: onto the channel while the line talks; its talkspurt ended when it stops.
 unsafe fn line_bits(u: *mut Unit, k: usize, bits: &[u8; FRAME_BYTES]) {
     let l = leg(u, k);
+    loud_age(l, (*u).now_ms);
     if (*l).loud_n == 0 {
         return;
     }
     (*l).pc.coded += 1;
-    let loud = (*l).loud[(*l).loud_r];
+    let loud = (*l).loud[(*l).loud_r].0;
     (*l).loud_r = ((*l).loud_r + 1) % LOUD;
     (*l).loud_n -= 1;
     if loud {
@@ -837,6 +854,9 @@ unsafe fn rtp_in(u: *mut Unit, k: usize, from: Addr, d: &[u8]) {
     let c = (*l).call;
     if !c.on || c.media.addr.ip == 0 || d.len() < 12 || d[0] >> 6 != 2 {
         return;
+    }
+    if from.ip != c.media.addr.ip && from.ip != (*line(u)).ua.acct.server.ip {
+        return; // not the far end's (its SDP's address, or the server's relaying it)
     }
     let mut off = 12 + 4 * usize::from(d[0] & 0x0F);
     if d[0] & 0x10 != 0 && d.len() >= off + 4 {
@@ -948,7 +968,17 @@ pub unsafe fn rx(u: *mut Unit, sock: c_int, from: Addr, d: &[u8]) {
     }
     let now = (*u).now_ms;
     if sock == SOCK_SIP {
+        let n = (*l).ua.strangers;
         (*l).ua.rx(d, from, now, &mut sip_out(u));
+        if (*l).ua.strangers != n && n % 100 == 0 {
+            log(u, |o| {
+                say(o, b"SIP from ");
+                ip_port(o, from);
+                o.bytes(b", not the server: dropped (");
+                o.int(i64::from(n + 1), 0);
+                o.bytes(b" so far)");
+            });
+        }
         sip_events(u);
         drain(u);
         return;

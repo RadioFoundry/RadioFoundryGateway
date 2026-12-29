@@ -2988,7 +2988,8 @@ impl Site {
         self.pd_link_down();
         for i in 0..PENDING {
             let p = self.pend[i];
-            if p.used && (!p.caller_local || !p.called_local) && p.state != P_QUEUED {
+            // a phone call's other party is PSTNI, on the line, not the network: it goes on
+            if p.used && (!p.caller_local || !p.called_local) && p.state != P_QUEUED && p.phone == 0 {
                 self.pend[i].used = false;
                 if p.caller_local {
                     self.refuse(R_MSAWAY, p.caller, p.called);

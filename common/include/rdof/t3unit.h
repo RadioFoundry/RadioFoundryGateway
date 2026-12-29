@@ -189,6 +189,8 @@ bool rdof_t3unit_phone(rdof_t3unit_t *u, const rdof_t3phone_cfg_t *c);
 /* A datagram on phone calls' socket sock from ip (host order):port. */
 void rdof_t3unit_phone_rx(rdof_t3unit_t *u, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len);
 const rdof_t3unit_phone_counts_t *rdof_t3unit_phone_counts(const rdof_t3unit_t *u);
+/* No phone call in hand: rdof_t3unit_phone may start the line again (on a new address) losing nothing. */
+bool rdof_t3unit_phone_idle(rdof_t3unit_t *u);
 /* The login came up (logged in) or went down. Call rdof_t3unit_link too with whether any network is up. */
 void rdof_t3unit_bm_link(rdof_t3unit_t *u, bool up);
 /* A DMRD packet from the master (HBlink's form). */

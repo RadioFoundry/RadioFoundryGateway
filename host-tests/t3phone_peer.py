@@ -18,6 +18,7 @@ BASE_PORT: SIP; +1 RTP; +3 the vocoder. Prints what happened, one line each.
 """
 import hashlib
 import math
+import os
 import random
 import select
 import socket
@@ -27,6 +28,7 @@ import time
 
 BASE, SITE_SIP = int(sys.argv[1]), int(sys.argv[2])
 SECS, IN_AT, OD_AT = float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
+LOSE_EVERY = int(os.environ.get("RDOF_PEER_LOSE_EVERY", "0"))  # every this many encode answers lost: 0 none
 HOST = "127.0.0.1"
 REALM, PASSWORD = "sip.example.com", "secret"
 FRAME = bytes([0x5A, 0xC3, 0x0F, 0x96, 0x3C, 0xA5, 0x69, 0x0F, 0xF0])
@@ -290,7 +292,8 @@ def on_vocoder(d, src):
         voc.sendto(packet(0, b"\x09\x00\x0b\x00"), src)
     elif ty == 2 and f[:2] == b"\x00\xa0" and len(f) == 322:
         counts["encode"] += 1
-        voc.sendto(packet(1, b"\x01\x48" + FRAME), src)
+        if not (LOSE_EVERY and counts["encode"] % LOSE_EVERY == 0):  # answers lost on UDP
+            voc.sendto(packet(1, b"\x01\x48" + FRAME), src)
     elif ty == 1 and f[:2] == b"\x01\x48" and len(f) == 11:
         counts["decode"] += 1
         voc.sendto(packet(2, b"\x00\xa0" + struct.pack(">160h", *([1000] * 160))), src)

@@ -3138,6 +3138,12 @@ pub unsafe extern "C" fn rdof_t3unit_phone_rx(u: *mut Unit, sock: c_int, ip: u32
     }
 }
 
+/// Whether the line has no call in hand (it can be started again, on a new address, losing nothing).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_idle(u: *mut Unit) -> bool {
+    t3phline::idle(u)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_phone_counts(u: *const Unit) -> *const LineCounts {
     addr_of!((*u).phone.n)

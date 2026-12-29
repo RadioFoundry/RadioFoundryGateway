@@ -666,7 +666,7 @@ const T3_PDU = {C_ACKD: 'Acknowledged', C_NACKD: 'Refused', C_QACKD: 'Queued', C
 const T3_END = {hang: 'hang time over', timer: 'call time limit', disconnect: 'ended by the radio', command: 'cleared by a command',
   withdrawn: 'site off the air', preempted: 'pre-empted by an emergency call', interrupted: 'interrupted'};
 const T3_QUEUE = {queued: 'Call queued', dequeued: 'Left the queue', dropped: 'Dropped from the queue'};
-const t3Who = (id, group) => (group ? 'TG ' : '') + callId(id, group);
+const t3Who = (id, group) => !group && T3_GW[id] ? caller({src: id}) : (group ? 'TG ' : '') + id;
 const t3Where = x => x.carrier ? ' <span class="mute">· ' + L('carrier') + ' ' + x.carrier + ', ' + L('slot') + ' ' + x.slot + '</span>' : '';
 const t3Id = id => '<a href="#site" class="id" data-id="' + id + '">' + id + '</a>';
 const t3Age = ms => { const d = T3.d; return ago((d.now - ms) / 1000 + (Date.now() - T3.at) / 1000); };

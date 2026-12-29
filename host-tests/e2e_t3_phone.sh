@@ -7,11 +7,12 @@
 # by UDT), the server challenges the INVITE, rings and answers, the MS talks (its voice decoded and on to the line
 # by RTP) and hangs up (BYE). Then the line calls MS 1000002 by number: it's granted from PSTNI, the far phone's
 # tone coded and heard on the channel, and the far end hangs up. Last a call to the site's own number: answered, the
-# caller dials 1000001 then # by RFC 4733 events, and the call goes to it.
+# caller dials 1000001 then # by RFC 4733 events, and the call goes to it. With lose N, the vocoder loses every Nth
+# encode answer (as UDP may): each call's line audio is still coded to its end, and the vocoder stays up.
 #
-#   sh host-tests/e2e_t3_phone.sh <dir with rdofradio> [base port]
+#   sh host-tests/e2e_t3_phone.sh <dir with rdofradio> [base port [lose N]]
 set -u
-BIN=$1 P=${2:-47031}
+BIN=$1 P=${2:-47031} LOSE=${3:-0}
 D=$(mktemp -d "${TMPDIR:-/tmp}/rdof-t3ph.XXXXXX")
 trap 'kill $PEER 2>/dev/null; rm -rf "$D"' EXIT
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -29,7 +30,7 @@ cat > "$D/site.json" <<J
                      "vocoder": "127.0.0.1:$((P + 3))", "ring_s": 20}}]}
 J
 printf '10 1000001 phone 5550123 3000\n' > "$D/script"
-python3 "$HERE/t3phone_peer.py" $P $SIP 44 22 31 > "$D/peer" 2>&1 &
+RDOF_PEER_LOSE_EVERY=$LOSE python3 "$HERE/t3phone_peer.py" $P $SIP 44 22 31 > "$D/peer" 2>&1 &
 PEER=$!
 sleep 0.3
 "$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/site.json" --air-ms 2 --sim-tg 1 \
@@ -69,8 +70,19 @@ check peer "vocoder: .*bad 0$" "every vocoder packet well formed"
 check log "phone: call audio: .* [1-9][0-9]* decoded, [1-9][0-9]* RTP out" "the MS's call: its audio counted to the line"
 check log "phone: call audio: line to MS [0-9]*: [1-9][0-9]* RTP in from 127.0.0.1:[0-9]* .* [1-9][0-9]* over the VOX, [1-9][0-9]* coded, [1-9][0-9]* sent" \
     "the line's call: its audio counted to the MS, with the far end's address"
-# no VOX (the default): the line keeps the outbound through the MS's voice, none of its audio held back
-grep -q "call audio: .* [1-9][0-9]* held" "$D/log" && { echo "FAIL: the line's audio held back while the MS talked"; fail=1; }
+if [ "$LOSE" = 0 ]; then
+    # no VOX (the default): the line keeps the outbound through the MS's voice, none of its audio held back
+    grep -q "call audio: .* [1-9][0-9]* held" "$D/log" &&
+        { echo "FAIL: the line's audio held back while the MS talked"; fail=1; }
+else
+    # answers lost: the rest still coded, 1 - 1/N of the frames (less a margin), and never a vocoder gone
+    grep "call audio: line to MS" "$D/log" | sed 's/.* \([0-9]*\) frames, .* \([0-9]*\) coded,.*/\1 \2/' |
+        while read -r n c; do
+            [ $((c * LOSE * 10)) -ge $((n * (LOSE - 1) * 9)) ] || echo "FAIL: $c of $n frames coded"
+        done |
+        grep FAIL && fail=1
+    grep -q "the vocoder stopped answering" "$D/log" && { echo "FAIL: the vocoder taken as gone"; fail=1; }
+fi
 [ $fail = 0 ] && echo "phone calls: all passed" && exit 0
 cat "$D/peer"
 grep "phone\|air MS\|tier3" "$D/log" | head -60
