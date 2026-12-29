@@ -2135,11 +2135,12 @@ unsafe extern "C" fn down_burst(
     flags: u8,
     _from: *const c_char,
 ) {
-    net_burst_in(ctx.cast(), &*b, flags, false);
+    net_burst_in(ctx.cast(), &*b, flags, false, false);
 }
 
 /// A burst of a network call, from the MQTT network or the BrandMeister login (bm).
-unsafe fn net_burst_in(u: *mut Unit, b: &RdofNetBurst, flags: u8, bm: bool) {
+/// A network call's burst; `own` the site's own (its parrot's replay), which no network rule keeps off.
+unsafe fn net_burst_in(u: *mut Unit, b: &RdofNetBurst, flags: u8, bm: bool, own: bool) {
     let id = u32::from_be_bytes(b.stream_id);
     let mut f: RdofFrame = core::mem::zeroed();
     rdof_control_to_dt(b.control, &mut f.dt, &mut f.n);
@@ -2161,7 +2162,7 @@ unsafe fn net_burst_in(u: *mut Unit, b: &RdofNetBurst, flags: u8, bm: bool) {
             t3bm::bm_twin(u, id, b, bm);
             return;
         }
-        None if !bm && denied(u, NET_MQTT, b.group, if b.group { b.dst } else { b.src }) => return,
+        None if !bm && !own && denied(u, NET_MQTT, b.group, if b.group { b.dst } else { b.src }) => return,
         None => {
             let Some(i) = stream_new(u, b, id, flags, bm) else { return };
             (*u).st[i].bm = bm;

@@ -315,6 +315,8 @@ fn site_sends_dgna() {
     let mut log = Log::default();
     let mut air = Air::new(&mut s, [ms(1001, &[TG]), ms(1002, &[TG])], T0);
     register_all(&mut air, &mut log);
+    log.take(&mut air);
+    log.0.clear();
     // 6.6.8.3.1: from a gateway, only the outbound phase; the source DGNAI
     let b = AddrList::blocks(false, &[60, 61, 62, 63, 64]).unwrap();
     let mut buf = [0u8; MAX_DATA];
@@ -332,6 +334,8 @@ fn site_sends_dgna() {
         log.0.iter().filter(|e| e.r#type == EV_SD && e.op == SD_RESULT).map(SdMsg::of_event).next().expect("result");
     assert_eq!((r.what, r.reason, r.r#ref, r.src, r.dst), (SD_DGNA, R_MS_ACCEPTED, 7, DGNAI, 1002));
     assert!(subs(air.site).contains(&64));
+    // its record written again: the records file keeps the talkgroups across a restart
+    assert!(log.0.iter().any(|e| e.r#type == EV_RECORD && e.src == 1002 && e.why == 0), "1002's record");
     // not to a talkgroup, not in another format
     assert!(!air.site.sd_send(&SdMsg { flags: SD_F_GROUP, ..m }, now));
     assert!(!air.site.sd_send(&SdMsg { value: FMT_ISO8, ..m }, now));
