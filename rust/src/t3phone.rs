@@ -95,16 +95,10 @@ pub fn bcd_digits(data: &[u8], pad: u8, out: &mut [u8; DIGITS_MAX]) -> Option<us
 }
 
 impl Site {
-    fn phone_ev(&mut self, op: u8, r#ref: u32, src: u32, dst: u32, reason: u8, why: u8) {
-        self.ev(Event { r#type: EV_PHONE, op, r#ref, src, dst, reason, why, ..Default::default() });
-    }
-
-    /// The last event queued: its channel set.
-    fn last_ev_ch(&mut self, ch: usize) {
-        if self.ev_len > 0 {
-            let i = (self.ev_head + self.ev_len - 1) % EVENTS;
-            self.events[i].ch = ch as u8;
-        }
+    /// A phone event, its channel (ch, for PH_CONNECT and PH_END) in it: with the ring full it's lost whole, never
+    /// another event's channel changed.
+    fn phone_ev(&mut self, op: u8, r#ref: u32, src: u32, dst: u32, reason: u8, why: u8, ch: usize) {
+        self.ev(Event { r#type: EV_PHONE, op, r#ref, src, dst, reason, why, ch: ch as u8, ..Default::default() });
     }
 
     /// The application's line: how many calls it can carry at once now (0: down: not registered, or its vocoder
@@ -280,7 +274,7 @@ impl Site {
             }
         };
         self.log(format_args!("phone: a call from the line for {ms}: refused ({reason:#04x})"));
-        self.phone_ev(PH_FAILED, r#ref, PSTNI, ms, reason, why);
+        self.phone_ev(PH_FAILED, r#ref, PSTNI, ms, reason, why, 0);
         r#ref
     }
 
@@ -340,7 +334,7 @@ impl Site {
 
     /// A phone call setup that ends here (t3site fail): the application told.
     pub(super) fn phone_failed(&mut self, p: &Pend, reason: u8, why: u8) {
-        self.phone_ev(PH_FAILED, p.phone, p.caller, p.called, reason, why);
+        self.phone_ev(PH_FAILED, p.phone, p.caller, p.called, reason, why, 0);
     }
 
     /// The MS cancelled its call before it was answered (t3site cancel).
@@ -349,7 +343,7 @@ impl Site {
             self.sd_drop(sdata::SD_DIAL, p.caller);
         }
         self.log(format_args!("phone: {} cancelled its call", p.caller));
-        self.phone_ev(PH_CANCEL, p.phone, p.caller, p.called, R_MESSAGE_ACCEPTED, WHY_OK);
+        self.phone_ev(PH_CANCEL, p.phone, p.caller, p.called, R_MESSAGE_ACCEPTED, WHY_OK, 0);
     }
 
     /// A phone call answered with no payload channel idle: the network call on one (not the TSCC's slot) is cleared
@@ -388,16 +382,14 @@ impl Site {
             c.call_end_ms = self.now + line as i64;
         }
         let (src, dst) = (c.src, c.dst);
-        self.phone_ev(PH_CONNECT, p.phone, src, dst, 0, 0);
-        self.last_ev_ch(ch);
+        self.phone_ev(PH_CONNECT, p.phone, src, dst, 0, 0, ch);
     }
 
     /// A phone call's channel closes.
     pub(super) fn phone_close(&mut self, ch: usize) {
         let c = self.chans[ch];
         if c.phone != 0 {
-            self.phone_ev(PH_END, c.phone, c.src, c.dst, 0, c.close_why);
-            self.last_ev_ch(ch);
+            self.phone_ev(PH_END, c.phone, c.src, c.dst, 0, c.close_why, ch);
         }
     }
 }
@@ -436,6 +428,22 @@ pub unsafe extern "C" fn rdof_t3_phone_end(s: *mut Site, r#ref: u32, now_ms: i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the event ring full, a phone call's PH_END is lost whole: the last event queued keeps its own channel.
+    #[test]
+    fn a_full_ring_keeps_its_events() {
+        let mut c = crate::t3site::cfg_default();
+        c.phone = 1;
+        let mut s = crate::t3site::new_site(&c);
+        while s.ev_len < EVENTS {
+            s.ev(Event { r#type: EV_LOG, ch: 1, ..Default::default() });
+        }
+        s.chans[3].phone = 77;
+        let lost = s.counters.events_lost;
+        s.phone_close(3);
+        let last = s.events[(s.ev_head + s.ev_len - 1) % EVENTS];
+        assert_eq!((last.r#type, last.ch, s.counters.events_lost), (EV_LOG, 1, lost + 1));
+    }
 
     #[test]
     fn bcd_both_ways() {

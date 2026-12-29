@@ -1307,10 +1307,17 @@ A minimal SIP user agent (RFC 3261, UDP only):
   address.
 - The UA talks to its server alone: a message from any other address is dropped unanswered (a scanner's INVITE
   would ring the site's radios, a forged BYE end a call), and logged at the first and each hundredth. RTP is taken
-  from the SDP's address or the server's (one relaying the media). Test: `talks_to_its_server_alone` (rust sip).
+  from the SDP's address or the server's (one relaying the media), and the vocoder's answers from its address
+  alone (another host's would go on the air). Tests: `talks_to_its_server_alone` (rust sip), `test_phone_line`
+  (test_t3unit).
 - The server and the vocoder are looked up on a thread of their own (a lookup can take seconds): the line starts
   once both resolve, tried every 30 s until they do (a host that boots before its network is up), and looked up
-  again every 15 minutes; on a new address the line starts again on it once no call is in hand (dynamic DNS).
+  again every 15 minutes; on a new address the line starts again on it once no call is in hand (dynamic DNS). A
+  line started again, or stopped, is down at the controller until it registers, so a dial is refused up front.
+- The line's UDP ports are bound without sharing: one another program holds (a PBX on the same host) fails, said,
+  and phone calls are refused, rather than the two splitting its datagrams.
+- An INVITE taken keeps only the headers its responses copy (Vias, From, Call-ID, CSeq), so one longer than a
+  message the site sends (Record-Routes, a long SDP) is answered. Test: `takes_a_long_invite` (rust sip).
 - The dialed digits go in the Request-URI and the To as the URI's user part, `#` escaped (`%23`, RFC 3261 25.1),
   so a feature code such as `*98#` reaches the server. Test: `places_a_call` (rust sip).
 - A canceled call whose INVITE's 487 never comes (lost) is given up after 32 s (timer B), so it can't hold its slot

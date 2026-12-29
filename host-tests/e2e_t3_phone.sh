@@ -29,7 +29,7 @@ cat > "$D/site.json" <<J
                              "password": "secret", "local_port": $SIP, "rtp_port": $RTP},
                      "vocoder": "127.0.0.1:$((P + 3))", "ring_s": 20}}]}
 J
-printf '10 1000001 phone 5550123 3000\n' > "$D/script"
+printf '10 1000001 phone 5550123# 3000 # a dialed # is kept, this comment dropped\n' > "$D/script"
 RDOF_PEER_LOSE_EVERY=$LOSE python3 "$HERE/t3phone_peer.py" $P $SIP 44 22 31 > "$D/peer" 2>&1 &
 PEER=$!
 sleep 0.3
@@ -46,8 +46,8 @@ over() { # file, pattern with the count as its last number, least, what
 }
 check peer "register: ok" "the site registers with its digest"
 check log "phone: the line is up" "the line is ready (registered, the vocoder answering)"
-check peer "invite: auth ok, to 5550123" "the MS's call goes out with the digits it dialed"
-check log "phone: 1000001 dials 5550123" "the site takes the digits from the MS's upload"
+check peer "invite: auth ok, to 5550123%23," "the MS's call goes out with the digits it dialed, # escaped"
+check log "phone: 1000001 dials 5550123#$" "the site takes the digits from the MS's upload"
 check log "phone: 1000001's call: ringing" "the line rings: C_ACKD(MS_Alerting)"
 check log "phone: answered" "the line answers"
 check log "phone: call 1000001 -> 16776896 on ch 1" "the MS is granted to PSTNI"
@@ -82,6 +82,20 @@ else
         done |
         grep FAIL && fail=1
     grep -q "the vocoder stopped answering" "$D/log" && { echo "FAIL: the vocoder taken as gone"; fail=1; }
+fi
+if [ "$LOSE" = 0 ]; then
+    # the site's SIP port held by another program that lets it be shared (as a PBX does): refused, not shared
+    python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", int(sys.argv[1])))
+time.sleep(6)' $SIP &
+    HOLD=$!
+    sleep 0.3
+    "$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/site.json" --seconds 3 > "$D/held" 2>&1
+    kill $HOLD 2>/dev/null
+    grep -q "phone: UDP port $SIP: .*phone calls refused" "$D/held" ||
+        { echo "FAIL: a port another program holds is shared"; grep phone "$D/held"; fail=1; }
 fi
 [ $fail = 0 ] && echo "phone calls: all passed" && exit 0
 cat "$D/peer"
