@@ -27,6 +27,7 @@ use super::*;
 use crate::hblink::{rdof_dmrd_packet, rdof_hb_sink_init, rdof_hb_sink_on_frame, rdof_parse_dmrd, RdofHbSink};
 use crate::layer2::{rdof_group_lc, rdof_lc_burst, RDOF_BS_VOICE, RDOF_DATA_XOR};
 use crate::mmdvm::rdof_control_to_dt;
+use crate::pdu::{rdof_decode_voice_lc, RdofFullLc};
 
 pub const BM_TGS: usize = 24;
 pub const BM_PINS: usize = 16;
@@ -479,6 +480,7 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
     if new {
         b.nheads[k] = 0;
     }
+    let mut flags = 0;
     if stream_find(u, id).is_none() && !bm_is_twin(u, id) {
         // a new stream starts with its voice: the headers wait for it, and one that ends first is a key-up
         let (mut dt, mut vn) = (0, 0);
@@ -506,11 +508,27 @@ pub unsafe extern "C" fn rdof_t3unit_bm_dmrd(u: *mut Unit, d: *const u8, n: usiz
         b.n.calls_down += 1;
         let held = b.heads[k];
         let nh = core::mem::take(&mut b.nheads[k]);
+        flags = emergency_of(&held[..nh]);
         for h in &held[..nh] {
-            net_burst_in(u, h, 0, true);
+            net_burst_in(u, h, flags, true);
         }
     }
-    net_burst_in(u, &x, 0, true);
+    net_burst_in(u, &x, flags, true);
+}
+
+/// MN_F_EMERGENCY when a voice header's LC has the emergency service option (TS 102 361-2 7.2.1, bit 7): the
+/// stream is an emergency call, as one from the MQTT network that says so. A stream that starts without its headers
+/// isn't one.
+fn emergency_of(heads: &[RdofNetBurst]) -> u8 {
+    let mut lc: RdofFullLc = unsafe { core::mem::zeroed() };
+    let emergency = heads.iter().any(|h| {
+        let (mut dt, mut n) = (0, 0);
+        rdof_control_to_dt(h.control, &mut dt, &mut n);
+        dt == crate::ffi::RDOF_DT_VOICE_LC_HEADER
+            && rdof_decode_voice_lc(&h.burst, dt, &mut lc)
+            && lc.service_options & 0x80 != 0
+    });
+    if emergency { MN_F_EMERGENCY } else { 0 }
 }
 
 // ── private calls: the setup answered for the master ──────────────────────────
