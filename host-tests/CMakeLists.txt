@@ -340,10 +340,11 @@ if(NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
     add_test(NAME rdof_t3_cargo_tests
         COMMAND ${RDOF_CARGO} test --no-default-features --features t3 --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
                 --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_t3-cargo-test)
-    # The bench's test site (rust's benchsite.rs, rdof/benchsite.h; Rust only): a site op's request made into settings.
+    # The bench's test site (rust's benchsite.rs, rdof/benchsite.h; Rust only): a site op's request made into settings;
+    # and the unit's own (t3unit, the phone line), built only with the tier3 feature.
     add_test(NAME rdof_benchsite_cargo_tests
         COMMAND ${RDOF_CARGO} test --features tier3,meas_full --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
-                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_benchsite-cargo-test benchsite)
+                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_benchsite-cargo-test -- benchsite t3unit::)
 endif()
 
 # The pages' scripts parse (a syntax error leaves a page section empty, and nothing else says so).

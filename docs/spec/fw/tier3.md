@@ -1239,7 +1239,7 @@ C_ACKD(MS_Alerting)). An MS already on the call's channel gets its grant again.
    wouldn't hear the C_AHOY (on air, a radio in its group call's hang missed the checks and the call failed MSaway).
 3. No MS named: the line answers at once (200) and the caller dials the MS's ID with RFC 4733 events (in-band
    tones aren't decoded), then `#`, or stops for 4 s. The call then goes as in 2. No ID within 20 s, or not an
-   MS ID: BYE.
+   MS ID (more than 8 digits included: never the MS its first 8 name): BYE.
 4. The line hangs up (CANCEL) before the MS answers: the call is withdrawn (with FOACSU, a C_AHOY with
    Service_Kind 1111b to the MS that had answered, 6.6.1.2.2).
 
@@ -1269,7 +1269,12 @@ The call is an individual voice call on one payload channel, in aligned timing:
 - It takes a payload channel, never the composite TSCC's slot (3.19). With none idle, a network call on one
   (BrandMeister or MQTT, nobody talking on the air) is cleared for it (RF beats the network, 9.2) and the call
   queues for that channel; a local call isn't, and the phone call waits in the queue (`timers.queue_s`) for a
-  channel, which a network call then doesn't get. Test: `phone_call_beside_a_busy_payload_slot` (rust t3phtests).
+  channel, which a network call then doesn't get, but for an emergency call, which goes first. Tests:
+  `phone_call_beside_a_busy_payload_slot`, `an_emergency_from_the_network_goes_before_a_waiting_phone_call` (rust
+  t3phtests).
+- The line checks each call's channel against the controller's (`rdof_t3_phone_on`) every tick: one the controller
+  no longer gives the call (its end lost with the event queue full) ends at the line too, so neither side's voice
+  goes on the next call there.
 - An MS that lost its call asks again on the TSCC (C_RAND to PSTNI): the PV_GRANT sends it back to the call's
   channel. Test: `ms_back_on_the_tscc_rejoins_its_call` (rust t3phtests).
 - C_BCAST CallTimer_Parms (table 7.70) carries T_MS-LINE_TIMER (table A.5) when `phone` is on.
@@ -1300,8 +1305,16 @@ A minimal SIP user agent (RFC 3261, UDP only):
   When that isn't the site's own address, the Contact and the SDP carry it (the RTP port as `rtp_port`, taken as
   kept by the NAT), so a server that sends RTP where the SDP says (no symmetric RTP, Asterisk's `nat=no`) reaches the
   site; on air, the line's audio never came back until it did. Test: `learns_its_public_address` (rust sip).
-- INVITE, ACK, CANCEL and BYE both ways; OPTIONS answered 200. A second INVITE during a call gets 486, a
-  re-INVITE 491. Requests are retransmitted from 500 ms, doubling (non-INVITE to 4 s), and given up after 32 s.
+- INVITE, ACK, CANCEL and BYE both ways; OPTIONS answered 200. A second INVITE during a call gets 486. A
+  re-INVITE in an established call (a session refresh, hold, the far end's audio moved) gets 200 with the call's SDP
+  as it stands, sent until its ACK; a new address for the far end's audio is taken (0.0.0.0, on hold: no audio
+  either way). One while the call is still being set up gets 491. Test: `takes_a_call` (rust sip).
+- Digest: of several challenges (a server offering SHA-256 lists it first, RFC 8760), the MD5 one is answered.
+  Test: `registers_with_digest` (rust sip).
+- An INVITE's Record-Routes go back in its responses (RFC 3261 12.1.1), so a record-routing proxy's ACK and BYE
+  reach the site through it. Dialog headers (To, From, Contact) up to 255 bytes are kept whole; a call with a longer
+  one is refused (500), never kept with its tag cut off. Test: `long_dialog_headers` (rust sip).
+- Requests are retransmitted from 500 ms, doubling (non-INVITE to 4 s), and given up after 32 s.
 - Every request goes to `sip.server`: no DNS SRV, no Route sets, no TLS. NAT: `rport` in the Via; the SDP and
   Contact carry the host's own address. A site behind NAT needs the server to fix up media (most do) or a public
   address.
@@ -1316,8 +1329,9 @@ A minimal SIP user agent (RFC 3261, UDP only):
   line started again, or stopped, is down at the controller until it registers, so a dial is refused up front.
 - The line's UDP ports are bound without sharing: one another program holds (a PBX on the same host) fails, said,
   and phone calls are refused, rather than the two splitting its datagrams.
-- An INVITE taken keeps only the headers its responses copy (Vias, From, Call-ID, CSeq), so one longer than a
-  message the site sends (Record-Routes, a long SDP) is answered. Test: `takes_a_long_invite` (rust sip).
+- An INVITE taken keeps only the headers its responses copy (Vias, Record-Routes, From, Call-ID, CSeq), so one
+  longer than a message the site sends (headers of its own, a long SDP) is answered. Test: `takes_a_long_invite`
+  (rust sip).
 - The dialed digits go in the Request-URI and the To as the URI's user part, `#` escaped (`%23`, RFC 3261 25.1),
   so a feature code such as `*98#` reaches the server. Test: `places_a_call` (rust sip).
 - A canceled call whose INVITE's 487 never comes (lost) is given up after 32 s (timer B), so it can't hold its slot

@@ -130,6 +130,7 @@ fn ms_dials_line_answers_ms_hangs_up() {
     assert_eq!((g.op, g.target, g.source), (OP_PV_GRANT, PSTNI, 1001));
     let c = log.phone_op(PH_CONNECT).expect("PH_CONNECT");
     assert_eq!((c.r#ref, c.src, c.dst), (e.r#ref, 1001, PSTNI));
+    assert_eq!(air.site.phone_on(i32::from(c.ch)), e.r#ref, "its channel carries it");
     assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
     // the call has no hang time: it lasts while the MS keeps quiet
     let ch = usize::from(c.ch);
@@ -137,6 +138,7 @@ fn ms_dials_line_answers_ms_hangs_up() {
     air.run(1000, &mut log.f());
     let end = log.phone_op(PH_END).expect("PH_END");
     assert_eq!((end.r#ref, end.why, usize::from(end.ch)), (e.r#ref, CLOSE_DISCON, ch));
+    assert_eq!(air.site.phone_on(i32::from(end.ch)), 0, "the channel the call's no more");
     assert_eq!(air.ms[0].status().calls_done, 1);
 }
 
@@ -162,6 +164,42 @@ fn the_network_going_down_leaves_a_phone_call() {
     air.run(600, &mut log.f());
     assert!(log.phone_op(PH_CONNECT).is_some_and(|c| c.r#ref == e.r#ref), "PH_CONNECT");
     assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "the MS on its call");
+}
+
+/// A phone call and an emergency network call both wait for the one payload slot: the emergency call gets it first
+/// (a phone call only beats the network's other calls).
+#[test]
+fn an_emergency_from_the_network_goes_before_a_waiting_phone_call() {
+    let mut s = site_with(|c| {
+        c.composite = 1;
+        c.hang_ms = 1000;
+        c.net_queue_ms = 10_000; // the network's call waits out the local one
+    });
+    let mut p = Policy::default_open();
+    p.wide_tg = IdSet::of(&[(7, 9)]);
+    p.static_tg = IdSet::of(&[(7, 9)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [Ms::new(1001, &[8], &[1, 2], 7), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[1].act(t3ms::DO_GROUP, TG, 3000, 0, now);
+    assert!(air.until(5000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD), "TS2 busy");
+    air.site.phone_call(1001);
+    air.run(500, &mut log.f());
+    let now = air.now();
+    // from BrandMeister, which doesn't take the control slot (composite_bm off): it waits for the payload slot
+    air.site.net_group_in(78, 5556, 7, F_EMERGENCY | F_FROM_BM, now);
+    let first = |l: &Log| {
+        l.0.iter().find_map(|e| match e.r#type {
+            EV_PHONE if e.op == PH_CONNECT => Some("phone"),
+            EV_CH_OPEN if e.dst == 7 => Some("emergency"),
+            _ => None,
+        })
+    };
+    air.run(12_000, &mut log.f());
+    assert_eq!(first(&log), Some("emergency"), "the emergency call first");
 }
 
 /// A phone call's channel stays up past hang time with no one talking; the line's end clears it.
