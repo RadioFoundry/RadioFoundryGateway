@@ -134,6 +134,7 @@ pub struct RdofConfig {
 
     pub cwid: [u8; 41],
     pub cwid_every_s: f64,
+    pub cwid_early_s: f64,
     pub has_parrot: bool,
     pub parrot: u32,
 
@@ -991,6 +992,10 @@ impl Cx<'_> {
         cfg.hang_s = self.fget(r, c"hang_s", 5.0, where_)?;
         cfg.call_hang_s = self.fget(r, c"call_hang_s", 3.0, where_)?;
         cfg.cwid_every_s = self.fget(r, c"cwid_every_s", 600.0, where_)?;
+        cfg.cwid_early_s = self.fget(r, c"cwid_early_s", 0.0, where_)?;
+        if !(cfg.cwid_early_s == 0.0 || (cfg.cwid_early_s > 0.0 && cfg.cwid_early_s < cfg.cwid_every_s)) {
+            return self.err(&[S(where_), S(b": cwid_early_s: 0 or more, less than cwid_every_s")]);
+        }
         self.jitter(r, where_, cfg)?;
         self.sget(r, c"cwid", b"", &mut cfg.cwid);
         let apps = |p: c_int| if p >= 0 { s.path[p as usize].pol.apps } else { 0 };
@@ -1642,6 +1647,11 @@ fn describe(c: &RdofConfig, o: &mut Out) {
     o.byte(b',');
     o.bytes(f3(c.cwid_every_s, &mut a));
     o.byte(b';');
+    if c.cwid_early_s > 0.0 {
+        o.bytes(b"cwid_early=");
+        o.bytes(f3(c.cwid_early_s, &mut a));
+        o.byte(b';');
+    }
     if c.has_parrot {
         o.bytes(b"parrot=");
         int(o, c.parrot);

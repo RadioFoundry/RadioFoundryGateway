@@ -118,6 +118,7 @@ typedef struct {
 
     char cwid[41];
     double cwid_every_s;
+    double cwid_early_s; /* a repeater's: a break this long before cwid_every_s takes the ID (R3.9); 0 none */
     bool has_parrot; /* parrot: send back what's heard (rdof/parrot.h) */
     uint32_t parrot; /* only what's addressed to this id; 0: everything */
 

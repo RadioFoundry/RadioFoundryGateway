@@ -509,6 +509,12 @@ static bool id_due(const rdof_repeater_t *r, double now)
     return r->cwid[0] && r->sent_since_id && now - r->last_id >= r->cwid_every_s;
 }
 
+/* R3.9: an owed ID a break takes: from cwid_early_s before it is due. */
+static bool id_break(const rdof_repeater_t *r, double now)
+{
+    return r->cwid[0] && r->sent_since_id && now - r->last_id >= r->cwid_every_s - r->cwid_early_s;
+}
+
 /* The modem sends CW only from idle: unkeyed first, back to DMR after. */
 static bool send_id(rdof_repeater_t *r)
 {
@@ -535,7 +541,7 @@ static bool unkey(rdof_repeater_t *r, double now)
     }
     if (r->on_key)
         r->on_key(r->ctx, false);
-    return !id_due(r, now) || send_id(r);
+    return !id_break(r, now) || send_id(r);
 }
 
 /* R9.4: a new short LC whenever either slot's activity changes, the Null one when both are idle. */
@@ -1282,11 +1288,12 @@ static bool transmit(rdof_repeater_t *r, double now)
     bool calls = false;
     for (int n = 1; n <= 2; n++)
         calls |= r->slots[n].count > 0 || r->slots[n].rf.active || r->slots[n].net >= 0;
-    /* R3.9: keyed a whole cwid_every_s, a due ID goes between calls, in a call hang, not at the unkey */
-    if (r->keyed && !calls && now - r->keyed_at >= r->cwid_every_s && id_due(r, now))
+    /* R3.9: between calls, in a call hang, an ID goes keyed a whole cwid_every_s, or early (cwid_early_s) */
+    const bool held = now - r->keyed_at >= r->cwid_every_s && id_due(r, now);
+    if (r->keyed && !calls && (held || (r->cwid_early_s > 0 && id_break(r, now))))
         return unkey(r, now);
     if (!any) {
-        if (!r->keyed && id_due(r, now))
+        if (!r->keyed && id_break(r, now))
             return send_id(r); /* R3.9: owed since the last unkey */
         if (r->keyed && now >= r->tx_until && !r->slots[1].rf.active && !r->slots[2].rf.active &&
             r->slots[1].net < 0 && r->slots[2].net < 0)

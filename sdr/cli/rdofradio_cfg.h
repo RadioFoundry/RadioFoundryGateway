@@ -91,9 +91,10 @@ typedef struct {
        standby is there */
     bool standby;
     double takeover_s, fence_s;
-    /* "cwid" (tier3-hat.md 3.9): the CW ID a site on an MMDVM modem sends every cwid_every_s, "" none */
+    /* "cwid" (tier3-hat.md 3.9): the CW ID a site on an MMDVM modem sends every cwid_every_s, "" none; from
+       cwid_early_s before that when the site is quiet */
     char cwid[41];
-    double cwid_every_s;
+    double cwid_every_s, cwid_early_s;
 } rdofradio_t3_cfg_t;
 
 typedef struct {

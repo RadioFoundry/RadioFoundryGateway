@@ -3763,6 +3763,10 @@ static void t_config_errors(void)
          "apps.R: hang_s > 0 and call_hang_s >= 0"},
         {T_REP, "", ", \"cwid_every_s\": \"x\"",
          "apps.R: cwid_every_s isn't a number"},
+        {T_REP, "", ", \"cwid_early_s\": 600",
+         "apps.R: cwid_early_s: 0 or more, less than cwid_every_s"},
+        {T_REP, "", ", \"cwid_early_s\": -1",
+         "apps.R: cwid_early_s: 0 or more, less than cwid_every_s"},
         {T_REP, "", ", \"prebuffer\": \"x\"",
          "apps.R: prebuffer isn't a whole number"},
         {T_REP, "", ", \"active_slots\": [3]",
@@ -4112,6 +4116,14 @@ static void t_config_edges(void)
                  sizeof error);
     CHECK(ok && !strcmp(cfg.cwid, "N0CALL") && cfg.cwid_every_s == 600, "sfr cwid: %s %g %s", cfg.cwid,
           cfg.cwid_every_s, error);
+    /* the early CW ID: off by default, on in the description only when set */
+    ok = cfg_try(T_REP, "", "", &cfg, error, sizeof error);
+    CHECK(ok && cfg.cwid_early_s == 0, "cwid_early_s default: %g %s", cfg.cwid_early_s, error);
+    ok = cfg_try(T_REP, "", ", \"cwid\": \"N0CALL\", \"cwid_early_s\": 60", &cfg, error, sizeof error);
+    char desc[2048];
+    rdof_config_describe(&cfg, desc, sizeof desc);
+    CHECK(ok && cfg.cwid_early_s == 60 && strstr(desc, "cwid=N0CALL,600.0;cwid_early=60.0;"), "cwid_early_s: %g %s %s",
+          cfg.cwid_early_s, error, desc);
     /* env references: falsy, and "" as text; almost-references are text */
     ok = cfg_try(T_ROAM, ", \"callsign\": \"${CALL}\"", ", \"cwid\": \"${CWID}\"", &cfg, error, sizeof error);
     CHECK(ok && !strcmp(cfg.callsign, "R") && !strcmp(cfg.cwid, ""), "env: %s %s %s", cfg.callsign, cfg.cwid, error);

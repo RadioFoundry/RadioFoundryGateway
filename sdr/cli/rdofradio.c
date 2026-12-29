@@ -8887,8 +8887,9 @@ static bool hat_modem_up(void)
     return mm_unkey() && rdof_radio_tune_duplex(&R.radio, t->car[0].rx_hz, t->car[0].tx_hz, t->cfg.cc, 255);
 }
 
-/* tier3-hat.md 3.9: the site's CW ID, every cwid_every_s at the first time with no call on the site and no bench job.
- * The site pauses as for a job, the modem goes idle for the CW, then it is set up on the site's carrier again. */
+/* tier3-hat.md 3.9: the site's CW ID, every cwid_every_s (from cwid_early_s before) at the first time with no call on
+ * the site and no bench job. The site pauses as for a job, the modem goes idle for the CW, then it is set up on the
+ * site's carrier again. */
 #define HAT_CW_START_S 2.0 /* for the modem to key for the CW */
 #define HAT_CW_MAX_S 60.0  /* 40 characters at the slowest speed in use, with room */
 static double hat_last_id = -INFINITY;
@@ -8913,7 +8914,7 @@ static bool hat_cw_done(void)
 static void hat_cwid(double now)
 {
     const rdofradio_t3_cfg_t *t = &t3cfg.t;
-    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s || !rdofradio_t3_hat_quiet())
+    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s - t->cwid_early_s || !rdofradio_t3_hat_quiet())
         return;
     hat_last_id = now;
     rdofradio_t3_hat_pause(true, "the CW ID");

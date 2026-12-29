@@ -155,6 +155,7 @@ typedef struct rdof_repeater {
     int prebuffer;
     char cwid[41];
     double cwid_every_s;
+    double cwid_early_s; /* a break this long before cwid_every_s takes the ID (R3.9); 0 none */
     bool sfr;
     bool dcdm;            /* dual capacity direct mode: a gateway on one frequency, both slots, nothing repeated */
     bool keep_up;         /* keyed with nothing to send: idle bursts stay queued (a real modem drops its carrier otherwise) */
