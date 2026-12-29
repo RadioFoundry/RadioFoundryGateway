@@ -286,7 +286,7 @@ impl Site {
     pub(super) fn le_next(&mut self) -> [u8; 10] {
         self.le_left -= 1;
         if self.le_left == 0 {
-            self.bc.next_timers_ms = self.now; // the site's own once more, at the next broadcast
+            self.bc.next_timers_ms = self.now + 1000; // the site's own once more, a fade later
         }
         self.le_seq[self.le_n - 1 - self.le_left]
     }

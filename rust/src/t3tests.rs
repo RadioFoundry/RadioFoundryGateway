@@ -546,10 +546,14 @@ fn late_entrants_timer_ends_with_the_call() {
         .collect();
     assert!(late.len() > paired.len(), "{} repeats, {} paired", late.len(), paired.len());
     assert!(matches!(paired[..], [(s, Some(20))] if (6..=12).contains(&s)), "{paired:?}");
-    // and the site's own once more at the next broadcast, for an idle MS that missed the one after the grant
+    // and the site's own once more a second later (TSCC blocks are 60 ms apart), for an idle MS that missed the one
+    // after the grant in a fade
     let own = |p: &[u8; 10]| timers(p).flatten() == Some(20);
-    let i = (1..tscc.len()).find(|&i| own(&tscc[i]) && timers(&tscc[i - 1]).is_none()).expect("the pair's own");
-    assert!(tscc[i + 1..(i + 34).min(tscc.len())].iter().any(|p| own(p)), "the site's own again within 2 s");
+    let i = (1..tscc.len())
+        .find(|&i| own(&tscc[i]) && Grant::decode(&tscc[i - 1]).is_some_and(|g| g.late_entry))
+        .expect("the pair's own");
+    let again = tscc[i + 1..].iter().position(|p| own(p)).map(|n| (n + 1) * 60);
+    assert!(again.is_some_and(|ms| (900..2000).contains(&ms)), "the site's own again after {again:?} ms");
     // both leave when the call's timer runs out (not the hang)
     assert!(air.until(12_000, &mut log.f(), |a| a.ms.iter().all(|m| m.state() == t3ms::IDLE)));
     let t = air.now() - now;
