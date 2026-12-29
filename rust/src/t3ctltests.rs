@@ -260,23 +260,36 @@ fn preemption_off_and_emergency_calls_kept() {
 /// An emergency request on a talkgroup whose call is open makes it an emergency call: the grants carry Emergency
 /// and the emergency call timer replaces the normal one.
 /// 6.6.2.3.1.6 b: a P_MAINT DISCON from any party clears the call: each MS sends them when its call timer runs out
-/// (6.6.2.3.2.9 c), a talkgroup call's listeners too.
+/// (6.6.2.3.2.9 c), a talkgroup call's listeners too. With no CallTimer_Parms broadcast the MSs run timers of their
+/// own, so a listener's doesn't: only the initiator's.
 #[test]
 fn any_partys_discon_clears_the_call() {
-    let mut s = site_with(|_| {});
-    let mut log = Log::default();
-    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1]), ms(1003, &[TG], &[1])], T0);
-    register_all(&mut air, &mut log);
-    let now = air.now();
-    air.ms[0].act(t3ms::DO_GROUP, TG, 2000, 0, now);
-    assert!(air.until(8000, &mut log.f(), |a| a.ms[2].state() == t3ms::PAYLOAD));
-    air.run(2000, &mut log.f());
-    assert!(log.of(EV_CH_CLOSE).is_empty());
-    let ch = air.ms[2].status().ch as usize;
-    let m = Maint { kind: MAINT_DISCON, target: TSI, source: 1003 }; // a listener's
-    air.site.rx_pdu(ch, DT_CSBK, &m.encode());
-    air.run(1000, &mut log.f());
-    assert_eq!(log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect::<Vec<_>>(), [CLOSE_DISCON]);
+    for bcast in [true, false] {
+        let mut s = site_with(|c| {
+            if !bcast {
+                c.call_timers_ms = 0;
+            }
+        });
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1]), ms(1003, &[TG], &[1])], T0);
+        register_all(&mut air, &mut log);
+        let now = air.now();
+        air.ms[0].act(t3ms::DO_GROUP, TG, 2000, 0, now);
+        assert!(air.until(8000, &mut log.f(), |a| a.ms[2].state() == t3ms::PAYLOAD));
+        air.run(2000, &mut log.f());
+        assert!(log.of(EV_CH_CLOSE).is_empty());
+        let ch = air.ms[2].status().ch as usize;
+        let m = Maint { kind: MAINT_DISCON, target: TSI, source: 1003 }; // a listener's
+        air.site.rx_pdu(ch, DT_CSBK, &m.encode());
+        air.run(1000, &mut log.f());
+        let why: Vec<u8> = log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect();
+        assert_eq!(why, if bcast { vec![CLOSE_DISCON] } else { vec![] }, "broadcast {bcast}");
+        if !bcast {
+            air.site.rx_pdu(ch, DT_CSBK, &Maint { source: 1001, ..m }.encode()); // the initiator's
+            air.run(1000, &mut log.f());
+            assert_eq!(log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect::<Vec<_>>(), [CLOSE_DISCON]);
+        }
+    }
 }
 
 #[test]
@@ -298,12 +311,12 @@ fn emergency_upgrades_an_open_group_call() {
     // from the grant's svc)
     assert_eq!(log.of(EV_CH_OPEN)[0].svc, 0, "a normal call at first");
     assert!(grants.iter().any(|e| e.src == 1002 && e.svc == 0x80));
-    // the call keeps the timer it started with (4 s): A's, which the site broadcast, ends with it, and B got the
-    // time left before its grant (6.6.2.4.2); all leave together
+    // the call keeps the timer it started with (4 s): A's, which the site broadcast, ends with it; B got the time
+    // left (rounded up) before its grant (6.6.2.4.2), so the call's end clears it
     let close = log.of(EV_CH_CLOSE);
     assert_eq!(close.len(), 1);
     assert!(matches!(close[0].why, CLOSE_TIMER | CLOSE_DISCON), "on the call timer: {}", close[0].why);
-    assert_eq!(air.ms[1].timeouts(), 1, "B's timer the call's");
+    assert!(air.ms.iter().all(|m| m.state() == t3ms::IDLE));
 }
 
 /// An emergency past a full queue when pre-emption is on.

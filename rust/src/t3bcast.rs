@@ -76,6 +76,11 @@ fn msms_secs(t: u32) -> u32 {
     }
 }
 
+/// The smallest token whose time reaches ms, max at most.
+fn token_up(ms: u32, max: u32, secs: fn(u32) -> u32) -> u32 {
+    (1..=max).find(|&t| u64::from(secs(t)) * 1000 >= u64::from(ms)).unwrap_or(max)
+}
+
 /// The largest token whose time doesn't pass ms (the MS's timer ends first, before the site's), 1 at least;
 /// 0 ms is infinity.
 fn token(ms: u32, max: u32, secs: fn(u32) -> u32) -> u32 {
@@ -234,29 +239,57 @@ pub(super) struct BcState {
 
 impl Site {
     /// CallTimer_Parms: the site's timers, or (left Some(ch)) with ch's call's own timer at the time it has left, for
-    /// a late entrant's timer to end with the call's (6.6.2.4.2).
+    /// a late entrant's timer to end with the call's (6.6.2.4.2). That one rounds up: a late entrant's timer ending
+    /// first would end the call for all with its P_MAINT; the site's P_CLEAR ends it instead.
     pub(super) fn timers_bcast(&self, left: Option<usize>) -> [u8; 10] {
         let c = &self.cfg;
-        let mut t =
+        let t =
             CallTimers { emergency_ms: c.emergency_call_ms, packet_ms: c.packet_ms, call_ms: c.call_ms, line_ms: c.line_ms };
+        let mut b = call_timers(self.reg_bit(), self.backoff(), self.syscode, &t);
         if let Some(ch) = left {
             let ch = &self.chans[ch];
             let ms = (ch.call_end_ms - self.now).clamp(1000, i64::from(u32::MAX)) as u32;
-            *match ch.flags {
-                f if f & F_DATA != 0 => &mut t.packet_ms,
-                f if f & F_EMERGENCY != 0 => &mut t.emergency_ms,
-                _ if ch.phone != 0 => &mut t.line_ms,
-                _ => &mut t.call_ms,
-            } = ms;
+            match ch.flags {
+                f if f & F_DATA != 0 => b.parms1 = b.parms1 & !31 | token_up(ms, 30, packet_secs) as u16,
+                f if f & F_EMERGENCY != 0 => b.parms1 = b.parms1 & 31 | (token_up(ms, 510, emerg_secs) << 5) as u16,
+                _ if ch.phone != 0 => b.parms2 = b.parms2 & !0xFFF | token_up(ms, 4094, msms_secs),
+                _ => b.parms2 = b.parms2 & 0xFFF | token_up(ms, 4094, msms_secs) << 12,
+            }
         }
-        call_timers(self.reg_bit(), self.backoff(), self.syscode, &t).encode()
+        b.encode()
     }
 
     /// Whether a grant into ch's running call goes between CallTimer_Parms with its time left and the site's own:
-    /// the timers broadcast, and the call's timer neither infinite nor past.
+    /// the timers broadcast, the call's timer neither infinite nor past, and no such sequence under way.
     pub(super) fn timers_left(&self, ch: usize) -> bool {
         let end = self.chans[ch].call_end_ms;
-        self.cfg.call_timers_ms > 0 && end != i64::MAX && end > self.now
+        self.cfg.call_timers_ms > 0 && end != i64::MAX && end > self.now && self.le_left == 0 && !self.withdrawn
+    }
+
+    /// Starts the time-left sequence for ch's grants (6.6.2.4.2): CallTimer_Parms with its time left, the grants,
+    /// the site's own, in the TSCC's next blocks with nothing else between (an Aloha at most), so no new call's grant
+    /// takes the time left.
+    pub(super) fn le_start(&mut self, ch: usize, grants: &[[u8; 10]]) {
+        self.chans[ch].le_timers_ms = self.now;
+        let n = grants.len() + 2;
+        self.le_seq[0] = self.timers_bcast(Some(ch));
+        self.le_seq[1..n - 1].copy_from_slice(grants);
+        self.le_seq[n - 1] = self.timers_bcast(None);
+        (self.le_n, self.le_left) = (n, n);
+    }
+
+    /// The time-left sequence's next block.
+    pub(super) fn le_next(&mut self) -> [u8; 10] {
+        self.le_left -= 1;
+        self.le_seq[self.le_n - 1 - self.le_left]
+    }
+
+    /// A time-left sequence cut short (the TSCC lent or withdrawn): the site's own timers go out as soon as they can.
+    pub(super) fn le_drop(&mut self) {
+        if self.le_left > 0 {
+            self.bc.next_timers_ms = self.now;
+        }
+        self.le_left = 0;
     }
 
     /// 6.4.5.0: demands a registration from one MS (Mask 24, its address) when no mass re-registration is under

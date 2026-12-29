@@ -524,7 +524,7 @@ fn late_entrants_timer_ends_with_the_call() {
     air.run(8000, &mut log.f());
     air.off = 0;
     let mut tscc: Vec<[u8; 10]> = Vec::new();
-    while air.now() < now + 11_000 {
+    while air.now() < now + 15_000 {
         air.step(&mut log.f());
         if (air.k - 1) & 1 == 0 && air.last.tscc_dt == DT_CSBK {
             tscc.push(air.last.tscc_pdu);
@@ -533,16 +533,26 @@ fn late_entrants_timer_ends_with_the_call() {
     assert_eq!(air.ms[1].state(), t3ms::PAYLOAD, "B joined late");
     let timers = |p: &[u8; 10]| Bcast::decode(p).filter(|b| b.ann == BC_CALL_TIMERS).map(|b| call_timers_of(&b)[2]);
     let not_aloha = |p: &&[u8; 10]| opcode(p) != OP_ALOHA;
-    let i = tscc.iter().position(|p| Grant::decode(p).is_some_and(|g| g.late_entry)).expect("a Late_Entry grant");
-    let before = tscc[..i].iter().rev().find(not_aloha).and_then(timers).flatten();
-    let after = tscc[i + 1..].iter().find(not_aloha).and_then(timers).flatten();
-    assert!(before.is_some_and(|s| (10..=13).contains(&s)), "the time left first: {before:?}");
-    assert_eq!(after, Some(20), "the site's own after");
-    // both leave on their own timers, together, when the call's runs out (not the hang)
+    // a repeat every LE_TIMERS_EVERY_MS goes between the time left (rounded up) and the site's own; the rest alone
+    let late: Vec<usize> =
+        (1..tscc.len()).filter(|&i| Grant::decode(&tscc[i]).is_some_and(|g| g.late_entry)).collect();
+    let paired: Vec<(u32, Option<u32>)> = late
+        .iter()
+        .filter_map(|&i| {
+            // (the site's own periodic one may come just before a grant too)
+            let before = tscc[..i].iter().rev().find(not_aloha).and_then(timers).flatten().filter(|&s| s != 20)?;
+            Some((before, tscc[i + 1..].iter().find(not_aloha).and_then(timers).flatten()))
+        })
+        .collect();
+    assert!(late.len() > paired.len(), "{} repeats, {} paired", late.len(), paired.len());
+    assert!(matches!(paired[..], [(s, Some(20))] if (6..=12).contains(&s)), "{paired:?}");
+    // both leave when the call's timer runs out (not the hang)
     assert!(air.until(12_000, &mut log.f(), |a| a.ms.iter().all(|m| m.state() == t3ms::IDLE)));
     let t = air.now() - now;
     assert!((18_500..21_000).contains(&t), "left at {t} ms");
-    assert_eq!(air.ms[1].timeouts(), 1, "B on its own timer (A may hear the site's P_CLEAR first)");
+    // B's timer (the time left, rounded up) doesn't end before the call's: the site's P_CLEAR ends B's call, never
+    // B's P_MAINT the others'
+    assert!(log.of(EV_CH_CLOSE).iter().all(|e| e.why == CLOSE_TIMER), "{:?}", log.of(EV_CH_CLOSE));
 }
 
 /// 6.6.2.4.1: the TSCC may send Late_Entry grants "at intervals while the call is active"; the call holds its payload

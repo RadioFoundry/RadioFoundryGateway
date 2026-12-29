@@ -635,6 +635,8 @@ const CLEAR_CAP_MS: i64 = 60_000;
 const CLEAR_CAP_TSCC_MS: i64 = 3000;
 /// A clearing channel with no inbound burst for this long has nobody transmitting: it frees in a few slots.
 const CLEAR_QUIET_MS: i64 = 200;
+/// A call's Late_Entry grant repeats go between its time left and the site's call timers this often at most.
+const LE_TIMERS_EVERY_MS: i64 = 6000;
 /// C_WACKD and C_QACKD repeats to a caller that waits (it gives up after its own TP or TNP otherwise).
 const WACK_EVERY_MS: i64 = 2000;
 const QACK_EVERY_MS: i64 = 4000;
@@ -660,6 +662,7 @@ struct Chan {
     call_end_ms: i64,
     clear_cap_ms: i64,
     clear_rx_ms: i64, // a clearing channel's last inbound burst
+    le_timers_ms: i64, // its last time-left CallTimer_Parms (6.6.2.4.2)
     idle_until_ms: i64,
     grant_next_ms: i64,
     last_voice_ms: i64,
@@ -805,7 +808,8 @@ pub struct Site {
     resp_head: usize,
     resp_len: usize,
     cont_pending: bool,
-    le_seq: [[u8; 10]; 2], // a Late_Entry grant and the site's CallTimer_Parms, after the one with the time left
+    le_seq: [[u8; 10]; 4], // CallTimer_Parms with a call's time left, its grants, the site's own (6.6.2.4.2)
+    le_n: usize,
     le_left: usize,
     cont: [u8; 10],
     since_aloha: u32,
@@ -1482,8 +1486,7 @@ impl Site {
             b // a UDT's next block, or a slot kept for an upload
         } else if self.le_left > 0 && self.since_aloha < 3 {
             // nothing between the grant and the site's timers again: no new call's grant takes the time left
-            self.le_left -= 1;
-            (DT_CSBK, self.le_seq[1 - self.le_left], false)
+            (DT_CSBK, self.le_next(), false)
         } else if self.since_aloha >= 3 || (self.since_aloha == 2 && self.resp_len > 0 && self.resp[self.resp_head].has_cont) {
             // an MBC's two blocks must end before the Aloha that's due: it waits a slot
             (DT_CSBK, self.aloha(), false)
@@ -1511,11 +1514,11 @@ impl Site {
         } else if let Some(b) = self.sd_start() {
             b
         } else if let Some((g, ch)) = self.due_grant_of() {
-            if self.timers_left(ch) && self.resp_len == 0 {
-                // 6.6.2.4.2: a late entrant's call timer ends with the call's
-                self.le_seq = [g, self.timers_bcast(None)];
-                self.le_left = 2;
-                (DT_CSBK, self.timers_bcast(Some(ch)), false)
+            // 6.6.2.4.2: a late entrant's call timer ends with the call's; every LE_TIMERS_EVERY_MS at most a call,
+            // for the TSCC's other blocks
+            if self.timers_left(ch) && self.resp_len == 0 && self.now - self.chans[ch].le_timers_ms >= LE_TIMERS_EVERY_MS {
+                self.le_start(ch, &[g]);
+                (DT_CSBK, self.le_next(), false)
             } else {
                 (DT_CSBK, g, false)
             }
@@ -1665,14 +1668,11 @@ impl Site {
         }
         let source = if self.chans[ch].kind == KIND_PRIVATE { self.chans[ch].src } else { src };
         let g = self.grant_pdu(ch, false, source);
-        let left = self.timers_left(ch);
-        if left {
-            self.push(DT_CSBK, self.timers_bcast(Some(ch)), false, None); // 6.6.2.4.2
-        }
-        self.push(DT_CSBK, g, false, None);
-        self.push(DT_CSBK, g, false, None);
-        if left {
-            self.push(DT_CSBK, self.timers_bcast(None), false, None);
+        if self.timers_left(ch) {
+            self.le_start(ch, &[g, g]); // 6.6.2.4.2
+        } else {
+            self.push(DT_CSBK, g, false, None);
+            self.push(DT_CSBK, g, false, None);
         }
         let mut a = self.chan_ev(ch, EV_ACTIVITY);
         a.kind = ACT_GRANT;
@@ -3237,8 +3237,14 @@ impl Site {
             self.pa_answer(ch, &a); // P_ACKU to a radio check or a selective clear (t3pcheck.rs)
         } else if let Some(m) = Maint::decode(pdu) {
             let c = self.chans[ch];
-            // 6.6.2.3.1.6 b: any party's (each MS sends them when its call timer runs out, 6.6.2.3.2.9 c)
-            if m.kind == MAINT_DISCON && Self::live(&c) && m.source != 0 {
+            // 6.6.2.3.1.6 b: any party's, as each MS sends them when its call timer runs out (6.6.2.3.2.9 c); with
+            // no CallTimer_Parms the MSs run timers of their own, so only the initiator's (or the called MS's)
+            let party = if self.cfg.call_timers_ms > 0 {
+                m.source != 0
+            } else {
+                m.source == c.src || (c.kind == KIND_PRIVATE && m.source == c.dst)
+            };
+            if m.kind == MAINT_DISCON && Self::live(&c) && party {
                 self.heard(m.source);
                 self.clear(ch, CLOSE_DISCON);
             }
@@ -3364,6 +3370,7 @@ impl Site {
             }
             self.resp_len = 0;
             self.cont_pending = false;
+            self.le_drop();
         }
         self.withdrawn = off;
     }
