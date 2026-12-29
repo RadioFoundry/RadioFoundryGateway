@@ -12,7 +12,7 @@ use crate::t3pdrate::{self as pdrate, DataAsm, Taken, CLASS_ACK, CLASS_NACK, CLA
 use crate::t3pdu::*;
 use crate::t3rc::RC_CEASE;
 use crate::t3site::{
-    ahoy_status, bs_dwn_act, mass_reg_applies, Ackvit, R_AUTH_RESPONSE_TS, mass_reg_of, move_of, ps_wake, reg_window_ms, status_rand, DataGrant, DataHead,
+    ahoy_status, bs_dwn_act, call_timers_of, mass_reg_applies, Ackvit, R_AUTH_RESPONSE_TS, mass_reg_of, move_of, ps_wake, reg_window_ms, status_rand, DataGrant, DataHead,
     DataMsg, DxGrant, CARRIERS, DEP_ALS, DIV_ON, DPF_CONFIRMED, DPF_RESPONSE, DPF_UNCONFIRMED, MSG_BLOCKS, R_DUPLEX_NOT_SUPPORTED,
     SAP_IP, SK_DUPLEX, SO_SIMI, STATUS_ALS_END, STATUS_INTERRUPT, VOICE_FRAME, VOICE_HEADER, VOICE_TERM,
 };
@@ -175,6 +175,11 @@ pub struct Ms {
     talk_end: i64,
     maint_left: u8,
     maint_at: i64,   // a multi-item caller's P_MAINT waits until then (pd_hold)
+    timers: [Option<u32>; 4], // the site's CallTimer_Parms: emergency, packet, MS-MS, line (s; None: its own)
+    pay_end: i64,             // its overall payload call timer ends (0: none running)
+    timed_out: bool,          // it ran out: a terminator if it talks, N_Maint P_MAINTs, then it leaves
+    timeouts: u32,
+    tx_k: i64, // the last slot it transmitted in on its payload channel
     supp_out: Blocks, // supplementary user data its voice calls carry (6.4.13; n 0: none)
     supp_fmt: (u8, u8), // its UDT_Format and Pad_Nibble
     supp_in: Blocks,  // the last supplementary user data it took (from SUPLI)
@@ -965,6 +970,8 @@ impl Ms {
         self.ch = self.tscc_ch;
         self.talking = false;
         self.maint_left = 0;
+        self.pay_end = 0;
+        self.timed_out = false;
         self.pd_sending = false;
         self.pd_wait_ack = false;
         self.pd_rdata.stop();
@@ -1013,10 +1020,8 @@ impl Ms {
                 }
             }
             if dt == DT_CSBK && Clear::decode(pdu).is_some() {
-                if self.rc_deaf && self.talking && !self.dx {
-                    // a real MS hears only the other slot while it transmits (the RC's, 361-1 5.1.5); the
-                    // simulated one hears its own too, except one modeled without the RC
-                    return;
+                if (self.talking || k == self.tx_k) && !self.dx {
+                    return; // it transmits on this slot: it hears only the other (the RC's, 361-1 5.1.5)
                 }
                 self.clears += 1;
                 let mine = self.mine && self.has_cur;
@@ -1116,6 +1121,9 @@ impl Ms {
 
     fn on_bcast(&mut self, b: &Bcast) {
         self.bcasts[usize::from(b.ann & 7)] += 1;
+        if b.ann == BC_CALL_TIMERS {
+            self.timers = call_timers_of(b);
+        }
         if b.ann == BC_GEN_SITE_PARAMS {
             self.site_hibernates = b.parms2 >> 22 & 1 != 0; // Hibernating_Flag (7.2.40)
         }
@@ -1178,6 +1186,19 @@ impl Ms {
         self.bcasts[usize::from(ann & 7)]
     }
 
+    /// Calls it left on its own overall call timer (6.6.2.3.2.9 c).
+    pub fn timeouts(&self) -> u32 {
+        self.timeouts
+    }
+
+    /// Its overall payload call timer starts: timer i of CallTimer_Parms (emergency, packet, MS-MS, line), or its
+    /// own when the site sent none (an MS's usual: 300 s, 300 s, 300 s, 10 min).
+    fn pay_timer(&mut self, i: usize) {
+        let s = self.timers[i].unwrap_or([300, 300, 300, 600][i]);
+        self.pay_end = if s == u32::MAX { 0 } else { self.now + i64::from(s) * 1000 };
+        self.timed_out = false;
+    }
+
     /// BS_Dwn_Acts sent to a hibernating TSCC, and C_MOVEs followed.
     pub fn activations(&self) -> (u32, u32) {
         (self.activations, self.moves)
@@ -1196,6 +1217,9 @@ impl Ms {
             return;
         }
         let Some(ch) = self.chan_index(g.chan, g.lcn) else { return };
+        if self.state != PAYLOAD || self.ch != ch {
+            self.pay_timer(1);
+        }
         self.grants += 1;
         self.state = PAYLOAD;
         self.ch = ch;
@@ -1894,6 +1918,10 @@ impl Ms {
         if g.op == OP_PV_GRANT && !mine {
             self.alert_caller = 0;
         }
+        if self.state != PAYLOAD || self.ch != ch {
+            let line = is_gateway(g.source) || is_gateway(g.target);
+            self.pay_timer(if g.emergency { 0 } else if line { 3 } else { 2 });
+        }
         self.grants += 1;
         self.state = PAYLOAD;
         self.ch = ch;
@@ -1931,6 +1959,9 @@ impl Ms {
             return;
         }
         self.alert_caller = 0;
+        if self.state != PAYLOAD || self.ch != ch {
+            self.pay_timer(2);
+        }
         self.grants += 1;
         self.state = PAYLOAD;
         self.ch = ch;
@@ -2020,7 +2051,11 @@ impl Ms {
             self.intr_leave();
         }
         if self.state == PAYLOAD {
-            return self.tx_payload(k);
+            let t = self.tx_payload(k);
+            if t.is_some() {
+                self.tx_k = k;
+            }
+            return t;
         }
         if k & 1 != (self.tscc_ch & 1) as i64 {
             return None;
@@ -2134,6 +2169,29 @@ impl Ms {
         if k & 1 != ((self.ch & 1) ^ usize::from(self.dx)) as i64 {
             return None;
         }
+        if self.pay_end != 0 && self.now >= self.pay_end && !self.timed_out {
+            // 6.6.2.3.2.9 c (6.6.3.3.2.8 for data): its overall call timer ran out
+            self.timed_out = true;
+            self.timeouts += 1;
+            self.ceasing = false;
+            self.pd_sending = false;
+            self.pd_wait_ack = false;
+            if self.talking {
+                self.talk_end = self.now; // the terminator first
+            } else {
+                self.maint_left = MAINT_REPEATS;
+                self.maint_at = self.now;
+            }
+        }
+        if self.timed_out && !self.talking && self.maint_left == 0 {
+            let mine = self.mine && self.has_cur;
+            self.mine = false;
+            if mine {
+                self.done(false);
+            }
+            self.back_to_tscc();
+            return None;
+        }
         if self.talking {
             self.pay_reply = None; // it keyed first: the site repeats the P_AHOY in the next quiet slot
         }
@@ -2218,9 +2276,10 @@ impl Ms {
             if self.now >= self.talk_end {
                 self.talking = false;
                 let interrupter = core::mem::take(&mut self.intr_talking);
-                if !self.pay_group && (!self.dx || self.mine) && !interrupter {
+                if (!self.pay_group && (!self.dx || self.mine) && !interrupter) || self.timed_out {
                     // a duplex call: the caller ends it
                     self.maint_left = MAINT_REPEATS;
+                    self.maint_at = self.maint_at.min(self.now);
                 }
                 return Some(voice(VOICE_TERM, self));
             }

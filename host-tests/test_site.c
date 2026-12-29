@@ -907,7 +907,7 @@ static void test_trunk(const char *dir)
           "tiny: %s", err);
     /* phone calls (tier3.md 3.23.6): the controller's part here, the line's from the plan */
     rdof_t3cfg_default(&c, &pol);
-    CHECK(!c.phone && c.line_ms == 300000 && c.ring_ms == 45000 &&
+    CHECK(!c.phone && c.line_ms == 600000 && c.ring_ms == 45000 &&
               apply_text("{\"phone\": {\"sip\": {}, \"call_s\": 120, \"ring_s\": 30}}", "x", &c, &pol, err,
                          sizeof err) &&
               c.phone == 1 && c.line_ms == 120000 && c.ring_ms == 30000,

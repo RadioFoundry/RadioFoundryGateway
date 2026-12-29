@@ -356,7 +356,7 @@ impl Site {
     /// for it, as RF beats the network; a local call isn't. One already clearing will do.
     pub(super) fn phone_preempt(&mut self) {
         let tscc = self.tscc_carrier * 2;
-        if (0..CHANNELS).any(|i| i != tscc && self.chans[i].r#use == USE_CLEAR) {
+        if (0..CHANNELS).any(|i| i != tscc && self.clearing_soon(i)) {
             return;
         }
         let victim = (0..CHANNELS).find(|&i| {
@@ -384,9 +384,7 @@ impl Site {
         c.phone = p.phone;
         c.r#use = USE_CALL;
         c.park_until_ms = 0;
-        if line != 0 {
-            c.call_end_ms = self.now + line as i64;
-        }
+        c.call_end_ms = if line == 0 { i64::MAX } else { self.now + i64::from(line) };
         let (src, dst) = (c.src, c.dst);
         self.phone_ev(PH_CONNECT, p.phone, src, dst, 0, 0, ch);
     }

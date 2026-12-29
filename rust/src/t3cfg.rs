@@ -114,7 +114,7 @@ const fn tm(name: &'static [u8], at: At, lo: f64, hi: f64, frac: bool) -> Timer 
     Timer { name, at, lo, hi, frac }
 }
 
-static TIMERS: [Timer; 23] = [
+static TIMERS: [Timer; 24] = [
     tm(b"nrand_wait", At::U8(|c| &mut c.nrand_wait), 0.0, 15.0, false),
     tm(b"backoff_min", At::U8(|c| &mut c.backoff_min), 1.0, 15.0, false),
     tm(b"backoff_max", At::U8(|c| &mut c.backoff_max), 1.0, 15.0, false),
@@ -126,7 +126,7 @@ static TIMERS: [Timer; 23] = [
     tm(b"ahoy_tries", At::U8(|c| &mut c.ahoy_tries), 1.0, 10.0, false),
     tm(b"ahoy_every_s", At::Ms(|c| &mut c.ahoy_every_ms), 0.3, 5.0, true),
     tm(b"grant_every_s", At::Ms(|c| &mut c.grant_every_ms), 0.3, 10.0, true),
-    tm(b"clear_repeats", At::U8(|c| &mut c.clear_repeats), 1.0, 8.0, false),
+    tm(b"clear_repeats", At::U8(|c| &mut c.clear_repeats), 1.0, 16.0, false),
     tm(b"warmup_cach", At::U8(|c| &mut c.warmup_cach), 2.0, 4.0, false),
     tm(b"reg_hold_s", At::S(|c| &mut c.reg_hold_s), 60.0, 604_800.0, false),
     tm(b"queue_max", At::U8(|c| &mut c.queue_max), 1.0, 16.0, false),
@@ -137,7 +137,8 @@ static TIMERS: [Timer; 23] = [
     tm(b"sd_tries", At::U8(|c| &mut c.sd_tries), 1.0, 10.0, false),
     tm(b"sd_repeats", At::U8(|c| &mut c.sd_repeats), 1.0, 10.0, false),
     tm(b"sd_store_s", At::Ms(|c| &mut c.sd_store_ms), 0.0, 600.0, false),
-    tm(b"data_hang_s", At::Ms(|c| &mut c.data_hang_ms), 0.5, 30.0, true),
+    tm(b"data_hang_s", At::Ms(|c| &mut c.data_hang_ms), 1.0, 60.0, true),
+    tm(b"packet_s", At::Ms(|c| &mut c.packet_ms), 0.0, 2100.0, false),
 ];
 
 // ── text ──────────────────────────────────────────────────────────────────────

@@ -102,6 +102,7 @@ impl Site {
         self.chans[t] = Chan { r#use: USE_TSCC, ..Default::default() };
         self.rev.grants_left = 0;
         self.resp_len = 0;
+        self.le_left = 0;
         self.resp_head = 0;
         // but a call opened on another channel meanwhile (the queue served, a call from the network) never had its
         // grant on air: it goes now, twice, as at the open

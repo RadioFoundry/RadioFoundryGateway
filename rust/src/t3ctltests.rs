@@ -259,6 +259,26 @@ fn preemption_off_and_emergency_calls_kept() {
 
 /// An emergency request on a talkgroup whose call is open makes it an emergency call: the grants carry Emergency
 /// and the emergency call timer replaces the normal one.
+/// 6.6.2.3.1.6 b: a P_MAINT DISCON from any party clears the call: each MS sends them when its call timer runs out
+/// (6.6.2.3.2.9 c), a talkgroup call's listeners too.
+#[test]
+fn any_partys_discon_clears_the_call() {
+    let mut s = site_with(|_| {});
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1]), ms(1003, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 2000, 0, now);
+    assert!(air.until(8000, &mut log.f(), |a| a.ms[2].state() == t3ms::PAYLOAD));
+    air.run(2000, &mut log.f());
+    assert!(log.of(EV_CH_CLOSE).is_empty());
+    let ch = air.ms[2].status().ch as usize;
+    let m = Maint { kind: MAINT_DISCON, target: TSI, source: 1003 }; // a listener's
+    air.site.rx_pdu(ch, DT_CSBK, &m.encode());
+    air.run(1000, &mut log.f());
+    assert_eq!(log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect::<Vec<_>>(), [CLOSE_DISCON]);
+}
+
 #[test]
 fn emergency_upgrades_an_open_group_call() {
     let mut s = site_with(|c| {
@@ -278,8 +298,12 @@ fn emergency_upgrades_an_open_group_call() {
     // from the grant's svc)
     assert_eq!(log.of(EV_CH_OPEN)[0].svc, 0, "a normal call at first");
     assert!(grants.iter().any(|e| e.src == 1002 && e.svc == 0x80));
+    // the call keeps the timer it started with (4 s): A's, which the site broadcast, ends with it, and B got the
+    // time left before its grant (6.6.2.4.2); all leave together
     let close = log.of(EV_CH_CLOSE);
-    assert_eq!((close.len(), close[0].why), (1, CLOSE_HANG), "the normal call timer (4 s) no longer applies");
+    assert_eq!(close.len(), 1);
+    assert!(matches!(close[0].why, CLOSE_TIMER | CLOSE_DISCON), "on the call timer: {}", close[0].why);
+    assert_eq!(air.ms[1].timeouts(), 1, "B's timer the call's");
 }
 
 /// An emergency past a full queue when pre-emption is on.
@@ -567,7 +591,8 @@ fn call_timer_parms_broadcast() {
             }
         }
     }
-    assert_eq!(got, Some((Some(300), Some(180))), "emergency 300 s, MS-MS 180 s (the defaults)");
+    // the defaults: emergency 300 s, packet 300 s, MS-MS 300 s, line 10 min; none left to the MS
+    assert_eq!(got, Some([Some(300), Some(300), Some(300), Some(600)]));
     assert!(air.ms[0].bcasts(BC_CALL_TIMERS) >= 2);
 }
 
@@ -884,6 +909,7 @@ fn one_carrier_busy<'a>(log: &mut Log, s: &'a mut Site, talk_ms: u32) -> Air<'a,
     air.ms[0].act(t3ms::DO_GROUP, 9, talk_ms, 0, now);
     assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "A on TS2");
     assert_eq!(air.ms[0].status().ch, 1, "TS2: the dedicated payload channel first");
+    assert!(air.until(1000, &mut log.f(), |a| a.site.status().ch[1].r#use == USE_CALL), "A talks");
     air
 }
 
@@ -915,6 +941,31 @@ fn composite_tscc_individual_call() {
     let now = air.now();
     air.ms[3].act(t3ms::DO_PRIVATE, 1005, 1000, 0, now);
     assert!(air.until(8000, &mut log.f(), |a| a.ms[3].state() == t3ms::PAYLOAD), "the TSCC answers again");
+}
+
+/// A call timer clears TS2 while A, on a longer timer of its own, talks on deaf to the P_CLEARs: TS2 isn't about
+/// to be free, so C's call takes the TSCC's slot rather than queueing behind it. Then C's call is cleared over C
+/// too, and the lent slot comes back as the TSCC within CLEAR_CAP_TSCC_MS, though C still talks.
+#[test]
+fn a_clear_held_by_a_talker_frees_nothing_soon() {
+    let mut s = site_with(|c| {
+        c.composite = 1;
+        c.call_ms = 8000;
+        c.call_timers_ms = 0; // the MSs keep their own (longer) timers
+    });
+    let mut log = Log::default();
+    let mut air = one_carrier_busy(&mut log, &mut s, 30_000);
+    assert!(air.until(9000, &mut log.f(), |a| a.site.status().ch[1].r#use == USE_CLEAR), "A's call timer");
+    let now = air.now();
+    air.ms[2].act(t3ms::DO_GROUP, 10, 30_000, 0, now);
+    assert!(air.until(4000, &mut log.f(), |a| a.ms[2].state() == t3ms::PAYLOAD), "C's call not held up");
+    assert_eq!(air.ms[2].status().ch, 0, "on the TSCC's slot");
+    assert!(air.until(9000, &mut log.f(), |a| a.site.status().ch[0].r#use == USE_CLEAR), "C's call timer");
+    let cleared = air.now();
+    assert!(air.until(5000, &mut log.f(), |a| !a.site.tscc_payload()), "the TSCC back");
+    let back = air.now() - cleared;
+    assert!((2900..3500).contains(&back), "after {back} ms");
+    assert!(air.ms[2].state() == t3ms::PAYLOAD, "C talks on");
 }
 
 /// 5.3.2 a): random access waits while the TSCC's slot carries a call. E asks for a group call while C's group call

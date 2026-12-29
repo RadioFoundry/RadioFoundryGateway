@@ -145,6 +145,10 @@ Carrier A TS1 sends a CSBK or MBC block every slot (every 60 ms). The controller
    from one (2026-11-13). The likely cause is on the radio's side: it took the idle bursts of the hang for a dead
    channel, left early, and then followed the call's next Late_Entry grant back (inferred from its code, not seen on
    air). The hang now carries terminators (3.5), and an MS that counts them as activity stays to P_CLEAR.
+   With the call timers broadcast, each Late_Entry grant (and each grant again to a party that asks) goes between
+   CallTimer_Parms with the time the call has left and the site's own, with nothing else between them: an MS fixes
+   its call timer at its grant, so a late entrant's ends with the call's and no new call's grant takes the short
+   one (6.6.2.4.2). Test: `late_entrants_timer_ends_with_the_call` (rust t3tests).
 4. A broadcast that is due: MassReg while one runs, CallTimer_Parms every `call_timers_s`, Vote_Now per neighbor
    every `vote_now_s`, Ann_WD_TSCC every `ann_tscc_s` (section 3.11; all off by default), Adjacent_Site per neighbor
    every `adjacent_s` (default 5 s), Chan_Freq every `chan_freq_s` (the site's carriers and the neighbors' TSCC
@@ -242,8 +246,17 @@ Group call (talkgroup, ALLMSID):
    gets one from the site first. A broadcast call and an all-call have no hang: P_CLEAR follows the talker's
    terminator (361-2 5.3.3.0, 5.3.3.1 "no call hangtime is to be generated"; 361-4 6.6.1.7 makes all-calls
    broadcasts). The call ends on
-   hang expiry, the call timer (`call_s`, default 180 s, T_MS-MS_TIMER), or P_MAINT DISCON from the initiator: the
-   payload channel sends P_CLEAR (target ALLMSI, source TSI, channel 0 = back to the TSCC) 4 times, then frees.
+   hang expiry, the call timer (`call_s`, default 300 s, T_MS-MS_TIMER), or P_MAINT DISCON from the initiator: the
+   payload channel sends P_CLEAR (target ALLMSI, source TSI, channel 0 = back to the TSCC), then frees. P_MAINT
+   DISCON from any party clears it, as every MS sends them when its call timer runs out (6.6.2.3.1.6 b,
+   6.6.2.3.2.9 c; test: `any_partys_discon_clears_the_call`, rust t3ctltests). A talker
+   can't hear the outbound while it transmits, so P_CLEAR goes on while inbound bursts come in, and
+   `clear_repeats` more after the last one (its terminator), for every cause of the clear (6.6.2.3.1.6,
+   6.6.3.3.1.5); a talker that never stops holds the channel 60 s at most (TV_Item's largest), the composite TSCC's
+   lent slot 3 s (its MSs would hunt for another TSCC). A clearing channel with a talker still on it isn't taken
+   as about to be free (the queue, pre-emption, the phone line's channel). Tests:
+   `a_clear_held_by_a_talker_frees_nothing_soon` (rust t3ctltests),
+   `p_clear_follows_the_talkers_last_burst`, `a_clear_ends_in_a_minute` (rust t3intests).
 5. A new request for a talkgroup that already has a call in progress or in hang gets the same channel (a fresh
    TV_GRANT with Late_Entry 0).
 
@@ -295,11 +308,12 @@ upload: 3.16), and PSTNI for an individual voice call when the site has phone ca
 | `tp_s` | TP_Timer | 20 | 4-60 |
 | `tnp_s` | TNP_Timer | 10 | 2-60 |
 | `hang_s` | TV_Hangtime | 3 | 1-60 |
-| `call_s` | T_MS-MS_TIMER | 180 | 1-4094 |
+| `call_s` | T_MS-MS_TIMER | 300 | 1-4094 |
 | `emergency_call_s` | T_EMERG_TIMER | 300 | 1-510 |
+| `packet_s` | T_PACKET_TIMER: a packet data channel's call timer (6.6.3.3.1.0) | 300 | 1-2100, 0 infinity |
 | `ahoy_tries`, `ahoy_every_s` | | 3, 1.0 | 1-10, 0.3-5 |
 | `grant_every_s` | grant repetition | 1.2 | 0.3-10 |
-| `clear_repeats` | P_CLEAR repetition | 4 | 1-8 |
+| `clear_repeats` | P_CLEARs after a clearing channel's last inbound burst | 8 | 1-16 |
 | `warmup_cach` | payload warm-up | 4 | 2 or 4 |
 | `reg_hold_s` | registration record life | 14400 | 60-604800 |
 | `queue_max`, `queue_s` | queue size, longest wait | 16, 10 | 1-16, 1-60 |
@@ -309,7 +323,7 @@ upload: 3.16), and PSTNI for an individual voice call when the site has phone ca
 | `sd_tries` | short data or a status to an MS: sends (each `ahoy_every_s` apart) before MSaway | 3 | 1-10 |
 | `sd_repeats` | short data or a status to a talkgroup: sends | 2 | 1-10 |
 | `sd_store_s` | how long short data waits for a busy MS (6.6.6.1.1.5) | 30 | 0-600 |
-| `data_hang_s` | data hang time: a data channel waits this long for more after a message (6.6.3.3.1.6) | 3 | 0.5-30 |
+| `data_hang_s` | TD_Hangtime: a data channel waits this long for more after a message (6.6.3.3.1.6) | 3 | 1-60 |
 
 The parser is `rust/src/t3cfg.rs` (`rdof/t3cfg.h`); it takes the same keys from the manager's `cfg/net` and
 `cfg/node/{node}` (section 5.7).
@@ -318,7 +332,10 @@ The parser is `rust/src/t3cfg.rs` (`rdof/t3cfg.h`); it takes the same keys from 
 
 An emergency request (C_RAND with the Emergency service option) is queued ahead of everything else. Its call runs
 under `emergency_call_s` (T_EMERG_TIMER) and its grants carry the Emergency flag. An emergency request for a
-talkgroup whose call is already open upgrades that call: the flag and the emergency timer from the call's start.
+talkgroup whose call is already open upgrades that call: its grants carry the flag from then on. The call keeps the
+timer it started with: an MS fixes its call timer at its grant and takes an emergency grant into the call it's in as
+the same call (6.6.2.3.2.4), so the parties' timers and the site's end together; the emergency MS, granted late,
+gets the time left (6.6.2.4.2). Test: `emergency_upgrades_an_open_group_call` (rust t3ctltests).
 
 Pre-emption (6.4.14.3.1, "Emergency Pre-emption MS De-key"; `services.emergency_preempt`, off by default): when an
 emergency call waits and no payload channel is free or already being freed, the site picks a non-emergency call and
@@ -374,7 +391,7 @@ C_BCAST, each Announcement_type (table 7.68) and what the site does with it:
 | Type | Built | How |
 |---|---|---|
 | 0 Ann_WD_TSCC (6.7.1.1, table 7.69) | yes, off by default | the adjacent sites' TSCC channels for the MSs' hunt lists, two to a CSBK (CHNULL in the second when odd), every `ann_tscc_s` over them all; a neighbor known to be off line is withdrawn (AW_FLAG 1, color code 0). The color code is the neighbor's (its `info`'s `tscc[0].cc`; the site's own when not given). A neighbor whose channel clashes (below) is left out: the MBC form with BC_AP isn't built |
-| 1 CallTimer_Parms (6.7.1.2, table 7.70) | yes, off by default | `emergency_call_s` and `call_s` as the tokens of annex A tables A.2 and A.4, the largest that doesn't pass the site's timer (so the MS's ends first); the packet and line timers 0 (the MS's own: the site has neither) |
+| 1 CallTimer_Parms (6.7.1.2, table 7.70) | yes, every 10 s by default | `emergency_call_s`, `packet_s`, `call_s` and `phone.call_s` as the tokens of annex A tables A.2 to A.5, the largest that doesn't pass the site's timer (so the MS's ends first); 0 s goes as infinity. No field is left 0 (the MS's own), so the MS's timers are the site's |
 | 2 Vote_Now (6.7.1.3, table 7.71) | yes, off by default | each neighbor in turn within `vote_now_s`: its 14 syscode bits, Active_Connection when known, the priorities (below), CH_VOTE its TSCC's logical channel. A neighbor whose channel clashes goes as the MBC: CH_VOTE 4095 and a VN_AP block (7.2.19.3.1, table 7.72) with its color code and CdefParms (its number and frequencies, the MS's view). Then `broadcast.vote_blk` (default 6) TDMA frames, one TSCC slot each, of C_ALOHA with ADRNULL and Mask 24, which lets no MS in, so a voting MS misses nothing |
 | 3 Local_Time (6.7.1.4) | yes (section 3.2) | |
 | 4 MassReg (6.4.5, table 7.76) | yes | below |
@@ -720,7 +737,7 @@ SUPED_SV, HI_RATE, SIMI, priority):
    after its last block); a confirmed one, `data_hang_s` after the response (the called MS's ACK goes back through
    the repeat), and until a response comes at least 6 s after the message, whatever `data_hang_s`, so the sender's
    retry finds the channel (on air: a 3 s hang lost a radio's retries after a lost ACK); a multi-item call, `data_hang_s` after its last burst, or at once on P_MAINT DISCON; any data call
-   at `call_s` (T_PACKET_TIMER).
+   at `packet_s` (T_PACKET_TIMER, 6.6.3.3.1.0).
 
 The site as a party: data to TSI, the data ID or IPI goes, burst by burst, to the unit's `data` hook (rdofradio:
 the IP gateway app, when the document has one: [ipgw.md](ipgw.md); a trunked site's gateway is the unit's, never the
@@ -1280,7 +1297,7 @@ The call is an individual voice call on one payload channel, in aligned timing:
   goes on the next call there.
 - An MS that lost its call asks again on the TSCC (C_RAND to PSTNI): the PV_GRANT sends it back to the call's
   channel. Test: `ms_back_on_the_tscc_rejoins_its_call` (rust t3phtests).
-- C_BCAST CallTimer_Parms (table 7.70) carries T_MS-LINE_TIMER (table A.5) when `phone` is on.
+- C_BCAST CallTimer_Parms (table 7.70) carries T_MS-LINE_TIMER (table A.5), `phone` on or off.
 
 #### 3.23.4 Ends
 
@@ -1357,7 +1374,7 @@ Under the `tier3` app:
 "phone": {
   "sip": {"server": "sip.example.com", "user": "5550100", "password": "example", "rtp_port": 40000},
   "vocoder": "vocoder.example.com:2460",
-  "ms": 0, "call_s": 300, "ring_s": 45, "max_calls": 1
+  "ms": 0, "call_s": 600, "ring_s": 45, "max_calls": 1
 }
 ```
 
@@ -1375,7 +1392,7 @@ Under the `tier3` app:
 | `sip.codec` | `pcmu`, `pcma` | `pcmu` | the G.711 law offered first |
 | `vocoder` | `host` or `host:port` | required | the network vocoder (3.23.7), port 2460 unless given |
 | `ms` | 0-16776415 | 0 | the MS a call from the line that names none goes to; 0: the caller dials one (3.23.2) |
-| `call_s` | 0-4094 | 300 | the call timer (T_MS-LINE_TIMER); 0: the individual call's (3.8), none broadcast |
+| `call_s` | 0-4094 | 600 | the call timer (T_MS-LINE_TIMER, 6.6.2.3.1.0 b); 0: infinity |
 | `ring_s` | 5-120 | 45 | how long the site waits for the far end to answer |
 | `vox` | true, false | false | the line keys the outbound only while it talks (3.23.3); false: the outbound runs for the whole call |
 | `vox_dbfs` | -90 to -10 | -50 | with `vox`: the line's level that keys the outbound |

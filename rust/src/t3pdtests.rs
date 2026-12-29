@@ -132,6 +132,26 @@ fn packet_data_confirmed_and_hang_time() {
     assert!((3000..6000).contains(&held), "held {held} ms");
 }
 
+/// 6.6.3.3.1.0: a packet data channel runs T_PACKET_TIMER, and the call clears when it ends, hang time or not.
+#[test]
+fn packet_timer_ends_a_data_call() {
+    let mut s = site_with(|c| {
+        c.data_hang_ms = 20_000;
+        c.packet_ms = 2000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG]), ms(1002, &[TG])], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    assert!(air.ms[0].send_data(1002, t3ms::F_CONFIRMED, DATA, now));
+    air.run(8000, &mut log.f());
+    let open = log.of(EV_CH_OPEN);
+    let close = log.of(EV_CH_CLOSE);
+    assert_eq!((open.len(), close.len()), (1, 1));
+    assert_eq!(close[0].why, CLOSE_TIMER, "the packet timer (2 s), not the data hang time (20 s)");
+    assert!(air.ms[1].data_inbox().is_some(), "delivered first");
+}
+
 #[test]
 fn packet_data_to_a_talkgroup() {
     let mut s = site_with(|_| {});

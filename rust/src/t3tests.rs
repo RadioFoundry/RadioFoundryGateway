@@ -305,7 +305,7 @@ fn group_call_hang_and_clear() {
     assert_eq!(air.ms[1].status().heard_src, 1001);
     // talk 2 s, hang 3 s, then P_CLEAR takes them all back
     assert!(air.until(8000, &mut log.f(), all_idle));
-    air.run(300, &mut log.f()); // the rest of the P_CLEARs
+    air.run(600, &mut log.f()); // the rest of the P_CLEARs
     let close = log.of(EV_CH_CLOSE);
     assert_eq!((close.len(), close[0].why), (1, CLOSE_HANG));
     assert_eq!(air.ms[0].status().calls_done, 1);
@@ -506,6 +506,45 @@ fn late_entry_grant_repeats() {
     assert!((3..=4).contains(&late), "{late}");
 }
 
+/// 6.6.2.4.2: CallTimer_Parms with the time the call has left goes just before a Late_Entry grant, the site's own
+/// right after, so a late entrant's call timer ends with the call's, and the others' (6.6.2.3.2.9 c).
+#[test]
+fn late_entrants_timer_ends_with_the_call() {
+    let mut s = site_with(|c| {
+        c.call_ms = 20_000;
+        c.hang_ms = 30_000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(12_000, &mut log.f(), |a| a.ms[1].bcasts(BC_CALL_TIMERS) > 0), "B has the site's timers");
+    air.off = 2; // B away while the call starts
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 4000, 0, now);
+    air.run(8000, &mut log.f());
+    air.off = 0;
+    let mut tscc: Vec<[u8; 10]> = Vec::new();
+    while air.now() < now + 11_000 {
+        air.step(&mut log.f());
+        if (air.k - 1) & 1 == 0 && air.last.tscc_dt == DT_CSBK {
+            tscc.push(air.last.tscc_pdu);
+        }
+    }
+    assert_eq!(air.ms[1].state(), t3ms::PAYLOAD, "B joined late");
+    let timers = |p: &[u8; 10]| Bcast::decode(p).filter(|b| b.ann == BC_CALL_TIMERS).map(|b| call_timers_of(&b)[2]);
+    let not_aloha = |p: &&[u8; 10]| opcode(p) != OP_ALOHA;
+    let i = tscc.iter().position(|p| Grant::decode(p).is_some_and(|g| g.late_entry)).expect("a Late_Entry grant");
+    let before = tscc[..i].iter().rev().find(not_aloha).and_then(timers).flatten();
+    let after = tscc[i + 1..].iter().find(not_aloha).and_then(timers).flatten();
+    assert!(before.is_some_and(|s| (10..=13).contains(&s)), "the time left first: {before:?}");
+    assert_eq!(after, Some(20), "the site's own after");
+    // both leave on their own timers, together, when the call's runs out (not the hang)
+    assert!(air.until(12_000, &mut log.f(), |a| a.ms.iter().all(|m| m.state() == t3ms::IDLE)));
+    let t = air.now() - now;
+    assert!((18_500..21_000).contains(&t), "left at {t} ms");
+    assert_eq!(air.ms[1].timeouts(), 1, "B on its own timer (A may hear the site's P_CLEAR first)");
+}
+
 /// 6.6.2.4.1: the TSCC may send Late_Entry grants "at intervals while the call is active"; the call holds its payload
 /// channel through TV_Hangtime (6.6.2, quasi-transmission trunking), so the repeats go on in the hang time (the
 /// captured site sends them up to P_CLEAR). None once the call is cleared. A member talking in the hang time is the
@@ -564,6 +603,8 @@ fn call_timer() {
     let close = log.of(EV_CH_CLOSE);
     assert_eq!((close.len(), close[0].why), (1, CLOSE_TIMER));
     assert_eq!(air.ms[0].state(), t3ms::IDLE);
+    // the CallTimer_Parms gave it the same timer: it ended its over and left on its own (6.6.2.3.2.9 c)
+    assert_eq!(air.ms[0].timeouts(), 1);
 }
 
 #[test]
@@ -627,7 +668,7 @@ fn payload_radio_check_and_selective_clear() {
     assert!(air.site.command("clear_ms", TG, 1));
     wait(&mut air, &mut log, &format!("selective clear of TG {TG} on payload: answers collided"));
     assert!(air.until(3000, &mut log.f(), all_idle));
-    air.run(300, &mut log.f());
+    air.run(600, &mut log.f());
     assert!(air.ms.iter().all(|m| m.payload_ahoys().1 == 1));
     assert_eq!(log.of(EV_CH_CLOSE)[0].why, CLOSE_CMD);
     // no call: a selective clear is refused, a radio check goes on the TSCC (6.4.12)
@@ -651,7 +692,7 @@ fn individual_oacsu() {
     assert_eq!((open[0].src, open[0].dst, open[0].flags & F_GROUP), (1001, 1002, 0));
     // the caller ends with P_MAINT: the channel clears at once, no hang
     assert!(air.until(4000, &mut log.f(), all_idle));
-    air.run(300, &mut log.f());
+    air.run(600, &mut log.f());
     assert_eq!(log.of(EV_CH_CLOSE)[0].why, CLOSE_DISCON);
     assert_eq!(air.ms[0].status().calls_done, 1);
 }
@@ -1327,8 +1368,11 @@ fn withdraw_and_restore() {
     air.run(1000, &mut log.f());
     assert_eq!(air.last.tscc_dt, 0);
     assert_eq!(air.site.status().withdrawn, 1);
+    // the talker can't hear the P_CLEARs: they go on until its over ends, and it hears the ones after
+    assert!(log.of(EV_CH_CLOSE).is_empty() && air.ms[0].state() == t3ms::PAYLOAD);
+    assert!(air.until(10_000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE));
+    air.run(600, &mut log.f());
     assert!(log.of(EV_CH_CLOSE).iter().any(|e| e.why == CLOSE_WITHDRAW));
-    assert_eq!(air.ms[0].state(), t3ms::IDLE);
     assert!(air.site.command("restore", 0, 0));
     assert!(air.until(200, &mut log.f(), |a| a.last.tscc_dt == DT_CSBK));
     assert!(!air.site.command("nonsense", 0, 0));
