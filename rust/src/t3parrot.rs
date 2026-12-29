@@ -57,11 +57,13 @@ pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
     if (*u).parrot.id == 0 || e.dst != (*u).parrot.id || e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 {
         return false;
     }
-    if e.op == t3::SETUP_CANCEL && (*u).parrot.caller == e.src && (*u).parrot.ch < 0 {
+    if e.op == t3::SETUP_CANCEL {
         let s = &mut (*u).parrot;
-        s.caller = 0; // its caller gave up before keying
-        s.accepted.iter_mut().filter(|a| **a == e.src).for_each(|a| *a = 0);
-        s.asks.iter_mut().filter(|a| a.0 == e.src).for_each(|a| a.1 = 0);
+        if s.caller == e.src && s.ch < 0 {
+            s.caller = 0; // its caller gave up before keying
+            s.asks.iter_mut().filter(|a| a.0 == e.src).for_each(|a| a.1 = 0);
+        }
+        s.accepted.iter_mut().filter(|a| **a == e.src).for_each(|a| *a = 0); // nor is its grant coming
     }
     if e.op == t3::SETUP_REQUEST {
         let take = !busy(u) || (*u).parrot.caller == e.src;
@@ -69,10 +71,10 @@ pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
         let s = &mut (*u).parrot;
         if take {
             s.caller = e.src;
-            if !s.accepted.contains(&e.src) {
-                s.accepted.rotate_right(1);
-                s.accepted[0] = e.src;
-            }
+            // most recent first: an MS accepted again moves to the front
+            let at = s.accepted.iter().position(|&a| a == e.src).unwrap_or(s.accepted.len() - 1);
+            s.accepted[..=at].rotate_right(1);
+            s.accepted[0] = e.src;
             s.hold_ms = now + HOLD_MS;
         }
         let (op, why) = if take { (t3::SETUP_ACCEPT, t3::WHY_OK) } else { (t3::SETUP_REJECT, t3::WHY_BUSY) };
@@ -259,6 +261,17 @@ mod tests {
             assert_eq!(((*s).ch, (*s).caller), (6, 1004), "a late grant, one it accepted: taken");
             assert!(setup(u, &Event { src: 1002, stream: 8, ..e }));
             assert!((*s).asks.iter().any(|a| a.0 == 1002 && a.3 == t3::SETUP_REJECT), "busy");
+            closed(u, 6);
+            // most recent first: 1006 accepted again moves to the front, kept through 3 more accepts
+            for (src, stream) in [(1006, 20), (1007, 21), (1008, 22), (1009, 23), (1006, 24), (1010, 25), (1011, 26)] {
+                assert!(setup(u, &Event { src, stream, ..e }) && (*s).caller == src);
+                (*s).caller = 0;
+            }
+            assert_eq!((*s).accepted, [1011, 1010, 1006, 1009]);
+            // a cancel after its hold ran out: its grant isn't taken
+            assert!(setup(u, &Event { op: t3::SETUP_CANCEL, src: 1009, r#ref: 23, ..e }));
+            opened(u, 2, 1009, 9990999, 0);
+            assert_eq!(((*s).ch, (*s).caller), (-1, 0), "cancelled: not taken");
             std::alloc::dealloc(u.cast(), std::alloc::Layout::new::<Unit>());
         }
     }
