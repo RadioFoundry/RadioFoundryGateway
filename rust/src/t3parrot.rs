@@ -13,7 +13,7 @@ const HOLD_MS: i64 = 10_000; // an accepted caller that hasn't keyed yet keeps t
 pub struct SiteParrot {
     pub id: u32,     // 0: none
     caller: u32,     // the MS whose call the parrot took; 0 none
-    accepted: u32,   // the last MS whose voice call it accepted: only its grant is taken late
+    accepted: [u32; 4], // the MSs whose voice calls it accepted lately: only their grants are taken late
     hold_ms: i64,    // until when an accepted caller with no channel yet keeps it
     ch: c_int,       // the payload channel of the call to it; -1 none
     muted: u64,      // channels whose call to it isn't the one it takes (a talkback in the hang time): kept off
@@ -60,6 +60,7 @@ pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
     if e.op == t3::SETUP_CANCEL && (*u).parrot.caller == e.src && (*u).parrot.ch < 0 {
         let s = &mut (*u).parrot;
         s.caller = 0; // its caller gave up before keying
+        s.accepted.iter_mut().filter(|a| **a == e.src).for_each(|a| *a = 0);
         s.asks.iter_mut().filter(|a| a.0 == e.src).for_each(|a| a.1 = 0);
     }
     if e.op == t3::SETUP_REQUEST {
@@ -67,7 +68,11 @@ pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
         let now = (*u).now_ms;
         let s = &mut (*u).parrot;
         if take {
-            (s.caller, s.accepted) = (e.src, e.src);
+            s.caller = e.src;
+            if !s.accepted.contains(&e.src) {
+                s.accepted.rotate_right(1);
+                s.accepted[0] = e.src;
+            }
             s.hold_ms = now + HOLD_MS;
         }
         let (op, why) = if take { (t3::SETUP_ACCEPT, t3::WHY_OK) } else { (t3::SETUP_REJECT, t3::WHY_BUSY) };
@@ -102,8 +107,9 @@ pub unsafe fn opened(u: *mut Unit, ch: c_int, src: u32, dst: u32, flags: u8) {
     let free = !busy(u);
     let s = &mut (*u).parrot;
     let voice = flags & (t3::F_GROUP | t3::F_DATA) == 0;
-    if s.id != 0 && voice && dst == s.id && src != 0 && (src == s.caller || free && src == s.accepted) {
+    if s.id != 0 && voice && dst == s.id && src != 0 && (src == s.caller || free && s.accepted.contains(&src)) {
         (s.caller, s.ch) = (src, ch);
+        s.accepted.iter_mut().filter(|a| **a == src).for_each(|a| *a = 0);
         if (0..64).contains(&ch) {
             s.muted &= !(1u64 << ch);
         }
@@ -244,9 +250,15 @@ mod tests {
             opened(u, 2, 1003, 9990999, t3::F_DATA);
             opened(u, 2, 1003, 9990999, 0);
             assert_eq!(((*s).ch, (*s).caller), (-1, 0), "data, a call it never accepted: not taken");
-            opened(u, 6, 1001, 9990999, 0);
-            assert_eq!(((*s).ch, (*s).caller), (6, 1001), "a late grant, the one it accepted: taken");
-            assert!(setup(u, &Event { src: 1002, stream: 8, ..e }) && (*s).asks[1].3 == t3::SETUP_REJECT, "busy");
+            // 1004 accepted, its hold over; 1005 accepted after, its hold over too: 1004's late grant still taken
+            assert!(setup(u, &Event { src: 1004, stream: 10, ..e }) && (*s).caller == 1004);
+            (*s).caller = 0;
+            assert!(setup(u, &Event { src: 1005, stream: 11, ..e }) && (*s).caller == 1005);
+            (*s).caller = 0;
+            opened(u, 6, 1004, 9990999, 0);
+            assert_eq!(((*s).ch, (*s).caller), (6, 1004), "a late grant, one it accepted: taken");
+            assert!(setup(u, &Event { src: 1002, stream: 8, ..e }));
+            assert!((*s).asks.iter().any(|a| a.0 == 1002 && a.3 == t3::SETUP_REJECT), "busy");
             std::alloc::dealloc(u.cast(), std::alloc::Layout::new::<Unit>());
         }
     }
