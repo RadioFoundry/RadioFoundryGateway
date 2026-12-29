@@ -110,7 +110,8 @@ static bool write_frame(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, si
     return true;
 }
 
-static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t len)
+/* quiet_ok: no reply means taken (a modem that answers the command only to refuse it) */
+static bool request_q(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t len, bool quiet_ok)
 {
     m->reply_ready = false;
     m->waiting_for = cmd;
@@ -126,6 +127,10 @@ static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t
         snprintf(m->error, sizeof m->error, "%s", m->failed);
         return false;
     }
+    if (!came && quiet_ok) {
+        m->error[0] = 0;
+        return true;
+    }
     if (!came) {
         m->no_reply++;
         snprintf(m->error, sizeof m->error, "no reply to command 0x%02x", cmd);
@@ -138,6 +143,11 @@ static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t
         return false;
     }
     return true;
+}
+
+static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t len)
+{
+    return request_q(m, cmd, payload, len, false);
 }
 
 bool rdof_modem_start(rdof_modem_t *m, int tries)
@@ -204,7 +214,8 @@ bool rdof_modem_send_cwid(rdof_modem_t *m, const char *text)
     for (; *text && n < sizeof p; text++)
         if ((unsigned char)*text < 0x80)
             p[n++] = (uint8_t)toupper((unsigned char)*text);
-    return request(m, RDOF_MMDVM_SEND_CWID, p, n);
+    /* the site's modem answers SEND_CWID only to refuse it (a NAK); ours ACKs it */
+    return request_q(m, RDOF_MMDVM_SEND_CWID, p, n, true);
 }
 
 bool rdof_modem_write_dmr(rdof_modem_t *m, uint8_t control, const uint8_t burst[RDOF_BURST_BYTES], int slot)

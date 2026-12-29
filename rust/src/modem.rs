@@ -271,6 +271,11 @@ unsafe fn write_frame(m: *mut RdofModem, cmd: u8, payload: &[u8]) -> bool {
 }
 
 unsafe fn request(m: *mut RdofModem, cmd: u8, payload: &[u8]) -> bool {
+    request_q(m, cmd, payload, false)
+}
+
+/// quiet_ok: no reply means taken (a modem that answers the command only to refuse it).
+unsafe fn request_q(m: *mut RdofModem, cmd: u8, payload: &[u8], quiet_ok: bool) -> bool {
     set_reply_ready(m, false);
     set_waiting_for(m, cmd.into());
     (*m).requests = (*m).requests.wrapping_add(1);
@@ -285,6 +290,10 @@ unsafe fn request(m: *mut RdofModem, cmd: u8, payload: &[u8]) -> bool {
     if failed(m) {
         error_failed(m);
         return false;
+    }
+    if !came && quiet_ok {
+        set_error(m, |_| {});
+        return true;
     }
     if !came {
         (*m).no_reply = (*m).no_reply.wrapping_add(1);
@@ -404,7 +413,8 @@ pub unsafe extern "C" fn rdof_modem_send_cwid(m: *mut RdofModem, text: *const c_
             n += 1;
         }
     }
-    request(m, SEND_CWID, &p[..n])
+    // the site's modem answers SEND_CWID only to refuse it (a NAK); ours ACKs it
+    request_q(m, SEND_CWID, &p[..n], true)
 }
 
 #[no_mangle]
