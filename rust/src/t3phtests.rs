@@ -411,3 +411,71 @@ fn ms_back_on_the_tscc_rejoins_its_call() {
     assert!(acks(&out, 1002).is_empty(), "no refusal");
     air.site.phone_end(r);
 }
+
+/// A phone call beside the one payload slot of a composite TSCC (tier3.md 3.23, 3.19), with every setting that puts
+/// a CSBK on a payload slot on. The call never takes the TSCC's slot: it lasts minutes, with no Aloha, access or
+/// registration meanwhile. Its outbound is the line's voice from answer to clear, so no CSBK goes between its bursts,
+/// and a quiet call isn't cleared as parked. A network call on the payload slot is cleared for it (RF beats the
+/// network); a local call isn't: the phone call waits for it.
+#[test]
+fn phone_call_beside_a_busy_payload_slot() {
+    const IDLE: u8 = 0;
+    const NET: u8 = 1;
+    const LOCAL: u8 = 2;
+    for case in [IDLE, NET, LOCAL] {
+        let mut s = site_with(|c| {
+            c.composite = 1;
+            c.composite_le = 1;
+            c.payload_le = 1;
+            c.park_ms = 2000;
+            c.hang_ms = 1000;
+        });
+        let mut p = Policy::default_open();
+        p.wide_tg = IdSet::of(&[(TG, TG)]);
+        p.static_tg = IdSet::of(&[(TG, TG)]);
+        s.policy_set(&p);
+        s.set_link(true);
+        let mut log = Log::default();
+        // 1001 takes the phone call (not in TG 9); 1002 talks on TG 9 or follows the network's call
+        let mut air = Air::new(&mut s, [Ms::new(1001, &[8], &[1, 2], 7), ms(1002)], T0);
+        register_all(&mut air, &mut log);
+        let now = air.now();
+        match case {
+            NET => air.site.net_group_in(77, 5555, TG, F_FROM_BM, now),
+            LOCAL => {
+                air.ms[1].act(t3ms::DO_GROUP, TG, 4000, 0, now);
+            }
+            _ => {}
+        }
+        if case != IDLE {
+            assert!(air.until(5000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD), "case {case}: TS2 busy");
+            assert_eq!(air.ms[1].status().ch, 1, "case {case}: on TS2");
+        }
+        let r = air.site.phone_call(1001);
+        let mut ch: Option<usize> = None;
+        let mut between = 0;
+        let end = air.now() + if case == LOCAL { 15_000 } else { 9000 };
+        while air.now() < end {
+            air.step(&mut log.f());
+            assert!(!air.site.tscc_payload(), "case {case}: the TSCC's slot lent");
+            if let Some(c) = ch {
+                between += usize::from(air.last.ch[c].dt != 0);
+            } else {
+                // from the slot after it opened (the one before's last P_CLEAR goes out in the slot it opens)
+                ch = log.phone_op(PH_CONNECT).map(|e| usize::from(e.ch));
+                if ch.is_some() && case == LOCAL {
+                    assert_eq!(air.ms[1].status().calls_done, 1, "case {case}: connected after 1002's call");
+                }
+            }
+        }
+        let c = ch.unwrap_or_else(|| panic!("case {case}: the phone call connected"));
+        assert_eq!(c, 1, "case {case}: on TS2");
+        assert_eq!(between, 0, "case {case}: CSBKs between the line's bursts");
+        assert!(log.phone_op(PH_END).is_none(), "case {case}: the quiet call goes on");
+        assert_eq!(air.ms[0].state(), t3ms::PAYLOAD, "case {case}");
+        let preempted = log.0.iter().any(|e| e.r#type == EV_CH_CLOSE && e.why == CLOSE_PREEMPT);
+        assert_eq!(preempted, case == NET, "case {case}: only the network's call cleared for it");
+        air.site.phone_end(r);
+        assert!(air.until(2000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE), "case {case}: P_CLEAR");
+    }
+}

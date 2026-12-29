@@ -955,6 +955,8 @@ as a hotspot modem, gets a second call at once.
   (an answer to a radio here) still may. Nor does one join a call on its talkgroup already on the slot (one asked on
   the air): that over is dropped (`busy`). Tests: `brandmeister_group_on_composite_tscc`,
   `brandmeister_group_joins_tscc_slot_call_only_when_allowed` (rust t3tests).
+- A phone call never takes the slot (3.23.3): it lasts minutes, and on air a radio that lost one couldn't ask to
+  rejoin it, with no TSCC to ask on.
 - While the slot carries the call, the TSCC sends nothing: no C_ALOHA, no answers, no broadcasts. Random access,
   registration and short data wait (5.3.2 a), b)). Blocks heard on the slot go to the call (P_MAINT); a C_RAND there
   isn't answered. The CACH on the TSCC's carrier sends P_SYS_Parms with Payload Channel Type 1, "Payload Channel is
@@ -1260,6 +1262,16 @@ The call is an individual voice call on one payload channel, in aligned timing:
   hears the line between its own transmissions; the line hears the MS whenever it transmits.
 - No hang time ends a phone call: it ends on the MS's P_MAINT DISCON, the line's BYE, the call timer
   (`call_s`, T_MS-LINE_TIMER), or the site's own clear.
+- Its outbound is the line's voice from answer to clear, so the controller puts nothing between its bursts: no
+  Late_Entry grant (`composite_late_entry`, `payload_late_entry`), presence check, P_PROTECT or illegally parked
+  clear. A data burst inside a voice superframe ends the call for an MS (on air, a P_GRANT for the other slot's
+  call every 1.2 s ended a phone call a second after it was answered).
+- It takes a payload channel, never the composite TSCC's slot (3.19). With none idle, a network call on one
+  (BrandMeister or MQTT, nobody talking on the air) is cleared for it (RF beats the network, 9.2) and the call
+  queues for that channel; a local call isn't, and the phone call waits in the queue (`timers.queue_s`) for a
+  channel, which a network call then doesn't get. Test: `phone_call_beside_a_busy_payload_slot` (rust t3phtests).
+- An MS that lost its call asks again on the TSCC (C_RAND to PSTNI): the PV_GRANT sends it back to the call's
+  channel. Test: `ms_back_on_the_tscc_rejoins_its_call` (rust t3phtests).
 - C_BCAST CallTimer_Parms (table 7.70) carries T_MS-LINE_TIMER (table A.5) when `phone` is on.
 
 #### 3.23.4 Ends

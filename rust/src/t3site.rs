@@ -670,6 +670,7 @@ struct Chan {
     park_until_ms: i64, // P_PROTECT(ILLEGALLY_PARKED) until then while no one talks; PARK_ACKED after (t3park.rs)
     le_next_ms: i64,    // the next Late_Entry grant on the channel's own slot (services.payload_late_entry)
     phone: u32,         // a phone call's ref (t3phone.rs); 0 none
+    net_last: bool,     // its last talker came from the network: a phone call may pre-empt it (t3phone.rs)
 }
 
 const P_AHOY: u8 = 1; // waiting for the called MS's answer to C_AHOY
@@ -1587,6 +1588,7 @@ impl Site {
             dst,
             stream,
             talker: if talking_net { src } else { 0 },
+            net_last: talking_net,
             since_ms: now,
             call_end_ms: now + timer,
             idle_until_ms: now + self.cfg.start_grace_ms as i64 + Self::hang_of(&self.tgpol, self.cfg.hang_ms, kind, dst),
@@ -1735,8 +1737,10 @@ impl Site {
                 let hang = Self::hang_of(&self.tgpol, self.cfg.hang_ms, c.kind, c.dst);
                 let c = &mut self.chans[ch];
                 c.talking = false;
-                c.r#use = USE_HANG;
-                c.idle_until_ms = now + hang;
+                if c.phone == 0 {
+                    c.r#use = USE_HANG; // a phone call's outbound is the line's voice: never hang time
+                    c.idle_until_ms = now + hang;
+                }
             }
             let c = self.chans[ch];
             if !c.talking && now >= c.idle_until_ms && !self.duplex_held(ch) && c.phone == 0 {
@@ -1752,16 +1756,18 @@ impl Site {
         loop {
             let Some(ch) = self.free_channel() else { return };
             let mut best: Option<((bool, u8, i64), bool, usize)> = None; // key, is_net, index
+            let lent = self.chans[ch].r#use == USE_TSCC;
             for (i, p) in self.pend.iter().enumerate() {
                 let key = (p.svc & SO_EMERGENCY != 0, p.prio, p.since_ms);
-                if p.used && p.state == P_QUEUED && better(&key, &best) {
+                if p.used && p.state == P_QUEUED && !(lent && p.phone != 0) && better(&key, &best) {
                     best = Some((key, false, i));
                 }
             }
-            let lent = self.chans[ch].r#use == USE_TSCC;
+            // a payload channel a phone call waits for doesn't go to the network (RF beats the network)
+            let phone_waits = !lent && self.pend.iter().any(|p| p.used && p.state == P_QUEUED && p.phone != 0);
             for (i, n) in self.net.iter().enumerate() {
                 let key = (n.emergency, 0, n.since_ms);
-                if n.used && !(lent && n.bm && self.cfg.composite_bm == 0) && better(&key, &best) {
+                if n.used && !phone_waits && !(lent && n.bm && self.cfg.composite_bm == 0) && better(&key, &best) {
                     best = Some((key, true, i));
                 }
             }
@@ -2384,9 +2390,16 @@ impl Site {
             self.duplex_ready(&p);
             return;
         }
-        match self.free_channel() {
+        // a phone call never takes the TSCC's slot: it lasts minutes, with no Aloha, access or registration meanwhile
+        let ch = if p.phone != 0 { self.idle_channel() } else { self.free_channel() };
+        match ch {
             Some(ch) => self.private_go(&p, ch),
-            None => self.enqueue(p),
+            None => {
+                if p.phone != 0 {
+                    self.phone_preempt();
+                }
+                self.enqueue(p)
+            }
         }
     }
 
@@ -2730,6 +2743,7 @@ impl Site {
         c.stream = stream;
         c.talking = true;
         c.talking_net = true;
+        c.net_last = true;
         c.talker = src;
         c.r#use = USE_CALL;
         c.last_voice_ms = now;
@@ -3199,6 +3213,7 @@ impl Site {
                 let c = &mut self.chans[ch];
                 c.talking = true;
                 c.talking_net = false;
+                c.net_last = false;
                 c.r#use = USE_CALL;
                 c.last_voice_ms = now;
                 if src != 0 {
@@ -3211,8 +3226,10 @@ impl Site {
                 let c = &mut self.chans[ch];
                 if !c.talking_net {
                     c.talking = false;
-                    c.r#use = USE_HANG;
-                    c.idle_until_ms = now + hang;
+                    if c.phone == 0 {
+                        c.r#use = USE_HANG; // a phone call's outbound is the line's voice: never hang time
+                        c.idle_until_ms = now + hang;
+                    }
                 }
             }
             _ => {}
