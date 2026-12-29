@@ -126,6 +126,9 @@ pub fn digest(
 
 /// The largest message sent or taken (RFC 3261 18.1.1: UDP stays under the path's MTU).
 pub const MSG_MAX: usize = 1500;
+/// An INVITE taken: its Vias, From, Call-ID and CSeq, as its responses carry them (the INVITE itself can be longer
+/// than a message we send: a long SDP, Record-Route and such).
+const HEAD_MAX: usize = 1024;
 
 /// An IPv4 address (host order) and port.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -535,8 +538,8 @@ struct Call {
     branch: u32,       // our INVITE's (CANCEL takes it)
     cseq: u32,         // our last request's
     inv_cseq: u32,
-    invite: [u8; MSG_MAX], // the INVITE taken (UAS): responses copy from it
-    invite_len: usize,
+    head: [u8; HEAD_MAX], // the INVITE taken (UAS): the headers its responses copy
+    head_len: usize,
     invite_from: Addr,
     uri: [u8; 128], // the request-URI we sent the INVITE to (UAC)
     offer: Media,   // theirs (UAS)
@@ -558,8 +561,8 @@ impl Default for Call {
             branch: 0,
             cseq: 0,
             inv_cseq: 0,
-            invite: [0; MSG_MAX],
-            invite_len: 0,
+            head: [0; HEAD_MAX],
+            head_len: 0,
             invite_from: Addr::default(),
             uri: [0; 128],
             offer: Media::default(),
@@ -1102,21 +1105,18 @@ impl Ua {
 
     /// A response to the INVITE taken (UAS), with our tag on To; body an answer's SDP.
     fn respond(&mut self, c: usize, code: u16, reason: &[u8], body: Option<&[u8]>, out: Send) -> W {
-        let inv = self.calls[c].invite;
         let mut w = W::new();
-        let Some(m) = Msg::parse(&inv[..self.calls[c].invite_len]) else { return w };
         w.s(b"SIP/2.0 ").digits(u32::from(code));
         w.s(b" ").s(reason).s(b"\r\n");
-        for v in m.headers(b"via") {
-            w.s(b"Via: ").s(v).s(b"\r\n");
-        }
-        w.s(b"From: ").s(m.header(b"from").unwrap_or(b"")).s(b"\r\nTo: ").s(z(&self.calls[c].local));
-        w.s(b"\r\nCall-ID: ").s(m.call_id()).s(b"\r\nCSeq: ").s(m.header(b"cseq").unwrap_or(b"")).s(b"\r\n");
+        w.s(&self.calls[c].head[..self.calls[c].head_len]);
+        w.s(b"To: ").s(z(&self.calls[c].local)).s(b"\r\n");
         if (180..300).contains(&code) {
             self.contact(&mut w);
         }
         Self::tail(&mut w, body.is_some(), body.unwrap_or(b""));
-        out(self.calls[c].invite_from, w.bytes());
+        if w.ok() {
+            out(self.calls[c].invite_from, w.bytes());
+        }
         w
     }
 
@@ -1139,10 +1139,12 @@ impl Ua {
             w.s(b"Allow: INVITE, ACK, CANCEL, BYE, OPTIONS\r\n");
         }
         Self::tail(&mut w, false, b"");
-        out(from, w.bytes());
+        if w.ok() {
+            out(from, w.bytes()); // a part cut off would make it another message
+        }
     }
 
-    fn incoming(&mut self, m: &Msg, d: &[u8], from: Addr, out: Send) {
+    fn incoming(&mut self, m: &Msg, from: Addr, out: Send) {
         if let Some(c) = self.find(m.call_id()) {
             // a retransmission: the last response again
             if self.calls[c].state == C_INCOMING {
@@ -1153,9 +1155,17 @@ impl Ua {
         let Some(k) = self.free_slot() else { return self.reply(m, from, 486, b"Busy Here", out) };
         let c = k;
         let mut call = Call::default();
-        let n = d.len().min(MSG_MAX);
-        call.invite[..n].copy_from_slice(&d[..n]);
-        call.invite_len = n;
+        let mut h = W::new();
+        for v in m.headers(b"via") {
+            h.s(b"Via: ").s(v).s(b"\r\n");
+        }
+        h.s(b"From: ").s(m.header(b"from").unwrap_or(b"")).s(b"\r\nCall-ID: ").s(m.call_id());
+        h.s(b"\r\nCSeq: ").s(m.header(b"cseq").unwrap_or(b"")).s(b"\r\n");
+        if !h.ok() || h.n > HEAD_MAX {
+            return; // headers no response could carry: unanswered, the server gives up
+        }
+        call.head[..h.n].copy_from_slice(h.bytes());
+        call.head_len = h.n;
         call.invite_from = from;
         set(&mut call.call_id, m.call_id());
         let mut w = W::new();
@@ -1199,6 +1209,9 @@ impl Ua {
         self.session += 1;
         sdp(&mut body, self.own().ip, self.rtp_port(c), self.session, md.pt, None, md.dtmf_pt);
         let w = self.respond(c, 200, b"OK", Some(body.bytes()), out);
+        if !w.ok() {
+            return None;
+        }
         let (now, to) = (self.now, self.calls[c].invite_from);
         Self::start_tx(&mut self.txs[c], &w, to, now, false, &mut |_, _| {});
         self.calls[c].state = C_ANSWERING;
@@ -1221,12 +1234,12 @@ impl Ua {
         }
     }
 
-    fn request(&mut self, m: &Msg, d: &[u8], from: Addr, out: Send) {
+    fn request(&mut self, m: &Msg, from: Addr, out: Send) {
         let found = self.find(m.call_id());
         let ours = found.is_some();
         let c = found.unwrap_or(0);
         match m.method {
-            b"INVITE" if !ours || self.calls[c].state == C_INCOMING => self.incoming(m, d, from, out),
+            b"INVITE" if !ours || self.calls[c].state == C_INCOMING => self.incoming(m, from, out),
             b"INVITE" => self.reply(m, from, 491, b"Request Pending", out), // no re-INVITEs
             b"ACK" => {
                 if ours && self.calls[c].state == C_ANSWERING {
@@ -1262,7 +1275,7 @@ impl Ua {
         }
         let Some(m) = Msg::parse(d) else { return };
         if !m.method.is_empty() {
-            return self.request(&m, d, from, out);
+            return self.request(&m, from, out);
         }
         match m.cseq() {
             Some((_, b"REGISTER")) if m.call_id() == z(&self.reg_call_id) => self.reg_response(&m, out),
@@ -1602,7 +1615,14 @@ To: {}\r\nCall-ID: {}\r\nCSeq: 1 BYE\r\n\r\n",
     }
 
     fn invite_in(call_id: &str) -> std::string::String {
-        let body = "v=0\r\nc=IN IP4 192.0.2.60\r\nm=audio 22000 RTP/AVP 8 101\r\na=rtpmap:101 telephone-event/8000\r\n";
+        invite_with(call_id, "")
+    }
+
+    /// An INVITE whose SDP has more lines.
+    fn invite_with(call_id: &str, more: &str) -> std::string::String {
+        let body = std::format!(
+            "v=0\r\nc=IN IP4 192.0.2.60\r\nm=audio 22000 RTP/AVP 8 101\r\n{more}a=rtpmap:101 telephone-event/8000\r\n"
+        );
         std::format!(
             "INVITE sip:site1@192.0.2.100:5062 SIP/2.0\r\nVia: SIP/2.0/UDP 192.0.2.1:5060;branch=z9hG4bKi1\r\n\
 From: <sip:5550100@sip.example.com>;tag=caller\r\nTo: <sip:1001@sip.example.com>\r\nCall-ID: {call_id}\r\n\
@@ -1610,6 +1630,27 @@ CSeq: 20 INVITE\r\nContact: <sip:5550100@192.0.2.1>\r\nContent-Type: application
 Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    /// An INVITE longer than a message we send, its headers too (proxies' Record-Routes, a long SDP): answered all
+    /// the same.
+    #[test]
+    fn takes_a_long_invite() {
+        let mut ua = Ua::new(acct(), 12);
+        let pad: std::string::String =
+            (0..20).map(|i| std::format!("a=x-pad{i}:0123456789012345678901234\r\n")).collect();
+        let rr: std::string::String = (0..24)
+            .map(|i| std::format!("Record-Route: <sip:edge-proxy-{i:02}.region.sip.example.com:5060;lr>\r\n"))
+            .collect();
+        let inv = invite_with("long1", &pad).replacen("Contact: ", &(rr + "Contact: "), 1);
+        assert!(inv.find("\r\n\r\n").unwrap() > MSG_MAX, "the headers alone over a message: {}", inv.len());
+        let out = run(|o| ua.rx(inv.as_bytes(), SRV, 0, o));
+        assert_eq!((out.len(), Msg::parse(&out[0]).unwrap().code), (1, 100));
+        let out = run(|o| ua.ring(0, o));
+        assert_eq!(Msg::parse(&out[0]).unwrap().header(b"call-id").unwrap(), b"long1");
+        let mut md = None;
+        let out = run(|o| md = ua.answer(0, o));
+        assert!(md.is_some() && Msg::parse(&out[0]).unwrap().code == 200);
     }
 
     #[test]

@@ -1280,8 +1280,150 @@ static void test_bm_statics(void)
     bm_close(u, mem, ms);
 }
 
+/* ── the phone line in the unit: a stand-in server (200 to every REGISTER) and vocoder (PRODID, RATET and INIT
+   answered) ── */
+
+#define PH_SRV 0x0A000001u
+#define PH_VOC 0x0A000002u
+static struct {
+    struct {
+        int sock;
+        uint8_t d[1500];
+        size_t n;
+    } q[16];
+    int nq;
+    char said[4096]; /* the line's and the site's phone lines since ph_clear */
+} PH;
+
+static void ph_udp(void *ctx, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len)
+{
+    if (PH.nq < 16 && len <= sizeof PH.q[0].d)
+        PH.q[PH.nq].sock = sock, PH.q[PH.nq].n = len, memcpy(PH.q[PH.nq++].d, d, len);
+}
+
+static void ph_log(void *ctx, const char *text)
+{
+    if (strstr(text, "phone") && strlen(PH.said) + strlen(text) + 2 < sizeof PH.said)
+        strcat(strcat(PH.said, text), "\n");
+}
+
+static void ph_clear(void) { PH.said[0] = 0; }
+
+/* a vocoder packet of fields f (n bytes) with its parity field */
+static void ph_voc_send(rdof_t3unit_t *u, int sock, uint32_t ip, const uint8_t *f, size_t n)
+{
+    uint8_t b[64] = {0x61, 0, (uint8_t)(n + 2), 0x00};
+    memcpy(b + 4, f, n);
+    b[4 + n] = 0x2F;
+    uint8_t x = 0;
+    for (size_t i = 1; i < 5 + n; i++)
+        x ^= b[i];
+    b[5 + n] = x;
+    rdof_t3unit_phone_rx(u, sock, ip, 2460, b, n + 6);
+}
+
+/* the datagrams the line sent, answered */
+static void ph_answer(rdof_t3unit_t *u)
+{
+    for (int i = 0; i < PH.nq; i++) {
+        const uint8_t *d = PH.q[i].d;
+        const size_t n = PH.q[i].n;
+        if (PH.q[i].sock == RDOF_T3PHONE_SOCK_SIP && n > 9 && !memcmp(d, "REGISTER ", 9)) {
+            char req[1501], resp[2048] = "SIP/2.0 200 OK\r\n";
+            memcpy(req, d, n), req[n] = 0;
+            for (char *l = strstr(req, "\r\n") + 2, *e; l && (e = strstr(l, "\r\n")) && e != l; l = e + 2) {
+                *e = 0;
+                if (!strncasecmp(l, "via:", 4) || !strncasecmp(l, "from:", 5) || !strncasecmp(l, "call-id:", 8) ||
+                    !strncasecmp(l, "cseq:", 5))
+                    strcat(strcat(resp, l), "\r\n");
+                else if (!strncasecmp(l, "to:", 3))
+                    strcat(strcat(resp, l), ";tag=srv\r\n");
+            }
+            strcat(resp, "Expires: 300\r\nContent-Length: 0\r\n\r\n");
+            rdof_t3unit_phone_rx(u, RDOF_T3PHONE_SOCK_SIP, PH_SRV, 5060, (const uint8_t *)resp, strlen(resp));
+        } else if (PH.q[i].sock == RDOF_T3PHONE_SOCK_VOCODER(0) && n > 5 && d[3] == 0x00) {
+            static const uint8_t prodid[] = {0x30, 'A', 'M', 'B', 'E', '3', '0', '0', '0', 'R', 0};
+            static const uint8_t set[] = {0x09, 0x00, 0x0B, 0x00};
+            if (d[4] == 0x30)
+                ph_voc_send(u, PH.q[i].sock, PH_VOC, prodid, sizeof prodid);
+            else if (d[4] == 0x09)
+                ph_voc_send(u, PH.q[i].sock, PH_VOC, set, sizeof set);
+        }
+    }
+    PH.nq = 0;
+}
+
+static void ph_run(rdof_t3unit_t *u, rdof_t3sim_t *sim, int64_t *k, int ms)
+{
+    for (int64_t end = *k + ms / 30; *k < end; (*k)++) {
+        rdof_t3sim_slot(sim, *k, T0 + *k * 30);
+        if (*k % 10 == 0)
+            rdof_t3unit_tick(u, T0 + *k * 30);
+        ph_answer(u);
+    }
+}
+
+static void test_phone_line(void)
+{
+    rdof_t3_cfg_t cfg;
+    rdof_t3_policy_t pol;
+    rdof_t3cfg_default(&cfg, &pol);
+    cfg.phone = 1;
+    const rdof_t3unit_io_t io = {.publish = quiet_publish, .log = ph_log, .udp = ph_udp};
+    rdof_t3unit_t *u = calloc(1, rdof_t3unit_size());
+    void *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
+    char err[120] = "";
+    CHECK(rdof_t3unit_init(u, mem, &cfg, &pol, &io, NULL, NULL, -1, NULL, err, sizeof err), "phone: init: %s", err);
+    static rdof_t3sim_t sim;
+    rdof_t3ms_t *ms[1];
+    static uint32_t id[1] = {3100600};
+    const uint32_t tg = TG;
+    const uint16_t chans[1] = {1};
+    ms[0] = malloc(rdof_t3ms_size());
+    rdof_t3ms_init(ms[0], id[0], &tg, 1, chans, 1, 140);
+    rdof_t3ms_do(ms[0], RDOF_T3MS_DO_REGISTER, tg, 0, 0, T0 + 300);
+    rdof_t3sim_init(&sim, u, 1, ms, id);
+    rdof_t3unit_run(u, 0, T0);
+    rdof_t3phone_cfg_t pc = {.on = true, .calls = 1, .port = 5060, .sip_port = 5060, .rtp_port = 40000,
+                             .vocoder_port = 2460, .register_s = 300, .server_ip = PH_SRV, .vocoder_ip = PH_VOC,
+                             .local_ip = 0x0A000003};
+    strcpy(pc.server, "sip.example.com"), strcpy(pc.user, "site1"), strcpy(pc.vocoder, "vocoder.example.com");
+    CHECK(rdof_t3unit_phone(u, &pc), "phone: the line starts");
+    int64_t k = 0;
+    ph_run(u, &sim, &k, 4000);
+    CHECK(strstr(PH.said, "the line is up"), "phone: the line up (registered, the vocoder answering):\n%s", PH.said);
+
+    /* a vocoder answer with a status (an error) from another host: dropped; the vocoder's own takes the line down */
+    static const uint8_t bad[] = {0x09, 0x05};
+    ph_clear();
+    ph_voc_send(u, RDOF_T3PHONE_SOCK_VOCODER(0), 0x0A000009, bad, sizeof bad);
+    ph_run(u, &sim, &k, 300);
+    CHECK(!strstr(PH.said, "the line is down"), "phone: another host's vocoder packet taken:\n%s", PH.said);
+    ph_voc_send(u, RDOF_T3PHONE_SOCK_VOCODER(0), PH_VOC, bad, sizeof bad);
+    ph_run(u, &sim, &k, 300);
+    CHECK(strstr(PH.said, "the line is down"), "phone: the vocoder's own error answer ignored:\n%s", PH.said);
+    ph_run(u, &sim, &k, 4000);
+    CHECK(strstr(PH.said, "the line is up"), "phone: the line up again:\n%s", PH.said);
+
+    /* started again (a new address) or stopped: down at the site at once, so a dial is refused up front */
+    ph_clear();
+    CHECK(rdof_t3unit_phone(u, &pc), "phone: the line starts again");
+    rdof_t3unit_tick(u, T0 + k * 30); /* the site's news logged */
+    CHECK(strstr(PH.said, "the line is down"), "phone: the restarted line still up at the site:\n%s", PH.said);
+    ph_run(u, &sim, &k, 4000);
+    CHECK(strstr(PH.said, "the line is up"), "phone: the restarted line up:\n%s", PH.said);
+    ph_clear();
+    rdof_t3unit_phone_stop(u);
+    rdof_t3unit_tick(u, T0 + k * 30); /* the site's news logged */
+    CHECK(strstr(PH.said, "the line is down"), "phone: the stopped line still up at the site:\n%s", PH.said);
+    free(ms[0]);
+    free(mem);
+    free(u);
+}
+
 int main(void)
 {
+    test_phone_line();
     test_bm_statics();
     test_sim_embedded();
     test_layouts();

@@ -3138,6 +3138,12 @@ pub unsafe extern "C" fn rdof_t3unit_phone_rx(u: *mut Unit, sock: c_int, ip: u32
     }
 }
 
+/// The line stopped: the application closes its sockets (to start it again on a new address, or it failed to).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_stop(u: *mut Unit) {
+    t3phline::stop(u)
+}
+
 /// Whether the line has no call in hand (it can be started again, on a new address, losing nothing).
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_phone_idle(u: *mut Unit) -> bool {

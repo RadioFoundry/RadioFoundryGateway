@@ -312,8 +312,8 @@ static int ph_bind(uint16_t port)
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0)
         return -1;
-    const int one = 1;
-    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    /* no SO_REUSEADDR: on Linux it would share a port another program holds with it (a PBX's 5060), taking its
+       datagrams; a port in use fails here and is said */
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY)};
     if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
         close(fd);
@@ -418,6 +418,8 @@ static void ph_tick(int64_t now_ms)
             if (moved)
                 tsay("phone: %s or %s resolves to a new address: the line started again", T.ph_cfg.server,
                      T.ph_cfg.vocoder);
+            if (T.ph_on)
+                rdof_t3unit_phone_stop(T.u); /* down at the site until it registers again, or for good if it fails */
             ph_stop();
             ph_open(si, vi);
             T.ph_said = false;
@@ -1214,19 +1216,22 @@ static int act_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-/* ACT_HELP (a # starts a comment; status N 0-127, 126 the emergency alarm; sdm up to 46 characters; data, cdata
- * (confirmed) and gdata up to 64 characters, or *N for N generated ones (up to AIR_FILL_MAX: a message of up to 127
- * blocks), a packet data call carrying them as a text message, UTF-16BE on UDP/IPv4 port 5016 (361-3 5.7.1), from
- * 12.x.y.z to 12.x.y.z, to a talkgroup 225.x.y.z, or (@A.B.C.D after the ID) to that address, a host through the
- * site's IP gateway, in rate 1/2 blocks; data34, cdata34, gdata34 in rate 3/4 blocks, data1, cdata1, gdata1 in rate
- * 1): 1 an action in *x (at_ms 0), 0 a blank line, -1 a bad one. */
+/* ACT_HELP (a # at a line's start or after a space starts a comment, so a phone call's digits keep theirs; status N
+ * 0-127, 126 the emergency alarm; sdm up to 46 characters; data, cdata (confirmed) and gdata up to 64 characters, or
+ * *N for N generated ones (up to AIR_FILL_MAX: a message of up to 127 blocks), a packet data call carrying them as a
+ * text message, UTF-16BE on UDP/IPv4 port 5016 (361-3 5.7.1), from 12.x.y.z to 12.x.y.z, to a talkgroup 225.x.y.z, or
+ * (@A.B.C.D after the ID) to that address, a host through the site's IP gateway, in rate 1/2 blocks; data34, cdata34,
+ * gdata34 in rate 3/4 blocks, data1, cdata1, gdata1 in rate 1): 1 an action in *x (at_ms 0), 0 a blank line, -1 a bad
+ * one. */
 static int act_parse(const char *text, act_t *x)
 {
     char line[256];
     snprintf(line, sizeof line, "%s", text);
-    char *h = strchr(line, '#');
-    if (h)
-        *h = 0;
+    for (char *h = line; (h = strchr(h, '#')); h++)
+        if (h == line || h[-1] == ' ' || h[-1] == '\t') {
+            *h = 0;
+            break;
+        }
     unsigned long id, a1 = 0, a2 = 0;
     char what[24];
     const int got = sscanf(line, "%lu %23s %lu %lu", &id, what, &a1, &a2);

@@ -373,6 +373,8 @@ pub unsafe fn start(u: *mut Unit, c: &PhoneCfg) -> bool {
     a.calls = c.calls.clamp(1, CALLS as u8);
     let seed = rnd(u);
     ptr::write(l, Line::new());
+    // not ready until it registers again: the site refuses a dial up front meanwhile
+    t3::rdof_t3_phone_ready((*u).site, 0);
     (*l).ua = Ua::new(a, seed);
     (*l).cfg = *c;
     (*l).cfg.calls = a.calls;
@@ -400,6 +402,33 @@ pub unsafe fn start(u: *mut Unit, c: &PhoneCfg) -> bool {
 /// No call in hand.
 pub unsafe fn idle(u: *mut Unit) -> bool {
     (0..CALLS).all(|k| !(*leg(u, k)).call.on)
+}
+
+/// The line stopped (the application closed its sockets): its calls end at the site too, and the site refuses
+/// phone calls up front until it starts again.
+pub unsafe fn stop(u: *mut Unit) {
+    let l = line(u);
+    if !(*l).on {
+        return;
+    }
+    for k in 0..CALLS {
+        drop_call(u, k);
+    }
+    (*l).on = false;
+    (*l).ready = false;
+    t3::rdof_t3_phone_ready((*u).site, 0);
+}
+
+/// Leg k's call, if any, ended here and at the site: a leg taken for a new call while it still holds one (a UA
+/// event lost) would otherwise leave the old call's channel open until its call timer.
+unsafe fn drop_call(u: *mut Unit, k: usize) {
+    let c = (*leg(u, k)).call;
+    if c.on {
+        end_call(u, k);
+        if c.r != 0 {
+            t3::rdof_t3_phone_end((*u).site, c.r, (*u).now_ms);
+        }
+    }
 }
 
 /// Whether the line can take calls now: registered and the vocoder answering (the first call's session: the server
@@ -527,9 +556,7 @@ pub unsafe fn event(u: *mut Unit, e: &Event) {
             t3::rdof_t3_phone_progress((*u).site, e.r#ref, t3::LINE_REJECTED, why, now);
             return;
         };
-        if (*leg(u, k)).call.on {
-            end_call(u, k); // the UA's slot free and ours not: the old call's gone
-        }
+        drop_call(u, k); // the UA's slot free and ours not: the old call's gone
         (*leg(u, k)).call = Call { on: true, r: e.r#ref, ms: e.src, ch: -1, outbound: true, ..Default::default() };
         (*l).n.calls_out += 1;
         log(u, |o| {
@@ -601,9 +628,7 @@ unsafe fn incoming(u: *mut Unit, k: usize, to: &[u8], uri: &[u8], from: &[u8]) {
         (*l).ua.reject(k, 503, &mut sip_out(u));
         return;
     }
-    if (*leg(u, k)).call.on {
-        end_call(u, k); // the UA's slot free and ours not: the old call's gone
-    }
+    drop_call(u, k); // the UA's slot free and ours not: the old call's gone
     let g = leg(u, k);
     (*g).call = Call { on: true, ch: -1, ..Default::default() };
     let mut cli = [0u8; 32];
@@ -986,7 +1011,8 @@ pub unsafe fn rx(u: *mut Unit, sock: c_int, from: Addr, d: &[u8]) {
     let k = (sock as usize - 1) / 3;
     if sock == sock_rtp(k) {
         rtp_in(u, k, from, d);
-    } else if sock == sock_voc(k) {
+    } else if sock == sock_voc(k) && from == voc_addr(u) {
+        // only the vocoder's: another host's coded bits would go on the air, its control answer take the line down
         let g = leg(u, k);
         match (*g).voc.rx(d, now, &mut voc_out(u, k)) {
             VOut::Pcm(p) => {
