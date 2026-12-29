@@ -1624,7 +1624,9 @@ other party isn't here; never an all call or packet data) goes up as DMRD on a s
 **Down.** A group call for a talkgroup in `wide_tg` that the site carries (its radios' subscriptions, `static_tg`)
 is granted as a network call, as one from the MQTT network is; a private call to a radio registered here as an
 implicit setup. A stream from the master starts with its first voice burst: its headers wait for it, and one that
-ends with no voice (another site's key-up below) isn't played. Packet data from the master isn't carried. A call that
+ends with no voice (another site's key-up below) isn't played. A stream whose voice header's LC has the emergency
+service option (bit 7) is an emergency call here, as one from the MQTT network that says so (it may pre-empt, 3.9);
+one that starts without its headers isn't. Packet data from the master isn't carried. A call that
 comes both ways (the MQTT network and the master: sites on both key the talkgroup on each) plays once, from whichever
 came first; the other copy is dropped by its source, destination and kind. So does one the master sends down on both
 slots of the login (the talkgroup is on both there, a static on each, say): a call takes one channel the TSCC grants,

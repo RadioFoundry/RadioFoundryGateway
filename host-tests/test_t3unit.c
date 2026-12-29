@@ -991,7 +991,8 @@ static void dm_out(void *ctx, const uint8_t *pkt, size_t len)
     DM.src[DM.n] = x.src, DM.dst[DM.n] = x.dst, DM.slot[DM.n] = x.slot, DM.sid[DM.n] = sid, DM.n++;
 }
 
-static int DM_UNPLAYED, DM_STATIC; /* the master's answers to the site's TG 4000 not played; statics found */
+static int DM_UNPLAYED, DM_STATIC, DM_PREEMPT; /* answers to the site's TG 4000 not played; statics; pre-emptions */
+static bool BM_PREEMPT; /* bm_site: an emergency with no channel free clears another call */
 
 static void dm_log(void *ctx, const char *text)
 {
@@ -999,6 +1000,7 @@ static void dm_log(void *ctx, const char *text)
         printf("[bm] %s\n", text);
     DM_UNPLAYED += strstr(text, "the master's answer to the site's TG 4000, not played") != NULL;
     DM_STATIC += strstr(text, "at the master: dropping the site's dynamic") != NULL;
+    DM_PREEMPT += strstr(text, "pre-empting 3199999 -> 95 on channel") != NULL;
 }
 
 static int dm_keyed(uint32_t tg, uint32_t *src) /* key-ups on tg; src: the last one's source */
@@ -1041,6 +1043,7 @@ static rdof_t3unit_t *bm_site(void **mem, rdof_t3ms_t *ms[2], rdof_t3sim_t *sim,
     rdof_t3_policy_t pol;
     rdof_t3cfg_default(&cfg, &pol);
     pol.wide_tg.all = 1;
+    cfg.preempt = BM_PREEMPT;
     const rdof_t3unit_io_t io = {.publish = quiet_publish, .log = dm_log, .dmrd = dm_out};
     rdof_t3unit_t *u = calloc(1, rdof_t3unit_size());
     *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
@@ -1232,6 +1235,36 @@ static void test_bm_statics(void)
     dm_down_private(u, 0x5179000u, 4000, un, 2);
     bm_run(u, &sim, &k, 1000);
     CHECK(DM_UNPLAYED == 1, "BM: the answer to the radio's own TG 4000 played (%d not)", DM_UNPLAYED);
+    bm_close(u, mem, ms);
+    /* an emergency from the master (its header's LC says so) with the payload channel busy: it clears the call */
+    k = 0;
+    BM_PREEMPT = true;
+    u = bm_site(&mem, ms, &sim, 95, 96, false, false);
+    BM_PREEMPT = false;
+    bm_run(u, &sim, &k, 4000);
+    DM_PREEMPT = 0;
+    for (int i = 0; i < 100; i++) {
+        uint8_t burst[RDOF_BURST_BYTES] = {0}, lc9[9], pkt[RDOF_DMRD_LEN];
+        for (int c = 0; c < 2; c++) {
+            const int at = i - 20 * c; /* 95 from the start, the emergency on 96 a second and more later */
+            if (at < 0)
+                continue;
+            const uint32_t tg = c ? 96 : 95, sid = 0x5180000u + (uint32_t)c;
+            if (at < 2) {
+                rdof_group_lc(3199999, tg, true, c ? 0x80 : 0, lc9);
+                rdof_lc_burst(lc9, RDOF_DT_VOICE_LC_HEADER, 1, RDOF_BS_VOICE ^ RDOF_DATA_XOR, burst);
+                rdof_dmrd_packet(at, 3199999, tg, 0, 1 + c, true, RDOF_DT_VOICE_LC_HEADER, 0, sid, burst, 0, 0, pkt);
+            } else {
+                memset(burst, 0, sizeof burst);
+                const int n = (at - 2) % 6;
+                rdof_dmrd_packet(at, 3199999, tg, 0, 1 + c, true, n ? RDOF_DT_VOICE : RDOF_DT_VOICE_SYNC, n, sid, burst,
+                                 0, 0, pkt);
+            }
+            rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+        }
+        bm_run(u, &sim, &k, 60);
+    }
+    CHECK(DM_PREEMPT == 1, "BM: the master's emergency on 96 pre-empts 95's call (%d)", DM_PREEMPT);
     bm_close(u, mem, ms);
     const char *none = "{\"autoStatic\":null,\"staticSubscriptions\":[],\"clusters\":[]}";
     u = bm_site(&mem, ms, &sim, 97, 98, true, false);
