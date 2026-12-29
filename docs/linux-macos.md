@@ -170,10 +170,10 @@ A `tier3` app in the settings file makes `rdofradio` a DMR Tier III trunked site
   `config/examples/ham-tier3-site-*.json` ([config/examples/README.md](../config/examples/README.md)).
 - On a duplex MMDVM modem, with or without an SDR hearing it: `--config` the host's settings, `--tier3` the site
   ([raspberry-pi.md](raspberry-pi.md), "A Tier III site").
-- `--state-dir DIR` keeps the site's registrations through a restart (`records.json`) and its cache of settings from the
+- `--state-dir DIR` keeps the site's registrations through a restart (`<node>.records.json`) and its cache of settings from the
   network's manager. With no network it's the only place the registrations are kept: `--state-dir /tmp/rdofradio`
   keeps them until the host reboots. rdofradio makes the directory (mode 0700); one already there is used only when
-  it's the service user's (made 0700 if others could write in it).
+  it's the service user's and no one else can write in it (made 0700 if only its group could); never `/tmp` itself.
 - `--config FILE --sim-air N` runs the site with no radio: N simulated radios on a simulated air. `--air-ms N` adds
   N simulated radios beside the real ones on a device.
 - It needs cargo: a build with `-DRDOF_TIER3=OFF`, or without cargo, has no trunked site.

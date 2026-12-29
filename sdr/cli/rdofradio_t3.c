@@ -319,13 +319,35 @@ static void io_cache(void *ctx)
         tsay("%s: %s", path, strerror(errno));
 }
 
-static void records_path(char *out, size_t cap) { snprintf(out, cap, "%s/records.json", T.o.state_dir); }
-
-/* the registrations rewritten (a temporary file, then renamed), so a restarted site with no network still has them */
-static void records_save(void)
+/* the site's own file (<node>.records.json): two sites sharing a --state-dir don't read each other's radios */
+static void records_path(char *out, size_t cap)
 {
-    char path[512], tmp[520];
-    records_path(path, sizeof path);
+    char name[sizeof T.node];
+    size_t i = 0;
+    for (; T.node[i] && i < sizeof name - 1; i++) {
+        const char c = T.node[i];
+        name[i] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' ? c
+                                                                                                                      : '_';
+    }
+    name[i] = 0;
+    snprintf(out, cap, "%s/%s.records.json", T.o.state_dir, i ? name : "site");
+}
+
+/* The registrations are written by a thread of their own: a slow SD card never holds the loop (T.mu). One copy
+   waits at most; a newer one replaces it. */
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    char *text; /* the copy to write (malloc'd), len bytes; NULL none */
+    size_t len;
+    char path[512];
+    bool started, stop;
+    pthread_t th;
+} RW = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+
+static void records_write(const char *path, const char *text, size_t len)
+{
+    char tmp[520];
     snprintf(tmp, sizeof tmp, "%s.new", path);
     const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
@@ -335,10 +357,74 @@ static void records_save(void)
         tsay("%s: %s", tmp, strerror(errno));
         return;
     }
-    T.rec_gen = rdof_t3unit_records_gen(T.u);
-    rdof_t3unit_records(T.u, cache_line, f);
-    if (fclose(f) || rename(tmp, path))
+    const bool ok = fwrite(text, 1, len, f) == len;
+    if (fclose(f) || !ok || rename(tmp, path))
         tsay("%s: %s", path, strerror(errno));
+}
+
+static void *records_writer(void *arg)
+{
+    pthread_mutex_lock(&RW.mu);
+    for (;;) {
+        while (!RW.text && !RW.stop)
+            pthread_cond_wait(&RW.cv, &RW.mu);
+        if (!RW.text)
+            break; /* stopping, all written */
+        char *text = RW.text, path[sizeof RW.path];
+        const size_t len = RW.len;
+        memcpy(path, RW.path, sizeof path);
+        RW.text = NULL;
+        pthread_mutex_unlock(&RW.mu);
+        records_write(path, text, len);
+        free(text);
+        pthread_mutex_lock(&RW.mu);
+    }
+    pthread_mutex_unlock(&RW.mu);
+    return NULL;
+}
+
+/* T.mu held: the registrations copied for the writer (so a restarted site with no network still has them) */
+static void records_save(void)
+{
+    char *text = NULL;
+    size_t len = 0;
+    FILE *m = open_memstream(&text, &len);
+    if (!m)
+        return;
+    T.rec_gen = rdof_t3unit_records_gen(T.u);
+    rdof_t3unit_records(T.u, cache_line, m);
+    if (fclose(m)) {
+        free(text);
+        return;
+    }
+    pthread_mutex_lock(&RW.mu);
+    free(RW.text);
+    RW.text = text, RW.len = len;
+    records_path(RW.path, sizeof RW.path);
+    if (!RW.started && pthread_create(&RW.th, NULL, records_writer, NULL) == 0)
+        RW.started = true;
+    if (!RW.started) { /* no thread: written here */
+        RW.text = NULL;
+        pthread_mutex_unlock(&RW.mu);
+        records_write(RW.path, text, len);
+        free(text);
+        return;
+    }
+    pthread_cond_signal(&RW.cv);
+    pthread_mutex_unlock(&RW.mu);
+}
+
+/* stopping, T.mu not held: what waits is written before the writer ends */
+static void records_flush(void)
+{
+    pthread_mutex_lock(&RW.mu);
+    const bool started = RW.started;
+    RW.stop = true;
+    pthread_cond_signal(&RW.cv);
+    pthread_mutex_unlock(&RW.mu);
+    if (started)
+        pthread_join(RW.th, NULL);
+    RW.started = false, RW.stop = false;
 }
 
 /* the main loop's, T.mu held: a second after a record changes, or at once (stopping) */
@@ -354,9 +440,10 @@ static void records_tick(int64_t now_ms, bool now)
     }
 }
 
-/* --state-dir made, or one already there taken only when it's a directory (not a link) owned by this user, made
-   writable by no one else (0700) if it was (else another user of the host could plant a link to a file of ours, or
-   the records the site reads back); otherwise none is kept */
+/* --state-dir made (0700), or one already there taken only when it's a directory (not a link) owned by this user
+   that no one else can write in: else another user of the host could plant a link to a file of ours, or the records
+   the site reads back. One only its group can write in (made under umask 002) is made 0700; one anyone can write in,
+   or with the sticky bit (a shared directory such as /tmp), isn't touched. Otherwise none is kept. */
 static void state_dir_check(void)
 {
     struct stat st;
@@ -368,11 +455,15 @@ static void state_dir_check(void)
     } else if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid()) {
         tsay("--state-dir %s: not a directory of this user's; nothing kept", T.o.state_dir);
         T.o.state_dir = NULL;
-    } else if ((st.st_mode & 022) && chmod(T.o.state_dir, 0700)) {
-        tsay("--state-dir %s: others can write in it (%s); nothing kept", T.o.state_dir, strerror(errno));
+    } else if (st.st_mode & (S_ISVTX | 002)) {
+        tsay("--state-dir %s: a directory anyone can write in; nothing kept (give one of the service's own)",
+             T.o.state_dir);
         T.o.state_dir = NULL;
-    } else if (st.st_mode & 022)
-        tsay("--state-dir %s: others could write in it: now 0700", T.o.state_dir);
+    } else if ((st.st_mode & 020) && chmod(T.o.state_dir, 0700)) {
+        tsay("--state-dir %s: its group can write in it (%s); nothing kept", T.o.state_dir, strerror(errno));
+        T.o.state_dir = NULL;
+    } else if (st.st_mode & 020)
+        tsay("--state-dir %s: its group could write in it: now 0700", T.o.state_dir);
 }
 
 static void records_load(void)
@@ -858,6 +949,7 @@ static void stop_common(void)
         pthread_mutex_lock(&T.mu);
         records_tick(wall_ms(), true);
         pthread_mutex_unlock(&T.mu);
+        records_flush();
     }
     if (T.bm_on) {
         pthread_mutex_lock(&T.mu); /* the web publisher reads the peer */
