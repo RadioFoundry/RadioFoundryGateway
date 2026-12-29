@@ -229,6 +229,7 @@ pub struct RdofRepeater {
     pub prebuffer: c_int,
     pub cwid: [c_char; 41],
     pub cwid_every_s: f64,
+    pub cwid_early_s: f64,
     pub sfr: bool,
     pub dcdm: bool,
     pub keep_up: bool,
@@ -842,7 +843,7 @@ unsafe fn unkey(r: R, now: f64) -> bool {
     if let Some(f) = (*r).on_key {
         f((*r).ctx, false);
     }
-    if id_due(r, now) {
+    if id_break(r, now) {
         return send_id(r);
     }
     true
@@ -851,6 +852,11 @@ unsafe fn unkey(r: R, now: f64) -> bool {
 /// R3.9: a CW ID is owed once the repeater has sent since its last one, and due cwid_every_s after that one.
 unsafe fn id_due(r: *const RdofRepeater, now: f64) -> bool {
     (*r).cwid[0] != 0 && (*r).sent_since_id && now - (*r).last_id >= (*r).cwid_every_s
+}
+
+/// R3.9: an owed ID a break takes: from cwid_early_s before it is due.
+unsafe fn id_break(r: *const RdofRepeater, now: f64) -> bool {
+    (*r).cwid[0] != 0 && (*r).sent_since_id && now - (*r).last_id >= (*r).cwid_every_s - (*r).cwid_early_s
 }
 
 /// The modem sends CW only from idle: unkeyed first, back to DMR after.
@@ -1652,13 +1658,14 @@ unsafe fn transmit(r: R, now: f64) -> bool {
         any |= active[n as usize];
         traffic |= (*s).count > 0;
     }
-    // R3.9: keyed a whole cwid_every_s, a due ID goes between calls, in a call hang, not at the unkey
+    // R3.9: between calls, in a call hang, an ID goes keyed a whole cwid_every_s, or early (cwid_early_s)
     let calls = (1..=2).any(|n| (*r).slots[n].count > 0 || (*r).slots[n].rf.active || (*r).slots[n].net >= 0);
-    if (*r).keyed && !calls && now - (*r).keyed_at >= (*r).cwid_every_s && id_due(r, now) {
+    let held = now - (*r).keyed_at >= (*r).cwid_every_s && id_due(r, now);
+    if (*r).keyed && !calls && (held || ((*r).cwid_early_s > 0.0 && id_break(r, now))) {
         return unkey(r, now);
     }
     if !any {
-        if !(*r).keyed && id_due(r, now) {
+        if !(*r).keyed && id_break(r, now) {
             return send_id(r); // R3.9: owed since the last unkey
         }
         if (*r).keyed

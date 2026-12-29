@@ -110,7 +110,7 @@ static const char *const TOP_KEYS[] = {"version", "name", "id", "callsign", "loc
    with dcdm). */
 #define FREQ_RADIO_KEYS                                                                                                \
     "hang_s", "call_hang_s", "inbound_slot", "short_lc_ts1_low", "slot_timing", "duplex", "active_slots", "cwid",   \
-        "cwid_every_s", "prebuffer", "jitter_buffer", "jitter_min_ms", "jitter_max_ms"
+        "cwid_every_s", "cwid_early_s", "prebuffer", "jitter_buffer", "jitter_min_ms", "jitter_max_ms"
 static const char *const FREQ_KEYS[] = {"freq", "name", "cc", "mode", "ts", "tx", "power_dbm", "devices", "slots",
                                         "policy", POLICY_KEYS, FREQ_RADIO_KEYS, NULL};
 static const char *const RADIO_FREQ_KEYS[] = {FREQ_RADIO_KEYS, NULL};
@@ -126,7 +126,7 @@ static const char *const SLOT_KEYS[] = {"policy", POLICY_KEYS, NULL};
 static const char *const DEV_TALKER_KEYS[] = {TALKER_KEYS, NULL};
 static const char *const HEARS_KEYS[] = {"idle", "scan", "dwell_s", "hang_s", "carrier_s", NULL};
 static const char *const REPEATER_KEYS[] = {"name", "type", "in", "out", "slots", "policy", POLICY_KEYS, "hang_s",
-                                            "call_hang_s", "cwid", "cwid_every_s", "short_lc_ts1_low",
+                                            "call_hang_s", "cwid", "cwid_every_s", "cwid_early_s", "short_lc_ts1_low",
                                             "slot_timing", "split", "prebuffer", "jitter_buffer", "jitter_min_ms",
                                             "jitter_max_ms", "active_slots", NULL};
 static const char *const PARROT_KEYS[] = {"name", "type", "tg", "pc", NULL};
@@ -134,7 +134,7 @@ static const char *const TIER3_KEYS[] = {"name", "type", "carriers", "system", "
                                          "require_registration", "refuse_unlisted", "private", "tg", "wide_tg",
                                          "static_tg", "foacsu", "dgna_from_ms", "ambient_listening",
                                          "call_diversion", "data_gateway", "timers", "broadcast", "services", "auth",
-                                         "standby", "cwid", "cwid_every_s", NULL};
+                                         "standby", "cwid", "cwid_every_s", "cwid_early_s", NULL};
 static const char *const CARRIER_KEYS[] = {"out", "in", "chan", "tscc", NULL};
 static const char *const IPGW_KEYS[] = {"name", "type", "tg", "pc", "radio_net", "tx", "ack", "max_bytes",
                                         "up_pps", "down_pps", "idle_s", "max_flows", "preambles", "routes", "nat",

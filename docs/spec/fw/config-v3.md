@@ -400,6 +400,7 @@ for SFR. The keys:
 | `call_hang_s` | number, ≥ 0 | 3.0 | a call's hang |
 | `short_lc_ts1_low` | bool | false | |
 | `slot_timing` | object | | `utc` refused: the radio keeps its own slot clock |
+| `cwid_early_s` | number, ≥ 0 | 0 | as the repeater app's |
 | `cwid`, `cwid_every_s`, `prebuffer`, `jitter_buffer`, `jitter_min_ms`, `jitter_max_ms` | | §4.5 | |
 
 ## 6. Apps
@@ -445,6 +446,7 @@ and the one that sends `out` ([../repeater.md](../repeater.md)).
 | `hang_s` | number, > 0 | 5.0 | the repeater's hang |
 | `call_hang_s` | number, ≥ 0 | 3.0 | a call's hang |
 | `cwid`, `cwid_every_s` | | `""`, 600 | the CW ID (repeater.md R3.9) |
+| `cwid_early_s` | number, ≥ 0, < `cwid_every_s` | 0 | the early ID: from this long before `cwid_every_s`, a break in traffic (no call on either slot) takes the ID (repeater.md R3.9). 0: off |
 | `short_lc_ts1_low` | bool | false | |
 | `active_slots` | `[1]`, `[2]`, `[1, 2]` | `[1, 2]` | the slots it repeats |
 | `slot_timing` | object | the top level's, on a split or the SDR | `utc` only on a split or the SDR |
@@ -517,6 +519,7 @@ tier3.md section 4 and 3.8; the manager's `cfg` documents override them (tier3.m
 | `services` | object | | `emergency_preempt` (bool, false): clear a running call for a waiting emergency (tier3.md 3.9); `power_save` (0-7, 0), `power_save_awake_s` (0.1-60, 1), `power_save_group_hold_s` (0-10, 2), `mass_reg_at_start_s` (0-200000, 0) (tier3.md 3.11); `hibernate_s` (0 or 1-300, 0) (tier3.md 3.12); `duplex` (bool, false) (tier3.md 3.13); `composite_tscc` (bool, false): the TSCC's slot carries a call when no payload channel is free (tier3.md 3.19); `composite_late_entry` (bool, false): while that slot is lent, Late_Entry grants as P_GRANTs on it in its call's hang time (tier3.md 3.19); `transmit_interrupt` (bool, false): a listener may interrupt the talker, an ALS caller end the call, and an expired call timer de-keys the talker first (tier3.md 3.20) |
 | `auth` | `off`, `registration`, `required` | `off` | MS authentication (tier3.md 3.14): challenge MSs with a key (`cfg/ms` `auth_k`) at registration, or every MS |
 | `cwid`, `cwid_every_s` | str ≤ 40, number > 0 | `""`, 600 | the CW ID: the text (such as a callsign), sent every `cwid_every_s` at a time with no call on the site (tier3-hat.md 3.9). Off when empty. A site on an MMDVM modem only |
+| `cwid_early_s` | number, ≥ 0, < `cwid_every_s` | 0 | the early ID: from this long before `cwid_every_s`, a time with no call on the site takes the ID (tier3-hat.md 3.9). 0: off |
 | `standby` | bool or object | false | two hosts with these settings, one on the air, the other taking over (tier3.md 6.2): `true`, or `{"takeover_s": 13, "fence_s": 9}` (`fence_s` 9-60, `takeover_s` at least `fence_s` + 3, at most 120). Needs the site's mqtt network; rdofradio only |
 
 Its frequencies are its own: no other app, gateway, transceiver or receiver uses them, and every carrier's color

@@ -1448,6 +1448,38 @@ static void ed_cwid(void)
     CHECK(poll_at(e, 1000) && e->f.ncw == 2, "nothing sent since");
 }
 
+/* R3.9, cwid_early_s: from that long before the ID is due, the first break takes it, keyed or not; never before. */
+static void ed_cwid_early(void)
+{
+    ed_t *e = ed_cw(-1, 0, false, false);
+    rdof_repeater_t *r = &e->r;
+    r->cwid_early_s = 60;
+    CHECK(poll_at(e, 6) && e->f.ncw == 1, "CW ID");
+    const double first = r->last_id;
+    /* keyed for a call that ended: its hang, 30 s before the window */
+    e->clock = first + 509;
+    r->keyed = true, r->sent_since_id = true, r->keyed_at = e->clock - 5, r->tx_until = e->clock + 5;
+    CHECK(poll_at(e, 0) && r->keyed && e->f.ncw == 1, "before the window: no ID");
+    e->clock = first + 541; /* in the window: the hang is a break */
+    r->tx_until = e->clock + 5;
+    e->log[0] = 0;
+    CHECK(poll_at(e, 0) && !r->keyed && e->f.ncw == 2 && !r->sent_since_id, "early ID in the hang");
+    LOG_IS(e, "key0 K0 st mode0 cw st mode2");
+    /* unkeyed with an ID owed: at the window's start */
+    const double second = r->last_id;
+    r->sent_since_id = true;
+    e->clock = second + 539.9;
+    CHECK(poll_at(e, 0) && e->f.ncw == 2, "not yet");
+    CHECK(poll_at(e, 0.1) && e->f.ncw == 3, "early ID unkeyed");
+    /* off: the same hang in the window waits for its unkey */
+    e = ed_cw(-1, 0, false, false);
+    r = &e->r;
+    CHECK(poll_at(e, 6) && e->f.ncw == 1, "CW ID");
+    e->clock = r->last_id + 541;
+    r->keyed = true, r->sent_since_id = true, r->keyed_at = e->clock - 5, r->tx_until = e->clock + 5;
+    CHECK(poll_at(e, 0) && r->keyed && e->f.ncw == 1, "off: no early ID");
+}
+
 /* R3.9: keyed a whole cwid_every_s, the repeater IDs with no call on, before its unkey; keyed less, at the unkey. */
 static void ed_cwid_busy(void)
 {
@@ -2156,6 +2188,7 @@ void test_repeater_edges(void)
     ed_fault();
     ed_cwid();
     ed_cwid_busy();
+    ed_cwid_early();
     ed_done_ring();
     ed_basics();
     ed_queues();

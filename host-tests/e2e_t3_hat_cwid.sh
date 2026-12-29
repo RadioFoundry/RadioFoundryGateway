@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
 # No RF: a Tier III site on a duplex MMDVM modem alone (--mmdvm sim-hat) with a CW ID every 8 s (tier3-hat.md 3.9).
 # The site pauses for each ID, the modem sends it from idle, and the site comes back on the air: radios register and a
-# group call runs across the IDs. A 6 s call due across an ID holds the ID until the call is over.
+# group call runs across the IDs. A 6 s call due across an ID holds the ID until the call is over. A second run with
+# cwid_early_s 3 and no calls IDs every 5 s, at the first quiet time of each early window.
 #
 #   sh host-tests/e2e_t3_hat_cwid.sh <dir with rdofradio>
 set -u
@@ -26,8 +27,12 @@ cat > "$D/site.json" <<'J'
 J
 # the IDs at about 0 and 8 s; 1000001's 6 s call from 5 s runs past the second
 printf '5 1000001 group 1 6000\n' > "$D/script"
+sed 's/"cwid_every_s": 8/"cwid_every_s": 8, "cwid_early_s": 3/' "$D/site.json" > "$D/early.json"
+: > "$D/none"
 "$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box.json" --tier3 "$D/site.json" --air-ms 2 --sim-tg 1 \
     --sim-script "$D/script" --seconds 24 > "$D/log" 2>&1 || echo "rdofradio exited $?" >> "$D/log"
+"$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box.json" --tier3 "$D/early.json" --air-ms 1 --sim-tg 1 \
+    --sim-script "$D/none" --seconds 14 > "$D/log2" 2>&1 || echo "rdofradio exited $?" >> "$D/log2"
 fail=0
 check() {
     grep -q "$1" "$D/log" || { echo "FAIL: $2"; fail=1; }
@@ -43,4 +48,7 @@ check "air MS 1000002: payload, registered on ch 1; .* heard 1000001 -> 1$" "100
 awk '/air MS 1000002: payload, registered on ch 1/ { on = 1 } /tier3: CW ID N0CALL/ && on && !done { bad = 1 }
      /air MS 1000001: idle, registered on ch 0; calls 1 done/ { done = 1 } END { exit bad }' "$D/log" ||
     { echo "FAIL: an ID during the call"; fail=1; }
-[ $fail = 0 ] && echo "CW ID on a modem site: all passed" || { grep "air MS\|tier3\|modem\|sim-hat" "$D/log" | head -80; exit 1; }
+grep "rdofradio exited\|tier3: CW ID: " "$D/log2" && fail=1
+n2=$(grep -c "tier3: CW ID N0CALL" "$D/log2")
+[ "$n2" = 3 ] || { echo "FAIL: early: $n2 CW IDs in 14 s, want 3 (about 0, 5 and 10 s)"; fail=1; }
+[ $fail = 0 ] && echo "CW ID on a modem site: all passed" || { grep "air MS\|tier3\|modem\|sim-hat" "$D/log" "$D/log2" | head -120; exit 1; }

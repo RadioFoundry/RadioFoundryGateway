@@ -408,8 +408,10 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
   site's carrier again and the site places its slots anew.
 - Radios on the site see the TSCC go for the length of the ID plus about a second. A radio hunting in that time may
   move on to another site, as for any short gap.
+- `cwid_early_s` (0 by default: off) lets a quiet time from that long before the due time take the ID: with 600 and
+  60, the first quiet time after 9 minutes.
 - A call that starts or runs on past the due time delays the ID. The longest delay is the call timer and its hang. To
-  identify within 10 minutes, set `cwid_every_s` lower by that much.
+  identify within 10 minutes, set `cwid_every_s` lower by that much, or set `cwid_early_s`.
 - Only the site on an MMDVM modem sends a CW ID. A site on the SDR or on split halves with `cwid` set doesn't start.
 
 ## 4. The simulated modem
@@ -531,7 +533,7 @@ Both are for measuring, not left on.
   The host held up between reading its two clocks: a site on the air is left alone.
 - `host-tests/e2e_t3_hat_cwid.sh` (ctest `rdofradio_e2e_t3_hat_cwid`): a CW ID every 8 s on the modem alone (3.9);
   each sent from idle with no NAK, the site on the air again after it, a group call across a due ID holding that ID
-  to the call's end. The simulated modem NAKs `SEND_CWID` unless idle and unkeyed, and reports transmitting while it
+  to the call's end; with `cwid_early_s` 3 and no calls, an ID every 5 s. The simulated modem NAKs `SEND_CWID` unless idle and unkeyed, and reports transmitting while it
   sends.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on

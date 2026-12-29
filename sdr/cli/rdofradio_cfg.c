@@ -276,8 +276,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
             return false;
         }
     }
-    /* "cwid", "cwid_every_s" (tier3-hat.md 3.9): off unless set */
-    t->cwid[0] = 0, t->cwid_every_s = 600;
+    /* "cwid", "cwid_every_s", "cwid_early_s" (tier3-hat.md 3.9): off unless set */
+    t->cwid[0] = 0, t->cwid_every_s = 600, t->cwid_early_s = 0;
     {
         const rdof_jdoc_t *d = rdof_plan_doc(p);
         const int a = rdof_plan_app_node(p, u->app);
@@ -296,6 +296,14 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         }
         if (en)
             t->cwid_every_s = en->num;
+        const int yi = a >= 0 ? rdof_jget(d, a, "cwid_early_s") : -1;
+        const rdof_jnode_t *yn = yi >= 0 ? rdof_jnode(d, yi) : NULL;
+        if (yn && (yn->type != RDOF_JNUM || !(yn->num >= 0 && yn->num < t->cwid_every_s))) {
+            snprintf(err, cap, "apps.%s.cwid_early_s: a number of seconds, 0 or more, less than cwid_every_s", where);
+            return false;
+        }
+        if (yn)
+            t->cwid_early_s = yn->num;
     }
     /* the IP gateway app beside the site: the site's packet data goes to it (tier3.md 3.16) */
     o->has_ipgw = false;
@@ -505,6 +513,7 @@ void rdofradio_cfg_apply_unit(const rdof_config_t *c, rdof_repeater_t *r)
     r->jb.max = rdof_jb_bursts(c->jitter_max_ms);
     snprintf(r->cwid, sizeof r->cwid, "%s", c->cwid);
     r->cwid_every_s = c->cwid_every_s;
+    r->cwid_early_s = c->cwid_early_s;
 }
 
 void rdofradio_cfg_apply_txvr(const rdofradio_cfg_t *o, rdof_txvr_t *t)
