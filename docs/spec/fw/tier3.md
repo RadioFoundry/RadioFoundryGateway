@@ -1643,9 +1643,9 @@ on it there, for 15 minutes after the last. So:
   doesn't play the answer to its own 4000 (one from 4000 to that radio within 15 s); a radio's own 4000 still gets it.
 - A static of the login at the master is never keyed: a key-up there only airs on the network. The site knows
   them from `ts1_tg` / `ts2_tg` and from BrandMeister's API: at each login and every `statics_h` (4) hours it reads
-  the login's device profile (`/v2/device/{peer}/profile`: its staticSubscriptions, clusters and
-  timedSubscriptions, each a talkgroup and slot, and an autoStatic talkgroup on both slots; rdofradio runs curl on a
-  thread of its own) and treats those as pinned too (64 at most; more are logged and left out). A talkgroup can be
+  the login's device profile (`/v2/device/{peer}/profile`: its staticSubscriptions and clusters, each a talkgroup
+  and slot, and an autoStatic talkgroup on both slots; not timedSubscriptions, carried only in their window;
+  rdofradio runs curl on a thread of its own, reading up to 256 KB) and treats those as pinned too (64 at most; more are logged and left out). A talkgroup can be
   static on both slots: a call down on either is the static's. A failed read keeps the last ones and tries again in
   10 minutes. After a login no talkgroup is keyed until the read answers or fails (25 s at most), so a static isn't
   keyed before it's known.

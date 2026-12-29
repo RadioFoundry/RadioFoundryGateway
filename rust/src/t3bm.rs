@@ -944,8 +944,8 @@ pub unsafe extern "C" fn rdof_t3unit_bm_statics_wait(u: *mut Unit) {
     (*bm(u)).statics_hold_ms = (*u).now_ms + STATICS_HOLD_MS;
 }
 
-/// What a device profile carries with no key-up: its staticSubscriptions, clusters and timedSubscriptions, each
-/// (talkgroup, slot) on slot 1 or 2, and an autoStatic talkgroup on both; and how many past the room. None: no
+/// What a device profile carries at all times with no key-up: its staticSubscriptions and clusters, each (talkgroup,
+/// slot) on slot 1 or 2, and an autoStatic talkgroup on both; and how many past the room. None: no
 /// staticSubscriptions (not a profile).
 fn statics_of(t: &[u8]) -> Option<([(u32, u8); BM_STATICS], usize)> {
     let (mut out, mut n, mut more) = ([(0u32, 0u8); BM_STATICS], 0, 0);
@@ -961,9 +961,10 @@ fn statics_of(t: &[u8]) -> Option<([(u32, u8); BM_STATICS], usize)> {
         out[n] = p;
         n += 1;
     };
-    // what the master carries to the login with no key-up: its statics, the clusters it's in, the timed ones
+    // what the master carries to the login at all times with no key-up: its statics and the clusters it's in (not
+    // timedSubscriptions: only in their window, and a radio's talkgroup outside it must be keyed)
     let mut any = false;
-    for key in [&b"\"staticSubscriptions\""[..], b"\"clusters\"", b"\"timedSubscriptions\""] {
+    for key in [&b"\"staticSubscriptions\""[..], b"\"clusters\""] {
         let Some(list) = array_of(t, key) else { continue };
         any |= key == b"\"staticSubscriptions\"";
         for obj in list.split(|&c| c == b'}') {
