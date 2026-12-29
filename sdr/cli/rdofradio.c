@@ -6426,7 +6426,7 @@ static void web_publish(double rx, double tx, int cc)
     bool bm_up;
     unsigned bm_tx, bm_rx;
     if (!net_on && rdofradio_t3_bm(w.brandmeister, sizeof w.brandmeister, &bm_up, &bm_tx, &bm_rx))
-        w.has_hblink = true, w.hblink = bm_up, w.hblink_tx = bm_tx, w.hblink_rx = bm_rx;
+        w.links = true, w.has_hblink = true, w.hblink = bm_up, w.hblink_tx = bm_tx, w.hblink_rx = bm_rx;
 #endif
     for (int i = 0; i < nchn && w.nchan < 16; i++) {
         const chan_t *m = &CHN[i];

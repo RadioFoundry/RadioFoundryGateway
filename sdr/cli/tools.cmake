@@ -300,7 +300,7 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
             set_tests_properties(rdofradio_e2e_t3_hat_bm PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
         endif()
     endif()
-    if(RDOF_TIER3)
+    if(RDOF_TIER3 AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
         # no RF: a site with --state-dir keeps its registrations through a restart
         add_test(NAME rdofradio_e2e_t3_records COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_records.sh
                  $<TARGET_FILE_DIR:rdofradio>)
