@@ -402,6 +402,16 @@ pub unsafe extern "C" fn rdof_modem_set_mode(m: *mut RdofModem, mode: c_int) -> 
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_modem_send_cwid(m: *mut RdofModem, text: *const c_char) -> bool {
+    send_cwid(m, text, false)
+}
+
+/// The same to a modem that answers SEND_CWID only to refuse it (a Tier III site's): no reply is taken, a NAK isn't.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_modem_send_cwid_unacked(m: *mut RdofModem, text: *const c_char) -> bool {
+    send_cwid(m, text, true)
+}
+
+unsafe fn send_cwid(m: *mut RdofModem, text: *const c_char, quiet_ok: bool) -> bool {
     let mut p = [0u8; 40];
     let mut n = 0;
     for &c in c_bytes(text) {
@@ -413,8 +423,7 @@ pub unsafe extern "C" fn rdof_modem_send_cwid(m: *mut RdofModem, text: *const c_
             n += 1;
         }
     }
-    // the site's modem answers SEND_CWID only to refuse it (a NAK); ours ACKs it
-    request_q(m, SEND_CWID, &p[..n], true)
+    request_q(m, SEND_CWID, &p[..n], quiet_ok)
 }
 
 #[no_mangle]

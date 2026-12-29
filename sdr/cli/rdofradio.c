@@ -8916,6 +8916,7 @@ static bool hat_modem_up(void)
  * site's carrier again. */
 #define HAT_CW_START_S 2.0 /* for the modem to key for the CW */
 #define HAT_CW_MAX_S 60.0  /* 40 characters at the slowest speed in use, with room */
+#define HAT_CW_RETRY_S 30.0 /* an ID that didn't go out: tried again this much later */
 static double hat_last_id = -INFINITY;
 
 static bool hat_cw_done(void)
@@ -8926,12 +8927,17 @@ static bool hat_cw_done(void)
         rdof_mmdvm_status_t st = {0};
         if (rdof_modem_status(&R.client, &st)) {
             on = on || st.transmitting;
-            if (!st.transmitting && (on || now_s() - t0 >= HAT_CW_START_S))
+            if (!st.transmitting && on)
                 return true;
+            if (!on && now_s() - t0 >= HAT_CW_START_S)
+                break; /* lost on the way, or refused late: the modem answers only to refuse */
         }
         p_sleep(NULL, 50);
     }
-    snprintf(R.client.error, sizeof R.client.error, "still sending the CW ID after %.0f s", HAT_CW_MAX_S);
+    if (on)
+        snprintf(R.client.error, sizeof R.client.error, "still sending the CW ID after %.0f s", HAT_CW_MAX_S);
+    else
+        snprintf(R.client.error, sizeof R.client.error, "the modem didn't key for it");
     return false;
 }
 
@@ -8942,11 +8948,14 @@ static void hat_cwid(double now)
         return;
     hat_last_id = now;
     rdofradio_t3_hat_pause(true, "the CW ID");
-    if (rdof_modem_dmr_start(&R.client, false) && mm_unkey() && rdof_modem_send_cwid(&R.client, t->cwid) &&
+    if (rdof_modem_dmr_start(&R.client, false) && mm_unkey() && rdof_modem_send_cwid_unacked(&R.client, t->cwid) &&
         hat_cw_done())
         say("tier3: CW ID %s\n", t->cwid);
-    else
-        say("tier3: CW ID: %s\n", R.client.error);
+    else {
+        const double wait = t->cwid_every_s - t->cwid_early_s;
+        hat_last_id = now - wait + fmin(HAT_CW_RETRY_S, wait); /* not sent: again soon, not a whole period on */
+        say("tier3: CW ID: %s; again in %.0f s\n", R.client.error, fmin(HAT_CW_RETRY_S, wait));
+    }
     if (!rdof_modem_start(&R.client, 1) || !hat_modem_up())
         say("tier3: the modem didn't go back to the trunked site after the CW ID: %s\n", R.client.error);
     rdofradio_t3_hat_pause(false, NULL);

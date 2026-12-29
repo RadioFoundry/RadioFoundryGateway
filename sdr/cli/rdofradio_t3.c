@@ -3397,6 +3397,8 @@ int rdofradio_t3_hat_sim(double ppm, double fetch_s, char *err, size_t cap)
         return -1;
     }
     rdof_t3hatsim_init(HS.s, ppm, fetch_s, 0);
+    if (getenv("RDOF_SIM_HAT_CW_LOST")) /* tests: the next CW IDs lost on the way */
+        rdof_t3hatsim_cw_lost(HS.s, (uint32_t)atoi(getenv("RDOF_SIM_HAT_CW_LOST")));
     HS.fd = sv[1];
     HS.rx_delay = 0.004;
     HS.quit = false;

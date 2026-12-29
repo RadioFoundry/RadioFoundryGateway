@@ -406,8 +406,11 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
 - The site pauses as for a bench job (section 1): nothing written, `DMR_START 0`. The modem goes idle (`SET_MODE`
   0), sends `SEND_CWID`, and is waited for until it stops transmitting (60 s at most). Then it is set up on the
   site's carrier again and the site places its slots anew.
-- The modem answers `SEND_CWID` only to refuse it (a NAK): no reply in a second means it is sending (on air, the
-  modem keyed for the ID's length with no reply). RadioFoundry's own modem ACKs it; either is taken.
+- The modem answers `SEND_CWID` only to refuse it (a NAK; on air, it keyed for the ID's length with no reply), so
+  the site sends it with `rdof_modem_send_cwid_unacked`: no reply in a second, or an ACK, is taken. The ID counts as
+  sent only once the modem's status says it transmitted: one it didn't key for within 2 s (lost on the way, or
+  refused after the second) is tried again 30 s later (or at `cwid_every_s` less `cwid_early_s`, if that's less).
+  The repeater and the transceiver, whose modems ACK it, still wait for the ACK.
 - Radios on the site see the TSCC go for the length of the ID plus about a second. A radio hunting in that time may
   move on to another site, as for any short gap.
 - `cwid_early_s` (0 by default: off) lets a quiet time from that long before the due time take the ID: with 600 and
@@ -536,7 +539,8 @@ Both are for measuring, not left on.
 - `host-tests/e2e_t3_hat_cwid.sh` (ctest `rdofradio_e2e_t3_hat_cwid`): a CW ID every 8 s on the modem alone (3.9);
   each sent from idle with no NAK, the site on the air again after it, a group call across a due ID holding that ID
   to the call's end; with `cwid_early_s` 3 and no calls, an ID every 5 s. The simulated modem NAKs `SEND_CWID`
-  unless idle and unkeyed, answers nothing when it takes it, and reports transmitting while it sends.
+  unless idle and unkeyed, answers nothing when it takes it, and reports transmitting while it sends. A third run has
+  the first ID lost on the way (`RDOF_SIM_HAT_CW_LOST=1`): logged as not sent, the next one at the usual time.
 - `host-tests/e2e_t3_hat_alone.sh` (ctest `rdofradio_e2e_t3_hat_alone`): the site with no SDR, the air MSs heard
   only through the simulated modem: registration, a group and an individual call; the composite TSCC with a call on
   each slot; composite late entry; every burst's real air time against the status's. `e2e_t3_hat_bm.sh` runs the hotspot example so too.

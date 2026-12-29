@@ -1323,6 +1323,7 @@ pub struct Sim {
     took_t: [[f64; 8]; 2], // when each timeslot's last bursts were fetched
     pub cws: u32,         // CW IDs sent
     cw_until: f64,        // transmitting a CW ID until then
+    pub cw_lost: u32,     // the next SEND_CWIDs lost on the way: no reply, no CW
 }
 
 const ACK: u8 = 0x70;
@@ -1381,6 +1382,7 @@ impl Sim {
             took_t: [[f64::NEG_INFINITY; 8]; 2],
             cws: 0,
             cw_until: f64::NEG_INFINITY,
+            cw_lost: 0,
         }
     }
 
@@ -1571,6 +1573,7 @@ impl Sim {
                 let ts = if p.first().copied().unwrap_or(1) == 2 { 1 } else { 0 };
                 self.abort[ts] = true;
             }
+            0x0A if self.cw_lost > 0 => self.cw_lost -= 1,
             0x0A if self.dmr || self.keyed || t < self.cw_until => {
                 self.naks += 1;
                 self.reply(NAK, &[cmd, 2]); // CW only from idle, unkeyed
@@ -2018,6 +2021,11 @@ pub unsafe extern "C" fn rdof_t3hatsim_left_keyed(s: *mut Sim, now: f64) {
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3hatsim_dead(s: *mut Sim) {
     (*s).set_dead(true);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_cw_lost(s: *mut Sim, n: u32) {
+    (*s).cw_lost = n;
 }
 
 #[no_mangle]
