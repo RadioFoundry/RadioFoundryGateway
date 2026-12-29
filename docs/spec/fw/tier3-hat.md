@@ -407,7 +407,7 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
   0), sends `SEND_CWID`, and is waited for until it stops transmitting (60 s at most). Then it is set up on the
   site's carrier again and the site places its slots anew.
 - The modem answers `SEND_CWID` only to refuse it (a NAK; on air, it keyed for the ID's length with no reply), so
-  the site sends it with `rdof_modem_send_cwid_unacked`: no reply in a second, or an ACK, is taken. The ID counts as
+  the site sends it with `rdof_modem_send_cwid_unacked`: no reply in 250 ms, or an ACK, is taken. The ID counts as
   sent only once the modem's status says it transmitted (on air, it reports transmitting while it sends CW): one it
   didn't key for within 3 s of the send (lost on the way, or refused after the second) is tried again 30 s later (or
   at `cwid_every_s` less `cwid_early_s`, if that's less). A retry that fails too waits the whole period.
