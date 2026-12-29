@@ -150,7 +150,7 @@ Carrier A TS1 sends a CSBK or MBC block every slot (every 60 ms). The controller
    site's own, with nothing else between them (an Aloha at most; the TSCC's slot isn't lent meanwhile): an MS fixes
    its call timer at its grant, so a late entrant's ends with the call's and no new call's grant takes the short
    one (6.6.2.4.2). The time left rounds up: the late entrant's timer ending first would end the call for all with
-   its P_MAINT; the site's P_CLEAR ends it instead. The site's own go once more at the next broadcast, for an idle MS
+   its P_MAINT; the site's P_CLEAR ends it instead. The site's own go once more a second later, for an idle MS
    that missed the one after the grant; with under 5 s left there is no sequence (the late entrant's timer outlasts
    the call, and P_CLEAR ends it). A sequence cut short (the site withdrawn) sends the site's own timers at the next
    chance. Test: `late_entrants_timer_ends_with_the_call` (rust t3tests).
