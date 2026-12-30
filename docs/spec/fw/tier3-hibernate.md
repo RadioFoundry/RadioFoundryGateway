@@ -43,6 +43,9 @@ The standard doesn't say:
 - Awake again, the carrier keys on the site's slot grid. Woken by the site itself, the TSCC sends 6 Alohas (360 ms)
   before anything else, so radios regain sync first; woken by a radio, it needs no lead, as the radio waits for an
   Aloha before its request.
+- The TSCC never goes to sleep while its carrier is off the air for another reason (a CW ID, a bench job, a modem set
+  up again): its notices would go unheard, and radios would take the quiet for a lost site and hunt. Back on the
+  air, it stays awake `hibernate_s` again before the notices.
 
 ## 3. Radios
 
@@ -69,7 +72,11 @@ while something else keeps it awake.
 - **Hearing while asleep, on an MMDVM modem.** The site counts on the modem reporting what it hears with its
   transmitter stopped. Not measured yet (tier3-hat.md 2.3); a modem that doesn't would only wake for the site's own
   sends.
-- **The CW ID.** On a modem, an ID goes after the site last transmitted, none while it sleeps with nothing sent.
+- **The CW ID.** On a modem, an ID goes after the site last transmitted, none while it sleeps with nothing sent. Woken,
+  the site holds a due ID 10 s, so the waking radio's request is answered first. Each ID keeps the site awake
+  `hibernate_s` more, as above.
+- **An SDR off the slot grid with several carriers.** Carriers 2 to 4 count their slots from carrier 1's key-up, so
+  carrier 1 stays keyed while the TSCC sleeps: no saving on that site until it has a UTC grid again.
 - **Nothing broadcast while asleep.** No Aloha, no system parameters, no time, no neighbor list. A radio can't tell
   whether it's in range, and its signal meter has nothing to show.
 - **Calls to the site.** The site wakes itself for a call from the network or another radio, so a radio that stayed

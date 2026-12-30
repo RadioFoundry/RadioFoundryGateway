@@ -422,8 +422,10 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
 - A call that starts or runs on past the due time delays the ID. The longest delay is the call timer and its hang. To
   identify within 10 minutes, set `cwid_every_s` lower by that much, or set `cwid_early_s`.
 - Only the site on an MMDVM modem sends a CW ID. A site on the SDR or on split halves with `cwid` set doesn't start.
-- While the TSCC hibernates (3.10), an ID is due only if the carrier sent something since the last one: one goes
-  after the site last transmitted, none while it sleeps with nothing sent.
+- While the TSCC hibernates (3.10), an ID is due only if the carrier sent something since the last one sent: one goes
+  after the site last transmitted, none while it sleeps with nothing sent. One lost then is tried again as usual.
+- Woken, the site sends no ID for 10 s: the radio that woke it gets its access answered first, as the ID would pause
+  the site and place its slots anew before any Aloha.
 
 ### 3.10 The TSCC's sleep
 
@@ -432,14 +434,17 @@ idle fill as long as it's polled (H1), so the site stops it:
 
 - **Asleep.** Placed and with nothing for the carrier (the TSCC asleep, TS2 idle), the site stops writing and sends
   `DMR_START 0`. The modem plays out what it took and unkeys. The site still polls `GET_STATUS`, so the modem stays
-  in DMR and its watchdog doesn't fire; an unkeyed status then isn't a modem gone down (3.7). The controller runs on
-  the wall clock.
+  in DMR and its watchdog doesn't fire; an unkeyed status in DMR then isn't a modem gone down (3.7). A status in
+  IDLE, or none, is: a modem that started over is set up again, still asleep. The controller runs on the wall clock.
 - **The inbound asleep.** With no grid, a burst the modem reports (or the receiver hears) has no trunk slot. It goes
-  to the wake check only (`rdof_t3unit_rx_wake`): a good CSBK of the site's color code wakes the TSCC.
+  to the wake check only (`rdof_t3unit_rx_wake`): a good CSBK of the site's color code wakes the TSCC. A misheard
+  BS_Dwn_Act is repaired first (3.8).
 - **Awake.** The next write keys the modem, and the site places its slots anew as after any key-up (3.4, 3.7: within
   2 s alone). The controller runs on the wall clock until then and sends only Alohas (`rdof_t3unit_carrier_keying`),
-  so no grant goes to a carrier that isn't up. Woken by the site itself, the TSCC's lead of Alohas starts at the
-  first slot written (`rdof_t3unit_carrier_keyed`), not at the wake.
+  so no grant goes to a carrier that isn't up. Woken by the site itself, the TSCC's lead of Alohas starts once the
+  slots are placed (`rdof_t3unit_carrier_keyed`), not at the wake.
+- **Off the air awake.** Paused (a CW ID, a bench job), set up again or not yet placed, the carrier is dark
+  (`rdof_t3unit_carrier_dark`): the TSCC doesn't go to sleep meanwhile, as its notices would go unaired.
 
 A radio waits longer for the TSCC after its BS_Dwn_Act on the modem than on an SDR: the placing, up to 2 s, comes
 before the first Aloha. Section 2.3 lists what's still to measure.

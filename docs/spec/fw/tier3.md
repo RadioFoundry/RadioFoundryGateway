@@ -513,6 +513,11 @@ network, a status). Woken by the site itself, the TSCC sends only C_ALOHA for 12
 anything else, so MSs frame-sync to the outbound that just appeared (T_SyncWu, 361-1 F.1; as a repeater's key-up
 lead, docs/spec/repeater.md R3.3); woken by an MS, it needs none, as the MS waits for C_ALOHA before its access.
 
+The TSCC doesn't go to sleep while its carrier is off the air (`rdof_t3unit_carrier_dark`: a bench job or CW ID has
+the front end, a modem is set up again, or its slots aren't placed yet): its notices would go unheard, and MSs that
+see the TSCC go quiet without the flag hunt (6.3.3.1 c) and can't wake it. Back on the air, it stays awake
+T_BS_Inactive again, so MSs that lost it meanwhile find it, and then sends the notices.
+
 Each slot's output says whether the TSCC sleeps (`rdof_t3_slot_out_t.asleep`). Carrier A unkeys while it does and
 the carrier's other slot is idle (`rdof_t3unit_carrier_off`), and keys again when the controller has something for
 it:
@@ -520,14 +525,16 @@ it:
 - **SDR.** The modem lets its key go; the controller and the air MSs run on the wall clock meanwhile. Unkeyed, the modem can't
   number an inbound slot past its 1 s tail (repeater.md R2.6), so a burst heard then goes to
   `rdof_t3unit_rx_wake`: a good CSBK of the site's color code wakes the TSCC, and nothing else is taken from it (the
-  MS sends its access again once it hears C_ALOHA). Keyed again, the modem snaps to the slot grid as at the start;
-  off the grid, its slots start anew.
+  MS sends its access again once it hears C_ALOHA). Keyed again, the modem snaps to the slot grid as at the start.
+  Off the grid (no UTC map), the controller runs on from the modem's count at the wall clock's rate and the next
+  key-up carries on from it; with carriers 2 to 4 on the SDR, carrier 1 stays keyed, as they count from its
+  key-up.
 - **Split TX half.** `DMR_START 0` while the carrier sleeps, `DMR_START 1` on wake, as for a payload carrier; the
   RX half numbers its slots from UTC, keyed or not.
 - **MMDVM modem.** The site stops writing and sends `DMR_START 0` (polled, the modem would hold its key on its own
   idle fill); it keeps polling, so the modem stays in DMR and reports what it hears, which goes to the wake check.
   Awake, a write keys it and the site places its slots anew, up to 2 s alone; the TSCC sends only Alohas meanwhile
-  (`rdof_t3unit_carrier_keying`), and its lead starts at the first slot written (`rdof_t3unit_carrier_keyed`).
+  (`rdof_t3unit_carrier_keying`), and its lead starts once the slots are placed (`rdof_t3unit_carrier_keyed`).
   [tier3-hat.md](tier3-hat.md) 3.10.
 
 Limits and trade-offs, roaming among them: [tier3-hibernate.md](tier3-hibernate.md).
