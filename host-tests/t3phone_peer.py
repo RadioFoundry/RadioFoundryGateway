@@ -198,7 +198,7 @@ def call(name):
     return calls.setdefault(name, {"rtp_to": None, "pt": 0, "sent": 0, "got": 0, "voice": 0, "until": 0.0,
                                    "dtmf": "", "dtmf_at": 0.0, "up": False, "cid": "", "to": "", "state": "ringing",
                                    "hdrs": [], "src": None, "from": "", "dest": "", "cseq": 1, "echo": [],
-                                   "rec": [], "play": [], "spoke_at": 0.0})
+                                   "rec": [], "rec_end": 0, "play": [], "spoke_at": 0.0})
 
 
 HOLD = math.inf if CONTROL else 0  # with --control, a call stays up until it's hung up
@@ -450,10 +450,16 @@ def on_rtp(d, src):
                 c["voice"] += 1
             if echo and (d[1] & 0x7F) in (0, 8) and len(c["echo"]) < 50:
                 c["echo"].append((d[1] & 0x7F, d[12:]))
-            if (d[1] & 0x7F) in (0, 8) and speech(d[1] & 0x7F, d[12:]):
-                c["spoke_at"] = now()
-                if parrot and len(c["rec"]) < PARROT_MAX:
+            if (d[1] & 0x7F) in (0, 8):
+                spoke = speech(d[1] & 0x7F, d[12:])
+                if spoke:
+                    c["spoke_at"] = now()
+                # from the first speech on, every packet, the pauses between words too (without them the playback
+                # runs fast); what follows the last speech is cut when it plays
+                if parrot and (spoke or c["rec"]) and len(c["rec"]) < PARROT_MAX:
                     c["rec"].append((d[1] & 0x7F, d[12:]))
+                    if spoke:
+                        c["rec_end"] = len(c["rec"])
 
 
 PARROT_MAX = 3000  # 60 s of 20 ms packets
@@ -527,7 +533,9 @@ while now() < SECS:
         pending_out.remove(p)
         say("%s: answered" % name)
     if t >= next_rtp:
-        next_rtp = t + 0.02
+        # 50 packets a second on the clock, not 20 ms after each one went (that ran a few percent slow); far behind
+        # (a stall): from now
+        next_rtp = next_rtp + 0.02 if t - next_rtp < 0.2 else t + 0.02
         ts += 160
         for name, c in calls.items():
             if not c["up"] or c["until"] <= 0:
@@ -553,7 +561,7 @@ while now() < SECS:
                 quiet = (c["pt"], bytes([0xD5 if c["pt"] == 8 else 0xFF]) * 160)
                 if parrot:
                     if not c["play"] and c["rec"] and t - c["spoke_at"] > 1.0:
-                        c["play"], c["rec"] = c["rec"], []
+                        c["play"], c["rec"] = c["rec"][:c["rec_end"]], []
                         say("%s: parrot, %.1f s back" % (name, len(c["play"]) * 0.02))
                     pt, pl = c["play"].pop(0) if c["play"] else quiet
                     rtp_send(c, pt, pl, c["sent"] == 0)
