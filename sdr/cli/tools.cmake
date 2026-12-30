@@ -246,6 +246,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
             add_test(NAME rdofradio_e2e_t3_phone2 COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone2.sh
                      $<TARGET_FILE_DIR:rdofradio> 47131)
             set_tests_properties(rdofradio_e2e_t3_phone2 PROPERTIES TIMEOUT 90)
+            # the peer's --control line, as a HIL test drives it: a call in, echo, BYE, a cancel, the MS's dialed number
+            add_test(NAME rdofradio_e2e_t3_phone_ctl COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone_ctl.sh
+                     $<TARGET_FILE_DIR:rdofradio> 47331)
+            set_tests_properties(rdofradio_e2e_t3_phone_ctl PROPERTIES TIMEOUT 90)
         endif()
         # no RF: a two-carrier site, both out of the SDR; rdofsdr decodes the transmit file at both outs
         add_test(NAME rdofradio_e2e_t3_car2 COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_car2.sh
