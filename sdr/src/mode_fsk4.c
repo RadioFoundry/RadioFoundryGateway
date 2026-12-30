@@ -597,7 +597,9 @@ static int fsk4_freq(void *ctx, float *hz, float *env, int n)
 {
     fsk4_tx_t *t = ctx;
     const float unit = (float)(t->dev_hz * t->scale / 3), off = (float)t->offset_hz;
-    const uint64_t played = (uint64_t)t->nsym * t->per_burst;
+    const uint64_t played = (uint64_t)t->nsym * t->per_burst, period = t->burst + t->gap;
+    /* 32-bit remainders where they fit: the ESP32-S3 divides 64 bits in software */
+    const bool narrow = t->total <= UINT32_MAX && period <= UINT32_MAX && played <= UINT32_MAX;
     int keyed = 0;
     for (int i = 0; i < n; i++) {
         if (t->pos == 0 && t->have < t->nbytes && t->waited < t->wait_max) {
@@ -617,7 +619,7 @@ static int fsk4_freq(void *ctx, float *hz, float *env, int n)
             continue;
         }
         keyed++;
-        const uint64_t q = t->pos % (t->burst + t->gap);
+        const uint64_t q = narrow ? (uint32_t)t->pos % (uint32_t)period : t->pos % period;
         t->pos++;
         if (q >= t->burst) { /* between bursts: off */
             hz[i] = 0;
@@ -647,7 +649,7 @@ static int fsk4_freq(void *ctx, float *hz, float *env, int n)
         if (k1 >= (int64_t)played)
             k1 = (int64_t)played - 1;
         float s0 = 0, s1 = 0;
-        uint32_t j = k0 <= k1 ? (uint32_t)(k0 % t->nsym) : 0;
+        uint32_t j = k0 > k1 ? 0 : narrow ? (uint32_t)k0 % t->nsym : (uint32_t)(k0 % t->nsym);
         for (int64_t k = k0; k <= k1; k++) {
             if ((j >> t->shb) < t->have) {
                 const int m = (int)(k - c) + t->span - 1;
