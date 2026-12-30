@@ -866,6 +866,7 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
     if (T.net && t->bm >= 0) {
         rdof_t3unit_bm(T.u, t->bm_peer, mq, t->bm_activate, (int)t->bm_renew_s, (int)t->bm_unlink_s,
                        t->bm_announce);
+        rdof_t3unit_bm_mqtt_link(T.u, T.up);
         for (int i = 0; i < t->bm_npin; i++)
             rdof_t3unit_bm_pin(T.u, t->bm_pin_tg[i], t->bm_pin_slot[i]);
         rdofnet_peer_init(&T.bm, t->bm_host, t->bm_port, t->bm_peer, RDOF_HB_KEEPALIVE_SECONDS, t->name);
@@ -1121,9 +1122,13 @@ static void poll_locked(int64_t now_ms)
             T.up = true;
             publish_node();
             rdof_t3unit_link(T.u, true);
+            if (T.bm_on)
+                rdof_t3unit_bm_mqtt_link(T.u, true);
         } else if (T.up && !rdofmq_up(T.mq)) {
             T.up = false;
             rdof_t3unit_link(T.u, T.bm_up);
+            if (T.bm_on)
+                rdof_t3unit_bm_mqtt_link(T.u, false);
         }
     }
 #endif
