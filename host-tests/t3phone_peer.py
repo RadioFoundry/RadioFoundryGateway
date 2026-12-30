@@ -367,7 +367,8 @@ def on_sip(d, src):
     elif method == "CANCEL":
         sip.sendto(response(hdrs, "200 OK"), src)
         name = next((n for n, c in calls.items() if c["cid"] == hdr(hdrs, "call-id")), None)
-        if name:
+        # RFC 3261 9.2: only an INVITE not yet answered ends with 487; after the 200 the CANCEL changes nothing
+        if name and any(p[3] == name for p in pending_out):
             pending_out[:] = [p for p in pending_out if p[3] != name]
             calls[name]["state"] = "cancelled"
             ih = calls[name]["hdrs"]
