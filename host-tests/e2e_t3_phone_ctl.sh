@@ -45,6 +45,8 @@ ctl '{"op": "status"}' st1
 ctl '{"op": "bye"}'
 sleep 3
 ctl '{"op": "echo", "on": false}'
+ctl '{"op": "parrot", "on": true}' parrot
+ctl '{"op": "parrot", "on": false}' parrot
 ctl '{"op": "call", "to": "1000001"}'
 ctl '{"op": "cancel"}'
 sleep 3
@@ -124,6 +126,8 @@ check peer "in2: refused 487" "the site ends the cancelled call: 487"
 check st2 '"in2": {"state": "cancelled"' "status: the call cancelled"
 check st3 '"dialed": "5550123"' "status: the number the MS dialed"
 check bad '"ok": false' "an unknown request refused"
+check parrot '"parrot": true' "parrot on"
+check parrot '"parrot": false' "parrot off"
 check sitecancel "state cancelled rtp 0 bad False alive True" \
     "the site's cancel: ended, no RTP; a request not an object refused, the peer up"
 python3 - "$D/st1" <<'P' || { echo "FAIL: the echo: the site's audio counted and sent back"; fail=1; }

@@ -28,8 +28,10 @@ site's BYE or CANCEL. Each request is a JSON object in a UDP datagram to PORT, t
   {"op": "cancel"}                                     the line gives up on the calls still ringing (CANCEL)
   {"op": "bye"}  or  {"op": "bye", "call": "in1"}      the line hangs up its calls that are up (BYE)
   {"op": "echo", "on": true}                           the site's audio back to it in place of the tone
+  {"op": "parrot", "on": true}                         the site's speech recorded and played back once it has been
+                                                       quiet for 1 s (a PTT call hears it after the MS lets go)
   {"op": "status"}                                     the calls, their state and counts, "dialed": the number of the
-                                                       site's last call out (what the MS dialed), and "echo"
+                                                       site's last call out (what the MS dialed), "echo" and "parrot"
 
   python3 t3phone_peer.py ctl HOST:PORT '{"op": "status"}'   sends one request, prints the answer
 """
@@ -193,7 +195,8 @@ pending_out = []  # (answer at, headers, source, name): the site's calls ringing
 def call(name):
     return calls.setdefault(name, {"rtp_to": None, "pt": 0, "sent": 0, "got": 0, "voice": 0, "until": 0.0,
                                    "dtmf": "", "dtmf_at": 0.0, "up": False, "cid": "", "to": "", "state": "ringing",
-                                   "hdrs": [], "src": None, "from": "", "dest": "", "cseq": 1, "echo": []})
+                                   "hdrs": [], "src": None, "from": "", "dest": "", "cseq": 1, "echo": [],
+                                   "rec": [], "play": [], "spoke_at": 0.0})
 
 
 HOLD = math.inf if CONTROL else 0  # with --control, a call stays up until it's hung up
@@ -445,15 +448,27 @@ def on_rtp(d, src):
                 c["voice"] += 1
             if echo and (d[1] & 0x7F) in (0, 8) and len(c["echo"]) < 50:
                 c["echo"].append((d[1] & 0x7F, d[12:]))
+            if parrot and (d[1] & 0x7F) in (0, 8) and speech(d[1] & 0x7F, d[12:]) and len(c["rec"]) < PARROT_MAX:
+                c["rec"].append((d[1] & 0x7F, d[12:]))
+                c["spoke_at"] = now()
+
+
+PARROT_MAX = 3000  # 60 s of 20 ms packets
+
+
+def speech(pt, pl):
+    """A packet louder than about -40 dBFS: G.711's segment 3 or up (u-law's bits inverted, A-law's every other)."""
+    return max(((b ^ 0x55) if pt == 8 else (0x7F - b)) & 0x7F for b in pl) >= 0x30
 
 
 dialed = ""
 echo = False
+parrot = False
 
 
 def control(req):
     """One request from --control's line: the answer as a dict."""
-    global echo
+    global echo, parrot
     op = req.get("op")
     if op == "call":
         n = sum(1 for k in calls if k.startswith("in")) + 1
@@ -481,9 +496,12 @@ def control(req):
     if op == "echo":
         echo = bool(req.get("on", True))
         return {"ok": True, "echo": echo}
+    if op == "parrot":
+        parrot = bool(req.get("on", True))
+        return {"ok": True, "parrot": parrot}
     if op == "status":
         keys = ("state", "dest", "from", "sent", "got", "voice")
-        return {"ok": True, "dialed": dialed, "echo": echo,
+        return {"ok": True, "dialed": dialed, "echo": echo, "parrot": parrot,
                 "calls": {n: {k: c[k] for k in keys} | ({"code": c["code"]} if "code" in c else {})
                           for n, c in calls.items()}}
     return {"ok": False, "error": "unknown op %r" % op}
@@ -523,8 +541,14 @@ while now() < SECS:
                         say("%s: dialed by events" % name)
                 continue
             if t < c["until"]:
-                if echo:
-                    quiet = (c["pt"], bytes([0xD5 if c["pt"] == 8 else 0xFF]) * 160)
+                quiet = (c["pt"], bytes([0xD5 if c["pt"] == 8 else 0xFF]) * 160)
+                if parrot:
+                    if not c["play"] and c["rec"] and t - c["spoke_at"] > 1.0:
+                        c["play"], c["rec"] = c["rec"], []
+                        say("%s: parrot, %.1f s back" % (name, len(c["play"]) * 0.02))
+                    pt, pl = c["play"].pop(0) if c["play"] else quiet
+                    rtp_send(c, pt, pl, c["sent"] == 0)
+                elif echo:
                     pt, pl = c["echo"].pop(0) if c["echo"] else quiet
                     rtp_send(c, pt, pl, c["sent"] == 0)
                 else:
