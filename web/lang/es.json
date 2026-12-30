@@ -707,5 +707,8 @@
  "All call (area)": "Llamada general (zona)",
  "All call": "Llamada general",
  "Site (registration)": "Sitio (registro)",
- "Site (talkgroup list)": "Sitio (lista de grupos)"
+ "Site (talkgroup list)": "Sitio (lista de grupos)",
+ "Trunked site ": "Sitio troncalizado ",
+ "out ": "salida ",
+ ", in ": ", entrada "
 }
