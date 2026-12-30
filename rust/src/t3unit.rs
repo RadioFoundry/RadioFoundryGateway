@@ -2720,7 +2720,15 @@ pub unsafe extern "C" fn rdof_t3unit_split_pump(u: *mut Unit, o: *mut T3rfSplit,
         rdof_t3unit_run(u, k_now + 4, (*u).now_ms);
     }
     rev_at(u, k_now + 1, false); // its carrier's state at the next slot: a hibernating TSCC's may unkey
+    let keyups = (*o).keyups;
     rdof_t3rf_split_pump(rf(u), o, s, k_now, 0, now);
+    if (*o).keyups != keyups {
+        // keyed afresh: a woken TSCC's lead from the first slot it sends (scheduled, two inside the half's guard)
+        let first = if (*o).scheduled { k_now + 3 } else { k_now + 1 };
+        rdof_t3unit_carrier_keyed(u, (*o).carrier, first);
+    }
+    // the TSCC's half dark while it isn't keyed (not ready, aligning, or the TSCC asleep): no sleep before it airs
+    rdof_t3unit_carrier_dark(u, (*o).carrier, !(*o).keyed);
     drain(u);
 }
 

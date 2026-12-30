@@ -36,7 +36,8 @@ The standard doesn't say:
 - Any good inbound block wakes it, BS_Dwn_Act included, and so does anything the site has to send: a call from the
   network, a status, a page.
 - Asleep, the TSCC's carrier is unkeyed when nothing else uses it, on every front end: an SDR, a split TX half or an
-  MMDVM modem (tier3.md 3.12). A payload call on the carrier's other slot keeps it keyed, with idle bursts on the
+  MMDVM modem (tier3.md 3.12). The exception: an SDR that also sends carriers 2 to 4 keeps carrier 1 keyed (section
+  4). A payload call on the carrier's other slot keeps it keyed, with idle bursts on the
   TSCC's slot.
 - Unkeyed, the site can't tell which slot an inbound burst came in, so a burst heard then only wakes the TSCC: a
   good CSBK of the site's color code does. The radio sends its request again once it hears the TSCC.
@@ -75,8 +76,8 @@ while something else keeps it awake.
 - **The CW ID.** On a modem, an ID goes after the site last transmitted, none while it sleeps with nothing sent. Woken,
   the site holds a due ID 10 s, so the waking radio's request is answered first. Each ID keeps the site awake
   `hibernate_s` more, as above.
-- **An SDR off the slot grid with several carriers.** Carriers 2 to 4 count their slots from carrier 1's key-up, so
-  carrier 1 stays keyed while the TSCC sleeps: no saving on that site until it has a UTC grid again.
+- **An SDR with several carriers.** Carriers 2 to 4 on the SDR hold their keys and count their slots with carrier 1,
+  so carrier 1 stays keyed while the TSCC sleeps: the TSCC goes quiet, but nothing is saved on the air.
 - **Nothing broadcast while asleep.** No Aloha, no system parameters, no time, no neighbor list. A radio can't tell
   whether it's in range, and its signal meter has nothing to show.
 - **Calls to the site.** The site wakes itself for a call from the network or another radio, so a radio that stayed

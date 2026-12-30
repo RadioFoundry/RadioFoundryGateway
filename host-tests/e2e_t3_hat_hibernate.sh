@@ -7,7 +7,7 @@
 # and the call goes on; idle again, it sleeps. With a CW ID: one after the site last transmitted, none while it
 # sleeps with nothing sent, none at a wake before the waking MS's call, and one lost while asleep tried again. A
 # modem that starts over while the site sleeps is noticed and set up again, and still wakes it. Radios above the
-# modem's frequency: their BS_Dwn_Act, misheard, repaired (3.8) and the TSCC woken.
+# modem's frequency, heard while unkeyed and tagged TS2: their BS_Dwn_Act, misheard, repaired (3.8), wakes the TSCC.
 #
 #   sh host-tests/e2e_t3_hat_hibernate.sh <dir with rdofradio>
 set -u
@@ -45,7 +45,7 @@ run site.json script 32 log &
 run site2.json script2 40 log2 &
 RDOF_SIM_HAT="restart=10" run site.json script3 36 log3 &
 RDOF_SIM_HAT="cwlost=7" run site3.json none 24 log4 &
-RDOF_SIM_HAT="offtune=1" run site.json script 32 log5 &
+RDOF_SIM_HAT="offtune=1,idletag=2" run site.json script 32 log5 &
 wait
 fail=0
 check() {

@@ -1300,6 +1300,25 @@ fn hibernating_tscc_holds_while_its_carrier_keys() {
     assert!(alohas >= 6, "the lead from the first slot on the air: {alohas}");
 }
 
+/// The TSCC's carrier off the air (a pause, a front end placing its slots): the TSCC doesn't sleep, as its notices
+/// would go unheard; back on the air it stays awake T_BS_Inactive again, then sends them and sleeps.
+#[test]
+fn hibernating_tscc_waits_out_a_dark_carrier() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    air.site.carrier_dark(true);
+    assert!(!air.until(8_000, &mut log.f(), |a| a.site.hibernation().0), "no sleep while dark");
+    air.site.carrier_dark(false);
+    let back = air.now();
+    assert!(air.until(6_000, &mut log.f(), |a| a.site.hibernation().0), "asleep once back");
+    assert!(air.now() - back >= 3_000, "awake T_BS_Inactive once back: {} ms", air.now() - back);
+}
+
 /// An MS whose BS_Dwn_Acts go unheard (out of range) gives up after a few and hunts, as for any TSCC gone quiet.
 #[test]
 fn ms_hunts_after_unanswered_wakes() {

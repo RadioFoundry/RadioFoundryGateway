@@ -527,10 +527,11 @@ it:
   `rdof_t3unit_rx_wake`: a good CSBK of the site's color code wakes the TSCC, and nothing else is taken from it (the
   MS sends its access again once it hears C_ALOHA). Keyed again, the modem snaps to the slot grid as at the start.
   Off the grid (no UTC map), the controller runs on from the modem's count at the wall clock's rate and the next
-  key-up carries on from it; with carriers 2 to 4 on the SDR, carrier 1 stays keyed, as they count from its
-  key-up.
+  key-up carries on from it. With carriers 2 to 4 on the SDR, carrier 1 stays keyed: they hold their keys and count
+  their slots with it, and keyed again alone it would count anew.
 - **Split TX half.** `DMR_START 0` while the carrier sleeps, `DMR_START 1` on wake, as for a payload carrier; the
-  RX half numbers its slots from UTC, keyed or not.
+  RX half numbers its slots from UTC, keyed or not. The half is dark while it isn't keyed (not yet aligned, or
+  down), and a lead starts at the first slot it sends after its guard.
 - **MMDVM modem.** The site stops writing and sends `DMR_START 0` (polled, the modem would hold its key on its own
   idle fill); it keeps polling, so the modem stays in DMR and reports what it hears, which goes to the wake check.
   Awake, a write keys it and the site places its slots anew, up to 2 s alone; the TSCC sends only Alohas meanwhile
