@@ -23,11 +23,13 @@ static int fails;
         }                                                                                                              \
     } while (0)
 
-/* a registration, a group call and a private call's C_RAND, and a C_ACKU */
-static const uint8_t REQ[4][10] = {{0x9F, 0, 0, 0x4E, 0xFF, 0xFE, 0xC6, 0x0F, 0x42, 0x41},
-                                   {0x9F, 0, 0, 0x01, 0, 0, 0x5B, 0x0F, 0x42, 0x42},
-                                   {0x9F, 0, 0, 0x00, 0x0F, 0x42, 0x43, 0x0F, 0x42, 0x44},
-                                   {0xA1, 0, 0, 0x88, 0x0F, 0x42, 0x41, 0x0F, 0x42, 0x45}};
+/* a registration, a group call and a private call's C_RAND, a C_ACKU and a BS_Dwn_Act (a sleeping TSCC woken) */
+#define NREQ 5
+static const uint8_t REQ[NREQ][10] = {{0x9F, 0, 0, 0x4E, 0xFF, 0xFE, 0xC6, 0x0F, 0x42, 0x41},
+                                      {0x9F, 0, 0, 0x01, 0, 0, 0x5B, 0x0F, 0x42, 0x42},
+                                      {0x9F, 0, 0, 0x00, 0x0F, 0x42, 0x43, 0x0F, 0x42, 0x44},
+                                      {0xA1, 0, 0, 0x88, 0x0F, 0x42, 0x41, 0x0F, 0x42, 0x45},
+                                      {0xB8, 0, 0, 0, 0, 0, 0, 0x0F, 0x42, 0x46}};
 /* the 132 symbols of bursts one modem misheard: + read a level too high, - too low, P and M by two or more */
 static const char *const HEARD[] = {
 #include "t3soft_heard.inc"
@@ -55,7 +57,7 @@ int main(void)
     int dt, cc;
     for (int way = 1; way >= -1; way -= 2) { /* as heard, and turned over: radios off to the other side */
         int lost = 0, fixed = 0, wrong = 0;
-        for (int r = 0; r < 4; r++) {
+        for (int r = 0; r < NREQ; r++) {
             CHECK(rdof_t3rf_pdu_burst(RDOF_DT_CSBK, REQ[r], CC, RDOF_FAMILY_MS, b) && rdof_t3hat_repair(b, pdu) &&
                       !memcmp(pdu, REQ[r], 10),
                   "request %d undamaged", r);
@@ -88,7 +90,7 @@ int main(void)
     /* noise, and requests with half their symbols wrong */
     int noise = 0;
     for (int i = 0; i < 6000; i++) {
-        const uint8_t *q = REQ[rnd(4)];
+        const uint8_t *q = REQ[rnd(NREQ)];
         rdof_t3rf_pdu_burst(RDOF_DT_CSBK, q, CC, RDOF_FAMILY_MS, b);
         for (int d = 0; d < 132; d++)
             if (payload(d) && ((i & 1) || rnd(2)))

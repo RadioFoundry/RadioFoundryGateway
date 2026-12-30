@@ -384,8 +384,9 @@ the requests: 17% damaged so, and 6% the modem never reported.
 
 With no receiver, a CSBK on the control slot whose BPTC or CRC fails is decoded a second time (`t3soft.rs`), if its
 sync, slot type and color code are good. That decoder weighs each bit by its place in the burst and by the level its
-symbol was read as, first for a radio above the modem's frequency, then for one below. It gives out only a C_RAND or a
-C_ACKU with the standard header (LB 1, PF 0, FID 0) whose CRC is right. The site then gets the burst as it was sent.
+symbol was read as, first for a radio above the modem's frequency, then for one below. It gives out only a C_RAND, a
+C_ACKU or a BS_Dwn_Act (the wake of a sleeping TSCC, 3.10) with the standard header (LB 1, PF 0, FID 0) whose CRC is
+right. The site then gets the burst as it was sent.
 
 - A burst the usual decoder reads is never touched.
 - On that board it repaired 135 of 153 damaged requests, each as a receiver beside the modem heard it. It can't help
@@ -552,8 +553,8 @@ Both are for measuring, not left on.
   and +8 ppm; a modem silent for 2 s. `t3ctltests`: a short LC from 1 slot early to 3 late, each page and group grant
   still inside the sleeping radio's own wake frame. `alone_each_cycle_has_a_short_lc`: whatever slot it places on and
   whatever slots a stalled host skips, no cycle carries a short LC over 3 slots old, and one is Null only where 3.7 says.
-- `host-tests/test_t3soft.c` (ctest `rdof_t3soft_tests`): requests with the symbol errors of real bursts, as heard and
-  turned over, repaired; other control blocks and noise not taken for a request. `t3soft::tests`: each code's decoder
+- `host-tests/test_t3soft.c` (ctest `rdof_t3soft_tests`): requests (BS_Dwn_Act among them) with the symbol errors of
+  real bursts, as heard and turned over, repaired; other control blocks and noise not taken for a request. `t3soft::tests`: each code's decoder
   against every codeword.
 - `host-tests/e2e_t3_hat_faults.sh` (ctest `rdofradio_e2e_t3_hat_faults`): the modem started over, silent for 5 s, and
   its port gone, each in the middle of a group call; the next call goes through, or `rdofradio` ends with an error.

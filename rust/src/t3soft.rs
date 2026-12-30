@@ -8,12 +8,13 @@
 //! was read as: first as if levels were read too high, then too low. Rows and columns take turns (max-log, each
 //! code's 16 states), and the CRC decides. How likely each error is was measured on one hotspot board and two radios.
 //!
-//! Only C_RAND and C_ACKU come out: a radio's request and its answer, all a site on a modem alone waits for in a
-//! CSBK. A block that isn't one of them was not repaired, whatever its CRC says.
+//! Only C_RAND, C_ACKU and BS_Dwn_Act come out: a radio's request, its answer and its wake of a sleeping TSCC, all a
+//! site on a modem alone waits for in a CSBK. A block that isn't one of them was not repaired, whatever its CRC says.
 //!
 //! No I/O, no allocation, no C, integers only.
 
 use crate::t3pdu::{OP_ACKU, OP_RAND};
+use crate::t3site::OP_BS_DWN_ACT;
 
 const BITS: usize = 196;
 const DIBITS: usize = 132;
@@ -170,7 +171,7 @@ pub fn repair(burst: &[u8; 33]) -> Option<[u8; 10]> {
         let b = block(burst, low)?;
         let good = crc16(&b[..10]) ^ 0xA5A5 == u16::from_be_bytes([b[10], b[11]]);
         // LB 1, PF 0, FID 0
-        let known = [OP_RAND, OP_ACKU].iter().any(|&op| b[0] == 0x80 | op) && b[1] == 0;
+        let known = [OP_RAND, OP_ACKU, OP_BS_DWN_ACT].iter().any(|&op| b[0] == 0x80 | op) && b[1] == 0;
         (good && known).then(|| core::array::from_fn(|i| b[i]))
     })
 }

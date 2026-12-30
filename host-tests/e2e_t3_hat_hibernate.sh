@@ -6,7 +6,8 @@
 # hears. An air MS's BS_Dwn_Act, heard with no slot grid, wakes it; the modem keys, the site places its slots anew
 # and the call goes on; idle again, it sleeps. With a CW ID: one after the site last transmitted, none while it
 # sleeps with nothing sent, none at a wake before the waking MS's call, and one lost while asleep tried again. A
-# modem that starts over while the site sleeps is noticed and set up again, and still wakes it.
+# modem that starts over while the site sleeps is noticed and set up again, and still wakes it. Radios above the
+# modem's frequency: their BS_Dwn_Act, misheard, repaired (3.8) and the TSCC woken.
 #
 #   sh host-tests/e2e_t3_hat_hibernate.sh <dir with rdofradio>
 set -u
@@ -44,12 +45,13 @@ run site.json script 32 log &
 run site2.json script2 40 log2 &
 RDOF_SIM_HAT="restart=10" run site.json script3 36 log3 &
 RDOF_SIM_HAT="cwlost=7" run site3.json none 24 log4 &
+RDOF_SIM_HAT="offtune=1" run site.json script 32 log5 &
 wait
 fail=0
 check() {
     grep -q "$2" "$D/$1" || { echo "FAIL ($1): $3"; fail=1; }
 }
-for l in log log2 log3; do
+for l in log log2 log3 log5; do
     check $l "air MS 1000001: idle, registered" "1000001 registers"
     check $l "TSCC hibernating: no inbound for 3 s" "the TSCC hibernates"
     check $l "carrier 1 (modem): unkeyed, the TSCC hibernates" "the site stops writing"
@@ -64,7 +66,7 @@ for l in log log2 log3; do
     k=$(sed -n 's/^sim-hat: \([0-9]*\) key-ups, \([0-9]*\) unkeys.*/\1 \2/p' "$D/$l")
     set -- $k
     [ "${1:-0}" -ge 2 ] && [ "${2:-0}" -ge 2 ] || { echo "FAIL ($l): the modem keyed ${1:-?} times, unkeyed ${2:-?}"; fail=1; }
-    if [ $l != log3 ] && grep -q "off the air for\|likely not transmitting" "$D/$l"; then
+    if [ $l != log3 ] && [ $l != log5 ] && grep -q "off the air for\|likely not transmitting" "$D/$l"; then
         echo "FAIL ($l): asleep taken for a modem gone down"; fail=1
     fi
 done
@@ -83,4 +85,4 @@ sed -n "/the modem didn't key for it/,\$p" "$D/log4" > "$D/after"
 grep -q "tier3: CW ID N0CALL" "$D/after" && ! grep -q "keying, the TSCC awake" "$D/after" ||
     { echo "FAIL (log4): the lost ID not tried again while asleep"; fail=1; }
 [ $fail = 0 ] && echo "hibernating TSCC on a modem: all passed" ||
-    { for l in log log2 log3 log4; do echo "== $l"; grep "air MS 100000[12]: \|TSCC\|carrier 1 (modem): [a-z]\|CW ID\|exited" "$D/$l" | head -40; done; exit 1; }
+    { for l in log log2 log3 log4 log5; do echo "== $l"; grep "air MS 100000[12]: \|TSCC\|carrier 1 (modem): [a-z]\|CW ID\|exited" "$D/$l" | head -40; done; exit 1; }
