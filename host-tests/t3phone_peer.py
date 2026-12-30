@@ -21,7 +21,7 @@ host as its SIP server (user and password as given, default site1 / secret, doma
 fake vocoder, HOST:BASE_PORT+3.
 
 --control PORT: a line for HIL tests (SECONDS 0: until stopped). No calls of its own; calls stay up until a bye, the
-site's BYE or CANCEL. Each request is a JSON object in a UDP datagram to PORT, the answer one back:
+site's BYE or CANCEL, or with --idle S, S seconds with no speech from the site. Each request is a JSON object in a UDP datagram to PORT, the answer one back:
 
   {"op": "call", "to": "1000001", "cli": "5550100"}   a call from the line to an MS (cli: the From user part,
                                                        omitted: "anonymous", no caller's number)
@@ -63,10 +63,12 @@ ap.add_argument("--site")
 ap.add_argument("--user", default="site1")
 ap.add_argument("--password", default="secret")
 ap.add_argument("--control", type=int, default=0)
+ap.add_argument("--idle", type=float, default=0)
 A = ap.parse_args()
 BASE, SITE_SIP = int(A.base), int(A.site_sip)
 SECS, IN_AT, OD_AT = (A.secs or math.inf), A.in_at, A.od_at
 CONTROL = A.control
+IDLE = A.idle if CONTROL else 0
 if CONTROL:
     IN_AT = OD_AT = math.inf
 LOSE_EVERY = int(os.environ.get("RDOF_PEER_LOSE_EVERY", "0"))  # every this many encode answers lost: 0 none
@@ -448,9 +450,10 @@ def on_rtp(d, src):
                 c["voice"] += 1
             if echo and (d[1] & 0x7F) in (0, 8) and len(c["echo"]) < 50:
                 c["echo"].append((d[1] & 0x7F, d[12:]))
-            if parrot and (d[1] & 0x7F) in (0, 8) and speech(d[1] & 0x7F, d[12:]) and len(c["rec"]) < PARROT_MAX:
-                c["rec"].append((d[1] & 0x7F, d[12:]))
+            if (d[1] & 0x7F) in (0, 8) and speech(d[1] & 0x7F, d[12:]):
                 c["spoke_at"] = now()
+                if parrot and len(c["rec"]) < PARROT_MAX:
+                    c["rec"].append((d[1] & 0x7F, d[12:]))
 
 
 PARROT_MAX = 3000  # 60 s of 20 ms packets
@@ -540,6 +543,12 @@ while now() < SECS:
                     if not c["dtmf"]:
                         say("%s: dialed by events" % name)
                 continue
+            if IDLE and c["state"] == "up":
+                c["spoke_at"] = c["spoke_at"] or t
+                if t - c["spoke_at"] > IDLE:
+                    say("%s: %g s without speech" % (name, IDLE))
+                    control({"op": "bye", "call": name})
+                    continue
             if t < c["until"]:
                 quiet = (c["pt"], bytes([0xD5 if c["pt"] == 8 else 0xFF]) * 160)
                 if parrot:
