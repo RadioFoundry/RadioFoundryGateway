@@ -143,6 +143,12 @@ void rdof_t3unit_rx(rdof_t3unit_t *u, int c, int64_t k, const rdof_burst_t *b, i
  * hibernates, tier3.md 3.12, and its other slot is idle). While it is down, run the controller on the wall clock
  * (rdof_t3unit_run) and key the carrier again when this turns false. */
 bool rdof_t3unit_carrier_off(rdof_t3unit_t *u, int c);
+/* Carrier c keying again after it was off, nothing on the air yet (a modem placing its slots anew): the TSCC sends
+ * only Alohas until rdof_t3unit_carrier_keyed. */
+void rdof_t3unit_carrier_keying(rdof_t3unit_t *u, int c);
+/* Carrier c keyed again from slot k after it was off: a TSCC the site woke itself sends its lead of Alohas (360 ms)
+ * from there, however long the front end took to key. Call it before asking for slot k. */
+void rdof_t3unit_carrier_keyed(rdof_t3unit_t *u, int c, int64_t k);
 /* A burst heard on carrier c's inbound while its slot can't be numbered (the carrier down): a good CSBK of the
  * site's color code wakes a hibernating TSCC. True: it woke. */
 bool rdof_t3unit_rx_wake(rdof_t3unit_t *u, int c, const rdof_burst_t *b);

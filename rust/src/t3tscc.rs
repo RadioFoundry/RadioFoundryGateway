@@ -121,7 +121,9 @@ pub(super) struct TsccState {
     quiet_k: i64,    // goes quiet at this slot, once the notices are out
     last_in_ms: i64, // the last good inbound block or voice
     wakes: u32,
-    lead_k: i64, // woken by the site itself: only Alohas before this slot
+    lead_k: i64,     // woken by the site itself: only Alohas before this slot
+    self_woke: bool, // and its carrier not keyed again yet (carrier_keyed)
+    keying: bool,    // its carrier keying after a sleep, nothing on the air yet: only Alohas (carrier_keying)
 }
 
 impl Site {
@@ -222,6 +224,7 @@ impl Site {
             if busy {
                 self.tscc_heard(); // something to send: awake again, the outbound up before it goes
                 self.tscc.lead_k = self.k + WAKE_LEAD_K;
+                self.tscc.self_woke = true;
             }
             return self.tscc.hibernating;
         }
@@ -243,14 +246,32 @@ impl Site {
         if self.k >= self.tscc.quiet_k {
             self.tscc.hibernating = true;
             self.tscc.notices = 0;
+            self.tscc.self_woke = false;
+            self.tscc.keying = false;
             self.log(format_args!("TSCC hibernating: no inbound for {} s", t / 1000));
         }
         self.tscc.hibernating
     }
 
-    /// Whether the TSCC sends only Alohas in this slot: the lead after the site woke it.
+    /// The TSCC's carrier keying after a sleep, nothing on the air yet (an MMDVM modem places its slots anew): only
+    /// Alohas until carrier_keyed, so nothing else goes to a carrier that isn't up.
+    pub fn carrier_keying(&mut self) {
+        self.tscc.keying = true;
+    }
+
+    /// The TSCC's carrier keyed again from slot k after a sleep. Woken by the site itself, the lead runs from there: a
+    /// front end that takes a while to key would have sent none of it.
+    pub fn carrier_keyed(&mut self, k: i64) {
+        self.tscc.keying = false;
+        if self.tscc.self_woke {
+            self.tscc.self_woke = false;
+            self.tscc.lead_k = self.tscc.lead_k.max(k + WAKE_LEAD_K);
+        }
+    }
+
+    /// Whether the TSCC sends only Alohas in this slot: the lead after the site woke it, or its carrier still keying.
     pub(super) fn wake_lead(&self) -> bool {
-        self.k < self.tscc.lead_k
+        self.tscc.keying || self.k < self.tscc.lead_k
     }
 
     /// Whether the TSCC hibernates now, and how often it was woken.

@@ -35,8 +35,9 @@ The standard doesn't say:
   C_SYS_Parms in the CACH.
 - Any good inbound block wakes it, BS_Dwn_Act included, and so does anything the site has to send: a call from the
   network, a status, a page.
-- Asleep, the TSCC's carrier is unkeyed when nothing else uses it, on an SDR or a split TX half (tier3.md 3.12). A
-  payload call on the carrier's other slot keeps it keyed, with idle bursts on the TSCC's slot.
+- Asleep, the TSCC's carrier is unkeyed when nothing else uses it, on every front end: an SDR, a split TX half or an
+  MMDVM modem (tier3.md 3.12). A payload call on the carrier's other slot keeps it keyed, with idle bursts on the
+  TSCC's slot.
 - Unkeyed, the site can't tell which slot an inbound burst came in, so a burst heard then only wakes the TSCC: a
   good CSBK of the site's color code does. The radio sends its request again once it hears the TSCC.
 - Awake again, the carrier keys on the site's slot grid. Woken by the site itself, the TSCC sends 6 Alohas (360 ms)
@@ -63,8 +64,12 @@ while something else keeps it awake.
 ## 4. Costs
 
 - **Setup time.** The first request after the TSCC sleeps waits for the wake: BS_Dwn_Act, the carrier keying, the
-  lead of Alohas, then the request. Not measured yet; expect several hundred milliseconds to about a second more than
-  on an awake TSCC.
+  first Alohas, then the request. Not measured on air yet; expect several hundred milliseconds more than on an awake
+  TSCC on an SDR. An MMDVM modem places its slots anew at each key-up, up to 2 s more (tier3-hat.md 3.10).
+- **Hearing while asleep, on an MMDVM modem.** The site counts on the modem reporting what it hears with its
+  transmitter stopped. Not measured yet (tier3-hat.md 2.3); a modem that doesn't would only wake for the site's own
+  sends.
+- **The CW ID.** On a modem, an ID goes after the site last transmitted, none while it sleeps with nothing sent.
 - **Nothing broadcast while asleep.** No Aloha, no system parameters, no time, no neighbor list. A radio can't tell
   whether it's in range, and its signal meter has nothing to show.
 - **Calls to the site.** The site wakes itself for a call from the network or another radio, so a radio that stayed

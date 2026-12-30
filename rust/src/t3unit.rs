@@ -2744,6 +2744,24 @@ pub unsafe extern "C" fn rdof_t3unit_carrier_off(u: *mut Unit, c: c_int) -> bool
     !rdof_t3rf_carrier_busy(&*rf(u), c)
 }
 
+/// Carrier c keying again after it was off (rdof_t3unit_carrier_off), nothing on the air yet: the TSCC sends only
+/// Alohas until rdof_t3unit_carrier_keyed.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_keying(u: *mut Unit, c: c_int) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_keying();
+    }
+}
+
+/// Carrier c keyed again from slot k after it was off (rdof_t3unit_carrier_off): a TSCC that the site woke itself
+/// sends its lead of Alohas from there.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_keyed(u: *mut Unit, c: c_int, k: i64) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_keyed(k);
+    }
+}
+
 /// A burst heard on carrier c's inbound while its front end can't number its slot (the carrier down): a good CSBK
 /// of ours wakes a hibernating TSCC (a BS_Dwn_Act, 361-4 6.1.1.2, or a random access, 6.2). Nothing else is taken
 /// from it; the MS sends again once it hears the TSCC. True: it woke the TSCC.

@@ -517,14 +517,18 @@ Each slot's output says whether the TSCC sleeps (`rdof_t3_slot_out_t.asleep`). C
 the carrier's other slot is idle (`rdof_t3unit_carrier_off`), and keys again when the controller has something for
 it:
 
-- **SDR.** The modem lets its key go; the controller runs on the wall clock meanwhile. Unkeyed, the modem can't
+- **SDR.** The modem lets its key go; the controller and the air MSs run on the wall clock meanwhile. Unkeyed, the modem can't
   number an inbound slot past its 1 s tail (repeater.md R2.6), so a burst heard then goes to
   `rdof_t3unit_rx_wake`: a good CSBK of the site's color code wakes the TSCC, and nothing else is taken from it (the
   MS sends its access again once it hears C_ALOHA). Keyed again, the modem snaps to the slot grid as at the start;
   off the grid, its slots start anew.
 - **Split TX half.** `DMR_START 0` while the carrier sleeps, `DMR_START 1` on wake, as for a payload carrier; the
   RX half numbers its slots from UTC, keyed or not.
-- **MMDVM modem** ([tier3-hat.md](tier3-hat.md)): the site keeps it keyed with idle bursts while the TSCC sleeps.
+- **MMDVM modem.** The site stops writing and sends `DMR_START 0` (polled, the modem would hold its key on its own
+  idle fill); it keeps polling, so the modem stays in DMR and reports what it hears, which goes to the wake check.
+  Awake, a write keys it and the site places its slots anew, up to 2 s alone; the TSCC sends only Alohas meanwhile
+  (`rdof_t3unit_carrier_keying`), and its lead starts at the first slot written (`rdof_t3unit_carrier_keyed`).
+  [tier3-hat.md](tier3-hat.md) 3.10.
 
 Limits and trade-offs, roaming among them: [tier3-hibernate.md](tier3-hibernate.md).
 

@@ -213,6 +213,8 @@ depth and the key-up are in H8-H12.
   turn-on (the first CACH after a key-up).
 - **The inbound tag** (E8): "it heard N inbound: N in the receiver's timeslot, N in the other" and the range "after
   its end" during calls; the share in the other timeslot shows where the tag moves against the receiver's slots.
+- **Hearing while unkeyed** (3.10): that the modem in DMR, its transmitter stopped by `DMR_START 0`, still reports
+  the inbound (a BS_Dwn_Act), and how it tags it; and how long the key-up and placing take after a wake.
 - **The clock**: "its clock X ppm" over hours, against the RF offset (H7, E9).
 
 ## 3. The design
@@ -419,6 +421,27 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
 - A call that starts or runs on past the due time delays the ID. The longest delay is the call timer and its hang. To
   identify within 10 minutes, set `cwid_every_s` lower by that much, or set `cwid_early_s`.
 - Only the site on an MMDVM modem sends a CW ID. A site on the SDR or on split halves with `cwid` set doesn't start.
+- While the TSCC hibernates (3.10), an ID is due only if the carrier sent something since the last one: one goes
+  after the site last transmitted, none while it sleeps with nothing sent.
+
+### 3.10 The TSCC's sleep
+
+With `services.hibernate_s` (tier3.md 3.12), the TSCC hibernates when idle. The modem alone keeps its key on its own
+idle fill as long as it's polled (H1), so the site stops it:
+
+- **Asleep.** Placed and with nothing for the carrier (the TSCC asleep, TS2 idle), the site stops writing and sends
+  `DMR_START 0`. The modem plays out what it took and unkeys. The site still polls `GET_STATUS`, so the modem stays
+  in DMR and its watchdog doesn't fire; an unkeyed status then isn't a modem gone down (3.7). The controller runs on
+  the wall clock.
+- **The inbound asleep.** With no grid, a burst the modem reports (or the receiver hears) has no trunk slot. It goes
+  to the wake check only (`rdof_t3unit_rx_wake`): a good CSBK of the site's color code wakes the TSCC.
+- **Awake.** The next write keys the modem, and the site places its slots anew as after any key-up (3.4, 3.7: within
+  2 s alone). The controller runs on the wall clock until then and sends only Alohas (`rdof_t3unit_carrier_keying`),
+  so no grant goes to a carrier that isn't up. Woken by the site itself, the TSCC's lead of Alohas starts at the
+  first slot written (`rdof_t3unit_carrier_keyed`), not at the wake.
+
+A radio waits longer for the TSCC after its BS_Dwn_Act on the modem than on an SDR: the placing, up to 2 s, comes
+before the first Aloha. Section 2.3 lists what's still to measure.
 
 ## 4. The simulated modem
 
