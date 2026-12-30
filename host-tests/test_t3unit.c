@@ -1811,6 +1811,35 @@ int main(void)
         free(X.ms);
     }
 
+    /* A logged in to a master too (tier3.md 5.11): a setup the router took to B is B's to answer, however long B's
+       MS takes, and the master never gets it; one nobody on the MQTT network answers goes to the master in time, and
+       with the MQTT network down, at once */
+    {
+        rdof_t3unit_bm(A.u, 999000301, true, false, 6, 900, false);
+        rdof_t3unit_bm_link(A.u, true);
+        rdof_t3unit_bm_mqtt_link(A.u, true);
+        rdof_t3ms_answer(Bs.ms[0], RDOF_T3MS_ANSWER_SILENT, 0);
+        const uint32_t grants = ms_status(&A, 1).grants, failed = ms_status(&A, 1).calls_failed;
+        rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_PRIVATE, 3100101, 1500, 0, T0 + K * 30);
+        run(8000);
+        rdof_t3ms_status_t c = ms_status(&A, 1);
+        CHECK(ms_status(&Bs, 0).ahoys > 0, "B asked its MS");
+        CHECK(c.grants == grants && c.calls_failed == failed + 1 && c.last_reason == 0x25 /* MSaway_Refused */,
+              "no answer at B: A's caller refused, never granted (grants %u, failed %u, reason 0x%02x)",
+              c.grants - grants, c.calls_failed - failed, c.last_reason);
+        rdof_t3ms_answer(Bs.ms[0], RDOF_T3MS_ANSWER_ACCEPT, 0);
+        rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_PRIVATE, 3100999, 1500, 0, T0 + K * 30);
+        run(8000);
+        CHECK(ms_status(&A, 1).grants > c.grants, "an ID nobody here answers for: the master's call");
+        rdof_t3unit_bm_mqtt_link(A.u, false);
+        const uint32_t g = ms_status(&A, 1).grants;
+        rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_PRIVATE, 3100998, 1500, 0, T0 + K * 30);
+        run(1500);
+        CHECK(ms_status(&A, 1).grants > g, "the MQTT network down: the master's call at once");
+        run(6000);
+        rdof_t3unit_bm_link(A.u, false);
+    }
+
     site_close(&A);
     site_close(&Bs);
     for (int i = 0; i < B.nret; i++)

@@ -13,7 +13,11 @@
 //!   granted as a network call; a private call to a radio registered here as an implicit setup. A call that comes
 //!   on the MQTT network too (the same source and destination) plays once: whichever came first.
 //! - Private calls: a setup for an ID not at the site is answered (accepted) for the master, at once with no MQTT
-//!   network; with one, after SETUP_WAIT_MS unless a site there answered first (its not-found doesn't count).
+//!   network or while it's down; with one, only when nothing there takes it: on a not-found (the router's, at once,
+//!   for an ID it can't place), or when no answer came just before the caller's setup_s ends. A site the router took
+//!   it to answers within its C_AHOY tries (ahoy_tries times ahoy_every_s) however its MS answers: the call is its
+//!   (one held past setup_s for a power-saving MS or a lent composite TSCC is the master's: the site gives up on it).
+//!   A router that floods setups instead lets any gateway's not-found through, which this can't tell from its own.
 //! - Talkgroups (activate): the master carries a talkgroup to a login dynamically, once it is keyed there. So when a
 //!   radio registers to a talkgroup in wide_tg that isn't on the login yet, the site keys it: voice headers and a
 //!   terminator, no voice, from a radio registered to it (radio_src: the master takes a radio's call, not the
@@ -38,8 +42,9 @@ pub const BM_STATICS: usize = 64;
 const STATICS_HOLD_MS: i64 = 25_000;
 /// A slot with nothing up or down for this long is free.
 const SLOT_QUIET_MS: i64 = 1000;
-/// With an MQTT network too: how long a private call's setup waits for a site there before the master is called.
-const SETUP_WAIT_MS: i64 = 1500;
+/// With an MQTT network too: a setup no site there answered goes to the master this long before the caller's setup_s
+/// ends (half of setup_s at most), so the master's accept beats the site's own timer.
+const SETUP_MARGIN_MS: i64 = 1000;
 /// The master's own dynamic timer (BrandMeister's default): a talkgroup heard down within it is on the login.
 const DYNAMIC_MS: i64 = 900_000;
 /// The master answers a TG 4000 key-up with a private call from 4000 to its source ("unlinked") within this.
@@ -54,7 +59,10 @@ const UNLINK_TG: u32 = 4000;
 const LOCAL_TG: u32 = 9;
 const ANNOUNCED: usize = 32;
 const ANNOUNCE_Q: usize = 8;
-const WAITS: usize = 4;
+/// Setups waiting for the MQTT network: one per call the site can have pending (voice, and packet data's own).
+const WAITS: usize = t3::PENDING + t3::PDS;
+/// Packet data calls the master took, kept for their messages: one per data call the site can have.
+const DATA_OKS: usize = t3::PDS;
 const HEADS: usize = 3;
 const KEY_BURSTS: usize = 3; // 2 headers, the terminator
 const DATA_OK_MS: i64 = 30_000; // a data call the master took: its message goes up within this
@@ -154,6 +162,7 @@ pub struct Bm {
     pub on: bool,
     pub up: bool,
     pub mqtt: bool, // the site has an MQTT network too
+    mqtt_link: bool, // and it's connected now: a setup waits for it only then
     pub activate: bool,
     pub renew_ms: i64,
     pub announce: bool, // a radio that registers here is keyed on TG 9 so the master routes its private calls here
@@ -181,7 +190,7 @@ pub struct Bm {
     ch_held: [bool; CHANNELS], // a channel's call held back while the statics are read (said once)
     pub tgs: [BmTg; BM_TGS],
     waits: [Wait; WAITS],
-    data_ok: [(u32, u32, i64); WAITS], // packet data calls the master took: (caller, called, until)
+    data_ok: [(u32, u32, i64); DATA_OKS], // packet data calls the master took: (caller, called, until)
     data: DataUp,
     data_q: [DataWait; DATA_WAITS],
     key: KeyUp,
@@ -587,13 +596,27 @@ pub unsafe fn bm_setup_out(u: *mut Unit, e: &Event) {
     if denied(u, NET_BM, false, e.dst) {
         return; // the site's rules keep calls to it off the master
     }
-    // the MQTT network asked first, unless the rules keep the call off it
-    let due = (*u).now_ms + if b.mqtt && !denied(u, NET_MQTT, false, e.dst) { SETUP_WAIT_MS } else { 0 };
+    // the MQTT network asked first, unless the rules keep the call off it: a call a site there takes isn't the master's
+    let wait = if b.mqtt && b.mqtt_link && !denied(u, NET_MQTT, false, e.dst) {
+        let setup = i64::from((*(*u).site).cfg().setup_ms);
+        setup - SETUP_MARGIN_MS.min(setup / 2)
+    } else {
+        0
+    };
+    let due = (*u).now_ms + wait;
     let flags = e.flags & t3::SETUP_F_DATA;
     let w = Wait { used: true, stream: e.stream, src: e.src, dst: e.dst, svc: e.svc, flags, due_ms: due };
-    match b.waits.iter().position(|w| !w.used) {
-        Some(i) => b.waits[i] = w,
-        None => b.waits[0] = w,
+    // full: the soonest due goes to the master now rather than being lost; its answer's drain may take the slot
+    // freed for another setup, so look again
+    loop {
+        let b = &mut *bm(u);
+        if let Some(i) = b.waits.iter().position(|w| !w.used) {
+            b.waits[i] = w;
+            return;
+        }
+        let i = (0..WAITS).min_by_key(|&i| b.waits[i].due_ms).unwrap_or(0);
+        b.waits[i].due_ms = (*u).now_ms;
+        waits_due(u);
     }
 }
 
@@ -635,7 +658,9 @@ unsafe fn waits_due(u: *mut Unit) {
         });
         if w.flags != 0 {
             let b = &mut *bm(u);
-            let i = b.data_ok.iter().position(|d| d.2 < (*u).now_ms).unwrap_or(0);
+            let now = (*u).now_ms;
+            let left = |i: usize| if b.data_ok[i].2 < now { i64::MIN } else { b.data_ok[i].2 };
+            let i = (0..DATA_OKS).min_by_key(|&i| left(i)).unwrap_or(0);
             b.data_ok[i] = (w.src, w.dst, (*u).now_ms + DATA_OK_MS);
         }
         let m = Setup {
@@ -1083,7 +1108,7 @@ pub unsafe extern "C" fn rdof_t3unit_bm_link(u: *mut Unit, up: bool) {
     b.ch_slot = [0; CHANNELS];
     b.ch_held = [false; CHANNELS];
     b.waits = [Wait::default(); WAITS];
-    b.data_ok = [(0, 0, 0); WAITS];
+    b.data_ok = [(0, 0, 0); DATA_OKS];
     b.data.on = false;
     b.data_q.iter_mut().for_each(|w| w.used = false);
     b.announced = [(0, 0); ANNOUNCED];
@@ -1367,6 +1392,20 @@ pub unsafe extern "C" fn rdof_t3unit_bm(
 ) {
     bm_init(u, peer_id, mqtt, activate, renew_s, unlink_s);
     (*bm(u)).announce = announce;
+}
+
+/// The site's MQTT network connected or lost: while it's down, the master answers setups at once, those waiting too.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_bm_mqtt_link(u: *mut Unit, up: bool) {
+    let b = &mut *bm(u);
+    b.mqtt_link = up;
+    if !up {
+        let now = (*u).now_ms;
+        for w in b.waits.iter_mut().filter(|w| w.used) {
+            w.due_ms = w.due_ms.min(now);
+        }
+        waits_due(u);
+    }
 }
 
 /// {"up", "calls_up", ...,"tgs": [{"tg", "slot", "keyed_s", "heard_s"}]}: the status page's brandmeister part.

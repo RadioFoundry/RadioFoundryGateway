@@ -198,6 +198,8 @@ void rdof_t3unit_phone_stop(rdof_t3unit_t *u);
 bool rdof_t3unit_phone_idle(rdof_t3unit_t *u);
 /* The login came up (logged in) or went down. Call rdof_t3unit_link too with whether any network is up. */
 void rdof_t3unit_bm_link(rdof_t3unit_t *u, bool up);
+/* The site's MQTT network connected or lost: a private call's setup waits for a site there only while it's up. */
+void rdof_t3unit_bm_mqtt_link(rdof_t3unit_t *u, bool up);
 /* A DMRD packet from the master (HBlink's form). */
 void rdof_t3unit_bm_dmrd(rdof_t3unit_t *u, const uint8_t *pkt, size_t len);
 /* The login's status: {"up", counters, "tgs": [{"tg", "slot", "keyed_s", "heard_s"}]}. */
