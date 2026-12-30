@@ -1505,6 +1505,15 @@ slot"; 6.6.1.6.1; 6.6.2.1 c: "the corresponding full duplex gateways"). What it 
   server, a far phone and a fake vocoder on this host. The site registers (digest), MS 1000001 dials 5550123
   (challenged, ringing, answered, voice both ways, BYE), the line calls MS 1000002 by number, then the site's own
   number and dials 1000001 by RFC 4733 events.
+- `rdofradio_e2e_t3_phone_ctl` (`host-tests/e2e_t3_phone_ctl.sh`): the peer's `--control` line. The line calls MS
+  1000002 with a caller's number, plays the site's audio back (echo) and hangs up; a call is cancelled while it
+  rings (487); the status names the number an MS dialed.
+
+A HIL test with no SIP server uses the same peer as the site's line: `t3phone_peer.py BASE SITE_SIP_PORT 0 0 0 --host
+<this host> --site <the site> --control PORT`, the site's `phone` block naming this host (SIP at BASE, user
+`site1`, password `secret`, the fake vocoder at BASE+3, or a real one). The test calls it over UDP (the file's
+header): a call to an MS, cancel, bye, echo and status. The fake vocoder's speech is one fixed frame: the path
+both ways, not the sound.
 
 ### 3.24 The site's parrot
 
