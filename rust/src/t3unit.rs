@@ -2762,6 +2762,15 @@ pub unsafe extern "C" fn rdof_t3unit_carrier_keyed(u: *mut Unit, c: c_int, k: i6
     }
 }
 
+/// Carrier c off the air, or back (dark false), while its TSCC is awake: a pause or a front end placing its slots. A
+/// TSCC doesn't go to sleep while its carrier is dark, so its Hibernating_Flag notices are heard first.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_dark(u: *mut Unit, c: c_int, dark: bool) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_dark(dark);
+    }
+}
+
 /// A burst heard on carrier c's inbound while its front end can't number its slot (the carrier down): a good CSBK
 /// of ours wakes a hibernating TSCC (a BS_Dwn_Act, 361-4 6.1.1.2, or a random access, 6.2). Nothing else is taken
 /// from it; the MS sends again once it hears the TSCC. True: it woke the TSCC.

@@ -149,6 +149,9 @@ void rdof_t3unit_carrier_keying(rdof_t3unit_t *u, int c);
 /* Carrier c keyed again from slot k after it was off: a TSCC the site woke itself sends its lead of Alohas (360 ms)
  * from there, however long the front end took to key. Call it before asking for slot k. */
 void rdof_t3unit_carrier_keyed(rdof_t3unit_t *u, int c, int64_t k);
+/* Carrier c off the air, or back (dark false), while its TSCC is awake: a pause or a front end placing its slots. A
+ * TSCC doesn't go to sleep while its carrier is dark, so its Hibernating_Flag notices are heard first. */
+void rdof_t3unit_carrier_dark(rdof_t3unit_t *u, int c, bool dark);
 /* A burst heard on carrier c's inbound while its slot can't be numbered (the carrier down): a good CSBK of the
  * site's color code wakes a hibernating TSCC. True: it woke. */
 bool rdof_t3unit_rx_wake(rdof_t3unit_t *u, int c, const rdof_burst_t *b);

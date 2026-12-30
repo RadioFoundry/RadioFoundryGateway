@@ -124,6 +124,7 @@ pub(super) struct TsccState {
     lead_k: i64,     // woken by the site itself: only Alohas before this slot
     self_woke: bool, // and its carrier not keyed again yet (carrier_keyed)
     keying: bool,    // its carrier keying after a sleep, nothing on the air yet: only Alohas (carrier_keying)
+    dark: bool,      // its carrier off the air for another reason (carrier_dark): no countdown to the sleep
 }
 
 impl Site {
@@ -228,7 +229,8 @@ impl Site {
             }
             return self.tscc.hibernating;
         }
-        if busy || self.now - self.tscc.last_in_ms < t {
+        // dark, the notices would go unheard: the MSs would take the quiet for a TSCC gone and hunt (6.3.3.1 c)
+        if busy || self.tscc.dark || self.now - self.tscc.last_in_ms < t {
             self.tscc.notices = 0;
             return false;
         }
@@ -267,6 +269,16 @@ impl Site {
             self.tscc.self_woke = false;
             self.tscc.lead_k = self.tscc.lead_k.max(k + WAKE_LEAD_K);
         }
+    }
+
+    /// The TSCC's carrier off the air (or its slots not yet placed) while the TSCC is awake: a pause, a CW ID, a front
+    /// end set up again. Meanwhile it doesn't go to sleep; back, it stays awake T_BS_Inactive again, for the MSs that
+    /// lost it meanwhile to find it, and then sends its notices first.
+    pub fn carrier_dark(&mut self, dark: bool) {
+        if self.tscc.dark && !dark {
+            self.tscc.last_in_ms = self.now;
+        }
+        self.tscc.dark = dark;
     }
 
     /// Whether the TSCC sends only Alohas in this slot: the lead after the site woke it, or its carrier still keying.

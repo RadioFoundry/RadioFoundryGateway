@@ -466,8 +466,8 @@ assumed), change its clock's error as it runs, and have its replies lost, late o
 `SET_FREQ` while keyed leaves it with nothing on the air and its clock 200 ppm off, until a `SET_FREQ` with the
 transmitter off (H15; what clears it is assumed). `RDOF_SIM_HAT="keyed=0"` starts it as another run left it,
 `"dead=S"` stops its transmitter alone, `"restart=S"`, `"mute=S-S"` or `"gone=S"` does the first, silences it or closes
-its port, each that long after `sim-hat` starts. `"held=MS-S"` holds the host up between reading its two clocks, once a
-second from S on.
+its port, each that long after `sim-hat` starts; `"cwlost=S"` loses the next CW ID sent after S. `"held=MS-S"` holds the
+host up between reading its two clocks, once a second from S on.
 
 Not simulated: a bit error on the serial line, a timeslot airing a pair early (H13), how long a real modem takes to
 start over, and the radio side: frequency error, deviation, a weak or colliding inbound burst.
