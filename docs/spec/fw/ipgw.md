@@ -146,13 +146,13 @@ talkgroup. Any other address is off-net. Set `radio_net` to the network the flee
 radios were set up otherwise).
 
 **Off-net traffic and `id`.** A radio sends traffic for addresses outside its own network as a private data call
-to its IP gateway id (RadioFoundry's `ipGatewayId`), the real destination address in the datagram (SAP 4). Set the
-radios' `ipGatewayId` to the gateway's id (the `ipgw` app's `tg` or `pc`), or to **9999999** (`RDOF_IPGW_ANY_GATEWAY`), the id every
-gateway answers: a radio set to it reaches the Internet through whichever gateway hears it, whatever that board's
-own id. NAT takes the datagram whatever the DMR destination is,
-and the reply goes back to the radio's id from the id it sent to (`id`, or 9999999), with the destination its
-12.x.y.z address and the source the Internet peer's. Group data is answered from `id` (or the talkgroup when `id`
-is 0). With NAT on and no routes, this works with the defaults.
+to its IP gateway id (RadioFoundry's `ipGatewayId`), the real destination address in the datagram (SAP 4). The
+radios' default is **IPI** (16776899, `RDOF_IPGW_IPI`), the system's IP gateway (ETSI TS 102 361-4 A.4), on Tier II
+as on Tier III. NAT takes the datagram whatever the DMR destination is, so a radio reaches the Internet through
+whichever gateway hears it: set to IPI, to the gateway's id (the `ipgw` app's `tg` or `pc`), or to 9999999
+(`RDOF_IPGW_ANY_GATEWAY`, what radios were told to use before IPI). The reply goes back to the radio's id from the id
+it sent to, with the destination its 12.x.y.z address and the source the Internet peer's. Group data is answered
+from `id` (or the talkgroup when `id` is 0). With NAT on and no routes, this works with the defaults.
 
 ## 7. ICMP
 
@@ -207,7 +207,7 @@ radio. Datagrams from any other address are counted `down_stranger`; ones that a
 `down_bad_ip`. The rest are counted `down_inbound`. Each one:
 
 - opens the route's flow for that radio when none is open (no socket of its own: the route's is the flow's), from
-  the gateway's `id` (9999999 when 0), and goes down as a reply (§9: TTL less one, the checks, `down_pps`);
+  the gateway's `id` (IPI when 0), and goes down as a reply (§9: TTL less one, the checks, `down_pps`);
 - goes where the radio was last heard (the last `RDOF_IPGW_HEARD` 16 radios are remembered, whatever route they
   used); a radio not heard yet is reached on the transmitter's channel now, with its color code (the roamer's
   channel on a board; the unit's frequency on rdofradio);

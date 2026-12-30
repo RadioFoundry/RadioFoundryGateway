@@ -51,8 +51,8 @@ unsafe extern "C" fn send(ctx: *mut c_void, b: *const RdofNetBurst) {
 
 /// A setup the controller sent (EV_NET_SETUP): true when it's the parrot's, kept off the networks: a voice call to
 /// its ID, accepted at the next tick, or refused busy while it has another MS's call (one at a time: one recording).
-/// Packet data and ambient listening to it go where they would without it (radios send IP data to 9999999, the IP
-/// gateway's any-gateway ID, ipgw.md).
+/// Packet data and ambient listening to it go where they would without it (radios send IP data to IPI, the IP
+/// gateway, ipgw.md).
 pub unsafe fn setup(u: *mut Unit, e: &Event) -> bool {
     if (*u).parrot.id == 0 || e.dst != (*u).parrot.id || e.flags & (t3::SETUP_F_DATA | t3::SETUP_F_ALS) != 0 {
         return false;

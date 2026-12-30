@@ -915,7 +915,7 @@ void rdof_ipgw_from_listen(rdof_ipgw_t *g, int r, uint32_t ip, uint16_t port, co
         key.route = r;
         key.payload = RDOF_IPGW_PAYLOAD_IP;
         key.radio = radio;
-        key.dmr_dst = g->cfg.id ? g->cfg.id : RDOF_IPGW_ANY_GATEWAY; /* replies come from the gateway's id */
+        key.dmr_dst = g->cfg.id ? g->cfg.id : RDOF_IPGW_IPI; /* replies come from the gateway's id */
         key.inner_ip = rdof_ipgw_radio_ip(&g->cfg.radio_net, radio);
         key.peer_ip = rt->ip;
         key.peer_port = (uint16_t)rt->port;
@@ -974,7 +974,7 @@ void rdof_ipgw_from_lan(rdof_ipgw_t *g, const uint8_t *data, size_t len, double 
     /* no flow: a reply's rules, from the gateway's id, where the radio was heard */
     rdof_ipgw_flow_t f = {0};
     f.radio = radio;
-    f.dmr_dst = g->cfg.id ? g->cfg.id : RDOF_IPGW_ANY_GATEWAY;
+    f.dmr_dst = g->cfg.id ? g->cfg.id : RDOF_IPGW_IPI;
     f.inner_ip = rdof_ipgw_radio_ip(&g->cfg.radio_net, radio);
     f.where = where_for(g, radio);
     send_down(g, &f, radio, d, n, now);

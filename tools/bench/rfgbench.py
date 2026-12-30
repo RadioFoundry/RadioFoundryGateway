@@ -2171,7 +2171,7 @@ def main(argv=None) -> int:
     s.add_argument("action", choices=("arm", "disarm", "status"))
     s.add_argument("--freq", type=float, default=None, help="MHz, a transmit frequency of the bench (arm)")
     s.add_argument("--cc", type=int, default=1)
-    s.add_argument("--id", type=int, default=0, help="the DMR id packets to radios come from (0: 9999999)")
+    s.add_argument("--id", type=int, default=0, help="the DMR id packets to radios come from (0: IPI, 16776899)")
     s.add_argument("--mode", choices=("listen", "routed"), default="listen",
                    help="listen: whole datagrams in UDP to --listen; routed: route radio_net to the bench")
     s.add_argument("--hosts", nargs="+", default=None, metavar="NET",

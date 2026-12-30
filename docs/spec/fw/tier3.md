@@ -1525,7 +1525,7 @@ network up; neither it nor its playback is dropped when one goes down: `rdof_t3_
   its frames after the header too, until the channel's next call.
 - The playback is the site's own: no network rule (config-v3.md 8.1) keeps it off.
 - Only voice calls are the parrot's: packet data and ambient listening to its ID go where they would without it
-  (radios send IP data to 9999999, the IP gateway's any-gateway ID: ipgw.md).
+  (radios send IP data to IPI, the IP gateway: ipgw.md).
 - Tests: `host-tests/e2e_t3_parrot.sh` (an MS's call to it comes back, nothing of it to the master, though the rules
   keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; the login
   closed during the playback; a site with no network; a `tg` parrot refused); rust `t3parrot` (a talkback kept off
