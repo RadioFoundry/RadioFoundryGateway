@@ -1319,6 +1319,46 @@ fn hibernating_tscc_waits_out_a_dark_carrier() {
     assert!(air.now() - back >= 3_000, "awake T_BS_Inactive once back: {} ms", air.now() - back);
 }
 
+/// Woken by the site while its carrier stayed keyed (another slot's call held it), the lead goes out at once; a later
+/// key-up of that carrier (a front end placed anew) holds nothing back.
+#[test]
+fn hibernating_tscc_keyed_through_a_wake_takes_one_lead() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut p = Policy::default_open();
+    p.static_tg = IdSet::of(&[(TG, TG)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    let now = air.now();
+    air.site.net_group_in(77, 3_100_001, TG, 0, now);
+    let only_alohas = |o: &SlotOut| o.tscc_dt == 0 || o.tscc_dt == DT_CSBK && opcode(&o.tscc_pdu) == OP_ALOHA;
+    assert!(air.until(2_000, &mut log.f(), |a| !only_alohas(&a.last)), "the grant after the lead");
+    air.run(500, &mut log.f());
+    air.site.net_end_in(77);
+    air.run(1_500, &mut log.f()); // the call cleared, the TSCC still awake
+    assert!(!air.site.hibernation().0);
+    let k = air.k;
+    air.site.carrier_keyed(k); // keyed anew, no carrier_keying before it
+    let net = air.now();
+    air.site.net_group_in(78, 3_100_002, TG, 0, net);
+    let mut alohas = 0;
+    loop {
+        air.step(&mut log.f());
+        if air.last.tscc_dt == DT_CSBK && !only_alohas(&air.last) {
+            break;
+        }
+        alohas += u32::from(air.last.tscc_dt != 0);
+        assert!(air.k < k + 100, "the second call's grant");
+    }
+    assert!(alohas < 6, "no second lead: {alohas} Alohas first");
+}
+
 /// An MS whose BS_Dwn_Acts go unheard (out of range) gives up after a few and hunts, as for any TSCC gone quiet.
 #[test]
 fn ms_hunts_after_unanswered_wakes() {

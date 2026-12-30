@@ -2716,6 +2716,11 @@ pub unsafe extern "C" fn rdof_t3unit_slot(
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_split_pump(u: *mut Unit, o: *mut T3rfSplit, s: *mut c_void, k_now: i64, now: f64) {
+    if !(*o).keyed && (*(*u).site).hibernation().0 {
+        // down for the TSCC's sleep: woken, only Alohas into the lookahead until the half is on the air again (as a
+        // modem or an SDR from its wake); a half down while the TSCC is awake (aligning, not ready) holds nothing back
+        rdof_t3unit_carrier_keying(u, (*o).carrier);
+    }
     if (*u).k_next <= k_now + 4 {
         rdof_t3unit_run(u, k_now + 4, (*u).now_ms);
     }

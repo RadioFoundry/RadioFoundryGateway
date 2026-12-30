@@ -349,6 +349,11 @@ static void hibernating(void)
     S.lead_on = true;
     CHECK(rdof_t3unit_data_tx(S.u, 9999, S.id[2], false, false, pkt.nbursts, pkt.control, &pkt.bursts[0][0]),
           "the site's packet taken");
+    /* the half slow to key (not ready a while): the lead still from its first slot on the air */
+    rdof_split_t *sp = (rdof_split_t *)rdof_t3split_split(&S.ts[0]);
+    sp->ready = false;
+    run(0.5);
+    sp->ready = true;
     run(3.0);
     CHECK(S.ts[0].o.keyups == keyups + 2 && S.lead_done && S.lead_alohas >= 6,
           "woken by its packet: keyed again (%u key-ups), %u Alohas aired before CSBKO %u", S.ts[0].o.keyups - keyups,

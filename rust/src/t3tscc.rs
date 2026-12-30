@@ -262,13 +262,14 @@ impl Site {
     }
 
     /// The TSCC's carrier keyed again from slot k after a sleep. Woken by the site itself, the lead runs from there: a
-    /// front end that takes a while to key would have sent none of it.
+    /// front end that takes a while to key would have sent none of it. Only after carrier_keying: a carrier that
+    /// stayed keyed through the wake sent its lead as it went.
     pub fn carrier_keyed(&mut self, k: i64) {
-        self.tscc.keying = false;
-        if self.tscc.self_woke {
-            self.tscc.self_woke = false;
+        if self.tscc.self_woke && self.tscc.keying {
             self.tscc.lead_k = self.tscc.lead_k.max(k + WAKE_LEAD_K);
         }
+        self.tscc.keying = false;
+        self.tscc.self_woke = false;
     }
 
     /// The TSCC's carrier off the air (or its slots not yet placed) while the TSCC is awake: a pause, a CW ID, a front
