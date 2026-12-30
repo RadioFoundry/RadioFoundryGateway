@@ -20,6 +20,9 @@ pub const OP_BS_DWN_ACT: u8 = 0b11_1000;
 const MOVE_SENDS: usize = 3;
 /// Gen_Site_Params(Hibernating) sends before going quiet.
 const HIB_NOTICES: usize = 2;
+/// Slots of Alohas before anything else when the site wakes itself: an MS frame-syncs to the outbound that just
+/// appeared (T_SyncWu ≤ 360 ms, 361-1 F.1), as a repeater's key-up lead (docs/spec/repeater.md R3.3).
+const WAKE_LEAD_K: i64 = 12;
 
 /// Bits into a block, first field first (MSB first); the CRC is the radio layer's.
 fn pack(fields: &[(u32, u32)]) -> [u8; 10] {
@@ -118,6 +121,7 @@ pub(super) struct TsccState {
     quiet_k: i64,    // goes quiet at this slot, once the notices are out
     last_in_ms: i64, // the last good inbound block or voice
     wakes: u32,
+    lead_k: i64, // woken by the site itself: only Alohas before this slot
 }
 
 impl Site {
@@ -182,6 +186,16 @@ impl Site {
         }
     }
 
+    /// A good inbound CSBK of ours heard while the TSCC's carrier was down, with no slot to number it by (a
+    /// BS_Dwn_Act, or a random access sent without one: 6.2, the first attempt activates the TSCC). True: it woke.
+    pub fn wake_heard(&mut self) -> bool {
+        let asleep = self.tscc.hibernating;
+        if asleep {
+            self.tscc_heard();
+        }
+        asleep
+    }
+
     /// Whether Gen_Site_Params carries the Hibernating_Flag: the TSCC is about to go quiet.
     pub(super) fn about_to_hibernate(&self) -> bool {
         self.tscc.notices > 0
@@ -206,7 +220,8 @@ impl Site {
             || self.sd_pending();
         if self.tscc.hibernating {
             if busy {
-                self.tscc_heard(); // something to send: awake again
+                self.tscc_heard(); // something to send: awake again, the outbound up before it goes
+                self.tscc.lead_k = self.k + WAKE_LEAD_K;
             }
             return self.tscc.hibernating;
         }
@@ -231,6 +246,11 @@ impl Site {
             self.log(format_args!("TSCC hibernating: no inbound for {} s", t / 1000));
         }
         self.tscc.hibernating
+    }
+
+    /// Whether the TSCC sends only Alohas in this slot: the lead after the site woke it.
+    pub(super) fn wake_lead(&self) -> bool {
+        self.k < self.tscc.lead_k
     }
 
     /// Whether the TSCC hibernates now, and how often it was woken.

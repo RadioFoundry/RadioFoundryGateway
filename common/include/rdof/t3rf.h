@@ -176,6 +176,7 @@ typedef struct {
     bool tscc;         /* channel 0 is the TSCC */
     bool composite;    /* a composite TSCC (361-4 5.3.2): channel 0 may carry a call */
     bool rev;          /* it does in the slot at hand: set per slot (the unit, from rdof_t3_slot_out_t.rev) */
+    bool asleep;       /* the TSCC hibernates in the slot at hand: set per slot (the unit, from .asleep) */
     rdof_t3rf_ch_t ch[RDOF_T3RF_CHANNELS];
     uint32_t tscc_sent, tscc_idle, rx_tscc, rx_tscc_bad, rx_ignored;
 } rdof_t3rf_t;

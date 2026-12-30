@@ -1216,6 +1216,72 @@ fn asynchronous_tscc_hibernates_and_wakes() {
     assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0), "and back to sleep");
 }
 
+/// Hibernating until the site itself has something to send (a network call): every slot says asleep, then the TSCC
+/// wakes and sends only Alohas for the key-up lead before the grant.
+#[test]
+fn hibernating_tscc_wakes_itself_with_a_lead() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut p = Policy::default_open();
+    p.static_tg = IdSet::of(&[(TG, TG)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    for _ in 0..20 {
+        air.step(&mut log.f());
+        assert_eq!(air.last.asleep, 1, "each slot says so");
+    }
+    let now = air.now();
+    air.site.net_group_in(77, 3_100_001, TG, 0, now);
+    let mut alohas = 0;
+    let mut woke = false;
+    for _ in 0..200 {
+        air.step(&mut log.f());
+        let o = air.last;
+        if o.asleep != 0 {
+            assert!(!woke, "asleep again before the call");
+            continue;
+        }
+        woke = true;
+        if o.tscc_dt == 0 {
+            continue; // TS2
+        }
+        if o.tscc_dt == DT_CSBK && opcode(&o.tscc_pdu) == OP_ALOHA {
+            alohas += 1;
+            continue;
+        }
+        break;
+    }
+    assert!(woke, "awake for the network call");
+    assert!(alohas >= 6, "6 Alohas (360 ms) before anything else: {alohas}");
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "the member hears the grant");
+}
+
+/// An MS whose BS_Dwn_Acts go unheard (out of range) gives up after a few and hunts, as for any TSCC gone quiet.
+#[test]
+fn ms_hunts_after_unanswered_wakes() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    air.run(1000, &mut log.f()); // long enough quiet that it wakes the TSCC before its access
+    air.lose_in = (OP_BS_DWN_ACT, 1000);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+    assert!(air.until(15_000, &mut log.f(), |a| a.ms[0].ch() != 0), "hunts to the next carrier");
+    assert_eq!(air.ms[0].activations().0, 5, "after its 5 tries");
+    assert_eq!(air.site.hibernation(), (true, 0), "never woken");
+}
+
 // ── full-duplex MS to MS calls (6.6.9) ──
 
 /// Two carriers: the duplex call takes carrier 2 whole, each party on its own slot in offset timing; each hears

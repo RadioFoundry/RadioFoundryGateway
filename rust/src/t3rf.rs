@@ -186,6 +186,9 @@ pub struct T3rf {
     /// unit sets it per slot from the controller's SlotOut.rev).
     pub composite: bool,
     pub rev: bool,
+    /// The TSCC hibernates in the slot at hand (the unit sets it from the controller's SlotOut.asleep): its carrier
+    /// may unkey when its other slot is idle too.
+    pub asleep: bool,
     pub ch: [T3rfCh; CHANNELS],
     pub tscc_sent: u32,
     pub tscc_idle: u32,
@@ -1254,7 +1257,7 @@ pub extern "C" fn rdof_t3rf_carrier_busy(t: &T3rf, c: c_int) -> bool {
     (0..2).any(|s| {
         let ch = 2 * c + s;
         if t.tscc && ch == 0 {
-            return true; // a TSCC's carrier is always on
+            return !t.asleep || t.rev; // a TSCC's carrier is on unless the TSCC hibernates
         }
         let x = &t.ch[ch as usize];
         x.open || x.ctl_left != 0 || x.qn != 0

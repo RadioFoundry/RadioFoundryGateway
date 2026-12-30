@@ -139,6 +139,13 @@ int rdof_t3unit_at(const rdof_t3unit_t *u, int64_t k);
 int64_t rdof_t3unit_slc(const rdof_t3unit_t *u, int c, int64_t k);
 /* A burst heard on carrier c's inbound under slot k. */
 void rdof_t3unit_rx(rdof_t3unit_t *u, int c, int64_t k, const rdof_burst_t *b, int rssi);
+/* Whether carrier c may be unkeyed now: nothing to send on it in the newest slot run (a TSCC's carrier: the TSCC
+ * hibernates, tier3.md 3.12, and its other slot is idle). While it is down, run the controller on the wall clock
+ * (rdof_t3unit_run) and key the carrier again when this turns false. */
+bool rdof_t3unit_carrier_off(rdof_t3unit_t *u, int c);
+/* A burst heard on carrier c's inbound while its slot can't be numbered (the carrier down): a good CSBK of the
+ * site's color code wakes a hibernating TSCC. True: it woke. */
+bool rdof_t3unit_rx_wake(rdof_t3unit_t *u, int c, const rdof_burst_t *b);
 /* The site sends packet data (tier3.md 3.16): a data header and its n - 1 blocks (control as MMDVM's DMR_DATA, as the
  * IP gateway builds them; up to RDOF_T3UNIT_DATA_BURSTS) from src (the site's data ID or TSI) to an MS or, group, a
  * talkgroup. The controller asks for a channel (an MS's availability check first) and the packet goes once it is open.

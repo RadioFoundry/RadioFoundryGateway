@@ -78,6 +78,7 @@ const TRIES: u8 = 6; // random access attempts before giving up: NRand_NR (table
 const TRIES_EMERGENCY: u8 = 10; // NRand_NE
 const WAIT_MS: i64 = 30_000; // after C_WACKD / C_QACKD / MS_Alerting, the longest wait for the outcome
 const HUNT_SLOTS: u32 = 100; // TSCC slots without C_ALOHA before trying the next carrier
+const WAKE_TRIES: u32 = 5; // BS_Dwn_Acts with no C_ALOHA back before the site counts as gone (the hunt rule again)
 const MAINT_REPEATS: u8 = 4;
 const TNP_MS: i64 = 10_000; // TNP_Timer: after answering a registration's challenge, the wait for the outcome
 const DATA_ACK_MS: i64 = 3000; // confirmed data: the longest wait for the response
@@ -222,6 +223,7 @@ pub struct Ms {
     tscc_rev: bool, // its TSCC's CACH says P_SYS_Parms, composite (5.3.2): the TSCC carries a call, it comes back
     next_activation_ms: i64,
     activations: u32,
+    wakes_unanswered: u32,
     moves: u32,
     // full-duplex calls (6.6.9)
     no_duplex: bool, // answers a duplex radio check C_NACKU(MS_Duplex_Not_Supported)
@@ -1045,6 +1047,7 @@ impl Ms {
             Some(a) => {
                 self.have_aloha = true;
                 self.no_aloha = 0;
+                self.wakes_unanswered = 0;
                 self.syscode = a.syscode;
                 self.nrand = a.nrand_wait;
                 self.backoff = a.backoff;
@@ -2090,8 +2093,15 @@ impl Ms {
         if self.state == IDLE && due && self.site_hibernates && self.no_aloha > 4 {
             // the TSCC sleeps: wake it (BS_Dwn_Act), then access once C_ALOHA is back
             if now_ms >= self.next_activation_ms {
+                if self.wakes_unanswered >= WAKE_TRIES {
+                    // out of its range, or gone: hunt as for any TSCC that went quiet (6.3.3.1 c)
+                    self.site_hibernates = false;
+                    self.have_aloha = false;
+                    return None;
+                }
                 self.next_activation_ms = now_ms + 600;
                 self.activations += 1;
+                self.wakes_unanswered += 1;
                 return Some(pdu_tx(bs_dwn_act(0, self.id), self));
             }
             return None;

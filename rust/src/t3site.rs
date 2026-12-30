@@ -553,6 +553,7 @@ pub struct SlotOut {
     pub has_slc: u8,
     pub tscc_ext: [u8; 2],
     pub rev: u8, // REV_CALL / REV_GRANT: a composite TSCC's slot and its call in slot k (t3composite.rs)
+    pub asleep: u8, // the TSCC hibernates in slot k: it sends nothing (t3tscc.rs)
     pub slc_tscc: u32,
     pub slc_payload: u32,
     pub ch: [ChOut; CHANNELS],
@@ -1480,7 +1481,9 @@ impl Site {
     /// The TSCC's block for slot k: an MBC continuation, an Aloha every fourth block at least, the answers, grant
     /// repeats, broadcasts, else an Aloha.
     fn tscc_slot(&mut self, out: &mut SlotOut) {
-        let (dt, pdu, solicit) = if self.cont_pending {
+        let (dt, pdu, solicit) = if self.wake_lead() && !self.cont_pending {
+            (DT_CSBK, self.aloha(), false)
+        } else if self.cont_pending {
             self.cont_pending = false;
             (DT_MBC_CONT, self.cont, false)
         } else if let Some(a) = self.vote_blocked() {
@@ -3166,7 +3169,9 @@ impl Site {
         let mut out = SlotOut::default();
         let rc_on_tscc = self.preempt_tick(&mut out) | self.intr_tick(&mut out);
         let rev = self.reverted();
-        if !self.withdrawn && (rev || !self.hibernate_tick()) {
+        let asleep = !self.withdrawn && !rev && self.hibernate_tick();
+        out.asleep = asleep as u8;
+        if !self.withdrawn && !asleep {
             if k & 1 == 0 && rev {
                 self.rev_slot(&mut out);
             } else if k & 1 == 0 && !rc_on_tscc {
