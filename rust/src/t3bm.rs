@@ -16,6 +16,7 @@
 //!   network or while it's down; with one, only when nothing there takes it: on a not-found (the router's, at once,
 //!   for an ID it can't place), or when no answer came just before the caller's setup_s ends. A site the router took
 //!   it to answers within its C_AHOY tries (ahoy_tries times ahoy_every_s) however its MS answers: the call is its.
+//!   A router that floods setups instead lets any gateway's not-found through, which this can't tell from its own.
 //! - Talkgroups (activate): the master carries a talkgroup to a login dynamically, once it is keyed there. So when a
 //!   radio registers to a talkgroup in wide_tg that isn't on the login yet, the site keys it: voice headers and a
 //!   terminator, no voice, from a radio registered to it (radio_src: the master takes a radio's call, not the
@@ -58,9 +59,9 @@ const LOCAL_TG: u32 = 9;
 const ANNOUNCED: usize = 32;
 const ANNOUNCE_Q: usize = 8;
 /// Setups waiting for the MQTT network: one per call the site can have pending (voice, and packet data's own).
-const WAITS: usize = t3::PENDING + 8;
-/// Packet data calls the master took, kept for their messages.
-const DATA_OKS: usize = 4;
+const WAITS: usize = t3::PENDING + t3::PDS;
+/// Packet data calls the master took, kept for their messages: one per data call the site can have.
+const DATA_OKS: usize = t3::PDS;
 const HEADS: usize = 3;
 const KEY_BURSTS: usize = 3; // 2 headers, the terminator
 const DATA_OK_MS: i64 = 30_000; // a data call the master took: its message goes up within this
@@ -604,17 +605,18 @@ pub unsafe fn bm_setup_out(u: *mut Unit, e: &Event) {
     let due = (*u).now_ms + wait;
     let flags = e.flags & t3::SETUP_F_DATA;
     let w = Wait { used: true, stream: e.stream, src: e.src, dst: e.dst, svc: e.svc, flags, due_ms: due };
-    let i = match b.waits.iter().position(|w| !w.used) {
-        Some(i) => i,
-        None => {
-            // full: the soonest due goes to the master now rather than being lost
-            let i = (0..WAITS).min_by_key(|&i| b.waits[i].due_ms).unwrap_or(0);
-            b.waits[i].due_ms = (*u).now_ms;
-            waits_due(u);
-            i
+    // full: the soonest due goes to the master now rather than being lost; its answer's drain may take the slot
+    // freed for another setup, so look again
+    loop {
+        let b = &mut *bm(u);
+        if let Some(i) = b.waits.iter().position(|w| !w.used) {
+            b.waits[i] = w;
+            return;
         }
-    };
-    (*bm(u)).waits[i] = w;
+        let i = (0..WAITS).min_by_key(|&i| b.waits[i].due_ms).unwrap_or(0);
+        b.waits[i].due_ms = (*u).now_ms;
+        waits_due(u);
+    }
 }
 
 /// A setup answer from the MQTT network for a request the master may answer: true to drop it (a not-found: the
@@ -655,7 +657,9 @@ unsafe fn waits_due(u: *mut Unit) {
         });
         if w.flags != 0 {
             let b = &mut *bm(u);
-            let i = b.data_ok.iter().position(|d| d.2 < (*u).now_ms).unwrap_or(0);
+            let now = (*u).now_ms;
+            let left = |i: usize| if b.data_ok[i].2 < now { i64::MIN } else { b.data_ok[i].2 };
+            let i = (0..DATA_OKS).min_by_key(|&i| left(i)).unwrap_or(0);
             b.data_ok[i] = (w.src, w.dst, (*u).now_ms + DATA_OK_MS);
         }
         let m = Setup {

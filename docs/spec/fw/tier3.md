@@ -1996,11 +1996,13 @@ slot it came down on first.
 **Private calls out.** A setup request (`EV_NET_SETUP`) for an ID not at the site, but for ambient listening, is the
 master's to answer: with no MQTT network, or one that isn't connected, the unit accepts it at once and the call goes
 up (setups waiting when the MQTT network drops go up then). With one (and rules that let the called ID on it), a
-call a site there takes stays its: the master gets the call on a `reject not_found` (the
-router's early refusal, at once) or when nothing answered 1 s before the caller's `setup_s` ends (half of it at most).
-A site the router took the call to answers within its C_AHOY tries (`ahoy_tries` × `ahoy_every_s`, 3 s by default),
-accept or `no_answer`, so `setup_s` stays longer than that. Homebrew has no call setup, so the master's side is
-OACSU: the called radio isn't asked first.
+call a site there takes stays its: the master gets the call on a `reject not_found` (the router's early refusal, at
+once) or when nothing answered 1 s before the caller's `setup_s` ends (half of it at most). A site the router took
+the call to answers within its C_AHOY tries (`ahoy_tries` × `ahoy_every_s`, 3 s by default), accept or `no_answer`,
+so `setup_s` stays longer than that. Every answer on `dl` comes from the router, so a router that floods setups
+instead (where each gateway that hasn't heard the radio answers `not_found` at once) sends the call to the master
+too while a site there may still accept it: with the master, keep the router's flood policy `drop`. Homebrew has no
+call setup, so the master's side is OACSU: the called radio isn't asked first.
 
 **Packet data out.** A packet data call to an ID not at the site (a radio's position to the master's service for
 it, a text to its SMS service) is set up the same way. The site grants it, takes the MS's message whole and answers
