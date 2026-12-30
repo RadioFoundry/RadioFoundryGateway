@@ -142,7 +142,11 @@ typedef struct {
        dropped to catch up */
     int net_pos, net_shift, net_gap;
     uint32_t net_filled, net_late, net_trimmed;
-    bool gw; /* a gateway's call (rdof_t3rf_gw) */
+    bool gw;      /* a gateway's call (rdof_t3rf_gw) */
+    int net_tail; /* the last stream's bursts still queued ahead of this one's: they play out first */
+    /* a gateway stream: its least depth this window, bursts out in it, bursts to drop, bursts in since one went */
+    int net_min, net_win, net_excess, net_since;
+    int net_ctl; /* network headers and terminators queued */
 } rdof_t3rf_ch_t;
 
 /* ── the site ─────────────────────────────────────────────────────────────── */

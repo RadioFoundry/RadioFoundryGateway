@@ -1283,7 +1283,16 @@ The call is an individual voice call on one payload channel, in aligned timing:
   outbound as a voice call from PSTNI to the MS: one voice LC header, then superframes with the embedded LC from
   answer to clear, and the terminator at the end. A quiet line goes out as its quiet audio; when RTP stops, the
   radio layer fills silence. The outbound never drops, so the MS stays on the channel through the far end's pauses
-  (TV_Inactive) and an MS that returns late enters from the embedded LC.
+  (TV_Inactive) and an MS that returns late enters from the embedded LC. The line's bursts carry no network
+  position: each takes the next place on the air, so a slow line (its clock behind, the vocoder late) plays late
+  but never loses a burst or starts the stream over, which would break the superframe (a header and a gap every few
+  seconds made an MS lose sync and leave the call).
+- A line ahead of the air (its clock fast, frames that come at once) comes back to the prebuffer: the depth a whole
+  3 s window stayed over it (measured across its talkspurts) is dropped a burst at a time (a silent one at once, a
+  speech one at most a second apart; none once the queue has run dry), and past 16 voice bursts queued (960 ms)
+  one is, never two in a row until the queue nears full. Each one's place goes to the next, so the superframe stays
+  whole and the queue never fills. A talkspurt that starts while the last one's tail still plays waits for it, and
+  the tail plays out without a gap.
 - With `vox` on, the line keys the outbound only while its level is over `vox_dbfs`, with 800 ms of hang: a voice
   call per talkspurt, the call hang time's terminators between them (361-1 5.2.1.4).
 - The channel is a gateway's call in the radio layer (`rdof_t3rf_gw`): the MS's inbound goes up to the line and

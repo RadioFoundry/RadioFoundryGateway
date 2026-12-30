@@ -153,6 +153,12 @@ pub struct T3rfCh {
     pub net_late: u32,    // silences aired where a burst was late
     pub net_trimmed: u32, // silent bursts dropped to catch up
     pub gw: bool, // a gateway's call (rdof_t3rf_gw): the outbound is the network's, the inbound only goes up
+    pub net_tail: c_int, // the last stream's bursts still queued ahead of this one's: they play out first
+    pub net_min: c_int,    // a gateway stream: its least depth after a burst went out, this window
+    pub net_win: c_int,    // bursts out in the window (GW_WINDOW)
+    pub net_excess: c_int, // bursts to drop: the depth the last window never went under, past the prebuffer
+    pub net_since: c_int,  // bursts in since the last one dropped
+    pub net_ctl: c_int,    // network headers and terminators queued (not counted against GW_CAP)
 }
 
 /// rdof_t3rf_io_t
@@ -446,6 +452,27 @@ fn flush(c: &mut T3rfCh) {
     c.net_regen_on = false;
     c.net_held = 0;
     c.net_pos = -1;
+    c.net_tail = 0;
+    c.net_ctl = 0;
+    gw_reset(c);
+}
+
+/// A new network stream: the last one's bursts still queued play out ahead of it, and a gateway's starts that far
+/// behind (rdof_t3rf_net's bound)
+fn net_tail_start(c: &mut T3rfCh) {
+    c.net_tail = c.qn;
+}
+
+/// A gateway's depth, measured across its talkspurts (a line keeps one pace): bursts out per window, the least depth
+/// then; past the prebuffer, the excess goes
+const GW_WINDOW: c_int = 50; // 3 s
+const GW_CAP: c_int = NET_PREBUFFER as c_int + NET_SHIFT_MAX + 4; // queued at most (960 ms)
+const GW_SPACING: c_int = 17; // a voiced burst dropped at most once a second
+fn gw_reset(c: &mut T3rfCh) {
+    c.net_min = QUEUE as c_int;
+    c.net_win = 0;
+    c.net_excess = 0;
+    c.net_since = 0;
 }
 
 fn push(c: &mut T3rfCh, control: u8, net: bool, b: &Burst) {
@@ -458,6 +485,9 @@ fn push(c: &mut T3rfCh, control: u8, net: bool, b: &Burst) {
     q.net = net;
     q.b = *b;
     c.qn += 1;
+    if net && control & RDOF_SYNC_DATA != 0 {
+        c.net_ctl += 1;
+    }
 }
 
 #[no_mangle]
@@ -527,6 +557,9 @@ pub unsafe extern "C" fn rdof_t3rf_duplex(t: *mut T3rf, ch: c_int, on: bool) -> 
 pub unsafe extern "C" fn rdof_t3rf_gw(t: *mut T3rf, ch: c_int, on: bool) -> bool {
     match channel(&mut *t, ch) {
         Some(c) => {
+            if on && !c.gw {
+                gw_reset(c);
+            }
             c.gw = on;
             true
         }
@@ -840,6 +873,7 @@ pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFr
                 c.net_started = false;
                 c.net_held = 0;
                 net_stream_reset(c);
+                net_tail_start(c);
             }
             rdof_voice_regen_init(&mut c.net_regen, lc9.as_ptr(), c.cc);
             c.net_regen.own_lc = true; // reframed with no fragment: its fields carry nothing (net_voice_out)
@@ -861,13 +895,41 @@ pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFr
             c.net_started = false;
             c.net_held = 0;
             net_stream_reset(c);
+            net_tail_start(c);
         }
-        let p = if f.dt == RDOF_DT_VOICE_SYNC { 0 } else { (f.n & 0x0F).clamp(1, 5) };
+        let p = if c.gw && c.net_pos >= 0 {
+            // a gateway's count is its own, not a network's place: the next one on the air, so a burst that comes
+            // late (a slow line) plays late but is never dropped, and the stream never starts over
+            c.net_pos
+        } else if f.dt == RDOF_DT_VOICE_SYNC {
+            0
+        } else {
+            (f.n & 0x0F).clamp(1, 5)
+        };
         let lost = if c.net_pos < 0 { 0 } else { (p - c.net_pos).rem_euclid(6) };
         if lost >= 4 {
             // a burst whose place already went out as silence (or a stream far off): dropped
             c.net_dropped += 1;
             return false;
+        }
+        if c.gw {
+            // a gateway ahead of the air (its clock fast, or frames that came at once): the depth a whole window
+            // stayed over the prebuffer goes a burst at a time (a silent one at once, a voiced one a second apart),
+            // and past GW_CAP voice bursts queued (the last talkspurt's tail counted, prebuffering or not) one goes,
+            // never two in a row, until the queue nears full (a terminator and the next header must fit). Its place
+            // is left for the next, so the superframe stays whole; the delay comes back, the queue never fills
+            c.net_since += 1;
+            let over = (c.qn - c.net_ctl >= GW_CAP && c.net_since > 1) || c.qn >= QUEUE as c_int - 3;
+            let drain = c.net_excess > 0
+                && c.net_started
+                && c.qn > NET_PREBUFFER as c_int
+                && (c.net_since > GW_SPACING || rdof_jb_silent(&f.burst));
+            if over || drain {
+                c.net_excess = (c.net_excess - 1).max(0); // any drop spends the excess
+                c.net_since = 0;
+                c.net_trimmed += 1;
+                return true;
+            }
         }
         c.net_gap = 0;
         for i in 0..lost {
@@ -881,7 +943,7 @@ pub unsafe extern "C" fn rdof_t3rf_net(t: *mut T3rf, ch: c_int, f: *const RdofFr
             c.net_filled += 1;
         }
         c.net_pos = (p + 1) % 6;
-        if c.net_shift > 0 && c.net_started && c.qn > NET_PREBUFFER as c_int && rdof_jb_silent(&f.burst) {
+        if !c.gw && c.net_shift > 0 && c.net_started && c.qn > NET_PREBUFFER as c_int && rdof_jb_silent(&f.burst) {
             // ahead of the prebuffer after late bursts: a silent burst dropped to catch up
             c.net_shift -= 1;
             c.net_trimmed += 1;
@@ -1049,12 +1111,29 @@ fn ch_burst(t: &mut T3rf, ch: c_int, control: &mut u8, out: &mut Burst) -> c_int
     }
     if c.open && c.warmup > 0 {
         c.warmup -= 1;
-    } else if c.qn != 0 && (!c.q[c.qh as usize].net || c.net_started) {
+    } else if c.qn != 0 && (!c.q[c.qh as usize].net || c.net_started || c.net_tail > 0) {
         let q = &c.q[c.qh as usize];
+        let q_net = q.net;
+        if q_net && q.control & RDOF_SYNC_DATA != 0 {
+            c.net_ctl = (c.net_ctl - 1).max(0);
+        }
         *out = q.b;
         *control = q.control;
         c.qh = (c.qh + 1) % QUEUE as c_int;
         c.qn -= 1;
+        c.net_tail = (c.net_tail - 1).max(0);
+        if c.gw && c.qn == 0 {
+            c.net_excess = 0; // nothing spare: no more to drop
+        }
+        if c.gw && q_net {
+            c.net_min = c.net_min.min(c.qn);
+            c.net_win += 1;
+            if c.net_win >= GW_WINDOW {
+                c.net_excess = (c.net_min - (NET_PREBUFFER as c_int - 1)).max(0);
+                c.net_min = QUEUE as c_int;
+                c.net_win = 0;
+            }
+        }
         if c.qn == 0 && !c.net {
             c.net_started = false;
         }
@@ -1070,6 +1149,8 @@ fn ch_burst(t: &mut T3rf, ch: c_int, control: &mut u8, out: &mut Burst) -> c_int
         return OUT_TRAFFIC;
     } else if c.net_started && c.qn == 0 {
         c.net_started = c.net; // an underrun mid stream: it carries on as bursts come
+        c.net_min = 0; // nothing spare this window, and no more to drop
+        c.net_excess = 0;
         if c.net && c.net_regen_on && c.net_pos >= 0 && (c.net_gap < NET_GAP_MAX || c.gw) {
             // a late burst: silence in its place, and the stream runs a burst behind (the late one keeps its
             // voice); past NET_SHIFT_MAX the late one is dropped when it comes
