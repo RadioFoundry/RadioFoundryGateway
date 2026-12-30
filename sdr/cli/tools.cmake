@@ -232,6 +232,21 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_ipgw COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_ipgw.sh
                  $<TARGET_FILE_DIR:rdofradio> 47013)
         set_tests_properties(rdofradio_e2e_t3_ipgw PROPERTIES TIMEOUT 120)
+        # no RF: phone calls through PSTNI to a SIP server, a far phone and a network vocoder on this host
+        find_program(RDOF_PYTHON3 python3)
+        if(RDOF_PYTHON3)
+            add_test(NAME rdofradio_e2e_t3_phone COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone.sh
+                     $<TARGET_FILE_DIR:rdofradio> 47031)
+            set_tests_properties(rdofradio_e2e_t3_phone PROPERTIES TIMEOUT 90)
+            # the same with a third of the vocoder's answers lost
+            add_test(NAME rdofradio_e2e_t3_phone_lossy COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone.sh
+                     $<TARGET_FILE_DIR:rdofradio> 47231 3)
+            set_tests_properties(rdofradio_e2e_t3_phone_lossy PROPERTIES TIMEOUT 90)
+            # two calls at once on a two-carrier site
+            add_test(NAME rdofradio_e2e_t3_phone2 COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_phone2.sh
+                     $<TARGET_FILE_DIR:rdofradio> 47131)
+            set_tests_properties(rdofradio_e2e_t3_phone2 PROPERTIES TIMEOUT 90)
+        endif()
         # no RF: a two-carrier site, both out of the SDR; rdofsdr decodes the transmit file at both outs
         add_test(NAME rdofradio_e2e_t3_car2 COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_car2.sh
                  $<TARGET_FILE_DIR:rdofradio>)
@@ -253,6 +268,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
                 add_test(NAME rdofradio_e2e_t3_hat_alone COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_alone.sh
                          $<TARGET_FILE_DIR:rdofradio>)
                 set_tests_properties(rdofradio_e2e_t3_hat_alone PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+                # the CW ID: the site paused for each, the modem's CW from idle, the site back on the air
+                add_test(NAME rdofradio_e2e_t3_hat_cwid COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_cwid.sh
+                         $<TARGET_FILE_DIR:rdofradio>)
+                set_tests_properties(rdofradio_e2e_t3_hat_cwid PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
                 # and the modem failing in the middle of a call: started over, silent, its port gone
                 add_test(NAME rdofradio_e2e_t3_hat_faults COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_faults.sh
                          $<TARGET_FILE_DIR:rdofradio>)
@@ -280,6 +299,22 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_bm COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm.sh
                  $<TARGET_FILE_DIR:rdofradio> 47015)
         set_tests_properties(rdofradio_e2e_t3_bm PROPERTIES TIMEOUT 90)
+        # no RF: a key-up's source once the radio it came from left (the login's owner)
+        add_test(NAME rdofradio_e2e_t3_bm_left COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm_left.sh
+                 $<TARGET_FILE_DIR:rdofradio> 47025)
+        set_tests_properties(rdofradio_e2e_t3_bm_left PROPERTIES TIMEOUT 60)
+        # no RF: the login's statics read from the master's API (a file:// stand-in), never keyed
+        add_test(NAME rdofradio_e2e_t3_bm_statics COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm_statics.sh
+                 $<TARGET_FILE_DIR:rdofradio> 47019)
+        set_tests_properties(rdofradio_e2e_t3_bm_statics PROPERTIES TIMEOUT 60)
+        # no RF: packet data from the site's MSs up to the master (262993's checks in fakebm, and 5057)
+        add_test(NAME rdofradio_e2e_t3_bm_data COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm_data.sh
+                 $<TARGET_FILE_DIR:rdofradio> 47021)
+        set_tests_properties(rdofradio_e2e_t3_bm_data PROPERTIES TIMEOUT 60)
+        # no RF: the site's own parrot (a parrot app beside it), never the master's
+        add_test(NAME rdofradio_e2e_t3_parrot COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_parrot.sh
+                 $<TARGET_FILE_DIR:rdofradio> 47023)
+        set_tests_properties(rdofradio_e2e_t3_parrot PROPERTIES TIMEOUT 60)
         if(RDOF_SIM AND RDOF_T3_ALONE)
             # no RF: config/examples' Tier III duplex hotspot on BrandMeister, the hat simulated, against fakebm (alone,
             # as e2e_t3_hat)
@@ -287,6 +322,12 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
                      $<TARGET_FILE_DIR:rdofradio> ${RDOF_CLI}/../../config/examples 47017)
             set_tests_properties(rdofradio_e2e_t3_hat_bm PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
         endif()
+    endif()
+    if(RDOF_TIER3 AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
+        # no RF: a site with --state-dir keeps its registrations through a restart
+        add_test(NAME rdofradio_e2e_t3_records COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_records.sh
+                 $<TARGET_FILE_DIR:rdofradio>)
+        set_tests_properties(rdofradio_e2e_t3_records PROPERTIES TIMEOUT 60)
     endif()
     if(RDOF_TIER3 AND RDOF_SIM AND RDOF_T3_ALONE AND MOSQUITTO_INCLUDE_DIR AND MOSQUITTO_LIBRARY)
         # no RF: a site whose broker's name takes 5 s to look up is on the air before that

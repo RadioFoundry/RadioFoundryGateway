@@ -191,7 +191,7 @@ typedef struct rdof_txvr {
     } next;
 } rdof_txvr_t;
 
-/* Defaults (listen 0.3 s, clear 2 s, prebuffer 6, 2 preambles, answer 0.75 / 5 s, CW ID every 900 s); the jitter
+/* Defaults (listen 0.3 s, clear 2 s, prebuffer 6, 2 preambles, answer 0.75 / 5 s, CW ID every 600 s); the jitter
  * buffer fixed at prebuffer (jb.adaptive false; bounds 180 and 480 ms when set). */
 void rdof_txvr_init(rdof_txvr_t *t, rdof_radio_t *radio, uint32_t peer_id);
 void rdof_scan_defaults(rdof_scan_t *s);

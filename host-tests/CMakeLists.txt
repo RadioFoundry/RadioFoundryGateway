@@ -340,10 +340,11 @@ if(NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
     add_test(NAME rdof_t3_cargo_tests
         COMMAND ${RDOF_CARGO} test --no-default-features --features t3 --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
                 --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_t3-cargo-test)
-    # The bench's test site (rust's benchsite.rs, rdof/benchsite.h; Rust only): a site op's request made into settings.
+    # The bench's test site (rust's benchsite.rs, rdof/benchsite.h; Rust only): a site op's request made into settings;
+    # and the unit's own (t3unit, the phone line), built only with the tier3 feature.
     add_test(NAME rdof_benchsite_cargo_tests
         COMMAND ${RDOF_CARGO} test --features tier3,meas_full --manifest-path ${RDOF_RUST_DIR}/Cargo.toml
-                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_benchsite-cargo-test benchsite)
+                --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rdof_rust_benchsite-cargo-test -- benchsite t3unit::)
 endif()
 
 # The pages' scripts parse (a syntax error leaves a page section empty, and nothing else says so).
@@ -444,3 +445,9 @@ if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
     target_link_options(rdof_mssim_tests PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME rdof_mssim_tests COMMAND rdof_mssim_tests)
+
+# Offline: a BrandMeister login's statics are never read from the real API (a test that wants them sets its own)
+get_property(rdof_all_tests DIRECTORY PROPERTY TESTS)
+foreach(t IN LISTS rdof_all_tests)
+    set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "RDOF_BM_API=file:///nonexistent/rdof-bm-api")
+endforeach()

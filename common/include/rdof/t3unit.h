@@ -33,6 +33,7 @@
 #include "rdof/mnctl.h"
 #include "rdof/mqttnet.h"
 #include "rdof/t3.h"
+#include "rdof/t3cfg.h"
 #include "rdof/t3rf.h"
 
 #ifdef __cplusplus
@@ -75,7 +76,28 @@ typedef struct {
     void (*data)(void *ctx, int ch, int dt, const uint8_t burst[RDOF_BURST_BYTES], uint32_t src, uint32_t dst);
     /* A DMRD packet (HBlink's 55 bytes) for the site's BrandMeister login (rdof_t3unit_bm). NULL: none. */
     void (*dmrd)(void *ctx, const uint8_t *pkt, size_t len);
+    /* A network call the site airs on channel ch starts (start) or ends, for last heard. NULL: none. */
+    void (*net_call)(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group);
+    /* A datagram from phone calls' socket sock (RDOF_T3PHONE_SOCK_*) to ip (host order):port. NULL: no phone line. */
+    void (*udp)(void *ctx, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len);
 } rdof_t3unit_io_t;
+
+/* phone calls' sockets (tier3.md 3.23): UDP, each bound to its local port (RTCP rtp_port + 1, the vocoder's any) */
+#define RDOF_T3PHONE_SOCK_SIP 0
+/* call k's (0 to RDOF_T3PHONE_CALLS - 1): RTP on rtp_port + 2k, RTCP the next, the vocoder's on any port */
+#define RDOF_T3PHONE_SOCK_RTP(k) (1 + 3 * (k))
+#define RDOF_T3PHONE_SOCK_RTCP(k) (2 + 3 * (k))
+#define RDOF_T3PHONE_SOCK_VOCODER(k) (3 + 3 * (k))
+#define RDOF_T3PHONE_CALLS 4
+#define RDOF_T3PHONE_SOCKS (1 + 3 * RDOF_T3PHONE_CALLS)
+
+/* phone calls' counters */
+typedef struct {
+    uint32_t calls_out, calls_in, refused, rtp_in, rtp_out;
+    uint32_t frames_up;   /* the MS's voice frames, decoded */
+    uint32_t frames_down; /* the line's, coded and sent on the channel */
+    uint32_t dropped;     /* the line's frames the channel didn't take (the MS talking) */
+} rdof_t3unit_phone_counts_t;
 
 /* counters */
 typedef struct {
@@ -129,6 +151,9 @@ bool rdof_t3unit_data_tx(rdof_t3unit_t *u, uint32_t src, uint32_t dst, bool grou
 /* True while the site's packet (rdof_t3unit_data_tx) waits for its channel or goes down: the next one waits. A
  * response doesn't count. */
 bool rdof_t3unit_data_busy(const rdof_t3unit_t *u);
+/* No call, call hang or clear on any channel, no call queued and no packet of the site's going: the carrier may stop
+ * for a CW ID (tier3-hat.md 3.9) without cutting anything. */
+bool rdof_t3unit_quiet(const rdof_t3unit_t *u);
 
 /* An MQTT message (any topic the subscriptions bring). */
 void rdof_t3unit_message(rdof_t3unit_t *u, const char *topic, const void *data, size_t len);
@@ -151,6 +176,26 @@ void rdof_t3unit_bm(rdof_t3unit_t *u, uint32_t peer_id, bool mqtt, bool activate
 bool rdof_t3unit_deny(rdof_t3unit_t *u, int net, int kind, const rdof_idrange_t *r, size_t n);
 /* Talkgroup tg always goes up on slot (1, 2) of the login; 0 unpins it. False: no room (16). After rdof_t3unit_bm. */
 bool rdof_t3unit_bm_pin(rdof_t3unit_t *u, uint32_t tg, int slot);
+/* The login's statics from the master's API: a device profile's JSON (its staticSubscriptions), replacing the last
+   ones; never keyed, as pinned ones aren't. The number taken; -1: not a profile, or text NULL (the read failed), the
+   last ones kept. Either way talkgroups wait no longer for it. */
+int rdof_t3unit_bm_statics(rdof_t3unit_t *u, const char *text, size_t len);
+/* A read of the statics starts at a login: no talkgroup is keyed until rdof_t3unit_bm_statics answers (25 s at most),
+   so a static isn't keyed before the site knows it. */
+void rdof_t3unit_bm_statics_wait(rdof_t3unit_t *u);
+/* The site's parrot (a parrot app beside it, tier3.md 3.24): private calls to id come back; 0 none. After
+   rdof_t3unit_init. */
+void rdof_t3unit_parrot(rdof_t3unit_t *u, uint32_t id);
+/* Phone calls' line (tier3.md 3.23) from c, its addresses resolved: false when it's off or they aren't. After
+   rdof_t3unit_init; io's udp sends its datagrams. */
+bool rdof_t3unit_phone(rdof_t3unit_t *u, const rdof_t3phone_cfg_t *c);
+/* A datagram on phone calls' socket sock from ip (host order):port. */
+void rdof_t3unit_phone_rx(rdof_t3unit_t *u, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len);
+const rdof_t3unit_phone_counts_t *rdof_t3unit_phone_counts(const rdof_t3unit_t *u);
+/* The line stops before its sockets close: its calls end, and phone calls are refused until it starts again. */
+void rdof_t3unit_phone_stop(rdof_t3unit_t *u);
+/* No phone call in hand: rdof_t3unit_phone may start the line again (on a new address) losing nothing. */
+bool rdof_t3unit_phone_idle(rdof_t3unit_t *u);
 /* The login came up (logged in) or went down. Call rdof_t3unit_link too with whether any network is up. */
 void rdof_t3unit_bm_link(rdof_t3unit_t *u, bool up);
 /* A DMRD packet from the master (HBlink's form). */
@@ -177,6 +222,12 @@ void rdof_t3unit_slc_late(rdof_t3unit_t *u, int slots);
 const rdof_t3_cfg_t *rdof_t3unit_cfg(const rdof_t3unit_t *u);
 /* Provisioning as received: for rdof_mn_cfg_cache and rdof_mn_cfg_cache_line (rdof_t3unit_apply after loading). */
 rdof_mn_cfg_t *rdof_t3unit_mc(rdof_t3unit_t *u);
+/* The records file (registrations kept through a restart with no network): rdof_t3unit_records_gen moves at each
+   record change; rdof_t3unit_records gives each record as a line of the network's record JSON (no newline) and
+   returns how many; rdof_t3unit_record_line loads one back (false: bad, expired or older than the site's own). */
+uint32_t rdof_t3unit_records_gen(const rdof_t3unit_t *u);
+int rdof_t3unit_records(const rdof_t3unit_t *u, void (*line)(void *ctx, const char *text, size_t len), void *ctx);
+bool rdof_t3unit_record_line(rdof_t3unit_t *u, const char *text, size_t len);
 const rdof_t3rf_t *rdof_t3unit_rf(const rdof_t3unit_t *u);
 const rdof_t3unit_counts_t *rdof_t3unit_counts(const rdof_t3unit_t *u);
 /* The other nodes seen in info and online (*n of them). */

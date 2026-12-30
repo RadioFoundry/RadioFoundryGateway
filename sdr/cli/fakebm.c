@@ -6,7 +6,7 @@
  *
  *   fakebm [--dialect dl5di|homebrew] [--port 62030] [--password P] [--ids ID,ID...]
  *          [--nak-step login|auth|config] [--no-pong] [--reply-s 3] [--reply TEXT] [--no-tms-ack]
- *          [--min-preambles 12] [--log FILE]
+ *          [--min-preambles 12] [--log FILE] [--close-on-data] [--close-s S]
  *
  * It speaks the Homebrew login (RPTL, an acknowledgment + salt, RPTK checked against SHA-256(salt || password),
  * RPTC, ping / pong, MSTNAK, RPTCL), any number of logins at once, each by its ID and address, in one of two dialects
@@ -59,6 +59,7 @@
 #include "rdof/ipgw.h"
 #include "rdof/ipgwtx.h"
 #include "rdof/layer2.h"
+#include "rdof/mmdvm.h"
 #include "rdof/parrot.h"
 #include "rdof/pdu.h"
 #include "rdof/sha256.h"
@@ -82,6 +83,7 @@ typedef struct {
     uint8_t salt[4];
     char salt_hex[9]; /* dl5di: the salt as sent, 8 hex characters */
     double last;
+    double up_at; /* when its login came up */
     uint8_t rptc[RDOF_RPTC_LEN];
     unsigned dmrd_in, dmrd_out;
     uint32_t last_src; /* who was heard here last: the SMS answers go to the peer that heard the radio */
@@ -116,6 +118,8 @@ static struct {
     int nids;
     int nak_step; /* -1 none, else ST_FREE (RPTL), ST_SALTED (RPTK), ST_AUTHED (RPTC) */
     int no_pong, no_tms_ack;
+    int close_on_data; /* the first data header up closes its login (MSTCL) */
+    double close_s;    /* a login closed (MSTCL) this long after it came up, once; 0 never */
     int min_preambles;
     double reply_s;
     const char *reply;
@@ -250,6 +254,30 @@ static void dmrd_down(peer_t *p, const rdof_net_burst_t *b, uint32_t src, uint32
     rdof_dmrd_packet(b->seq, src, dst, p->id, slot, group, dt, n, sid, b->burst, 0, 0, out);
     send_to(p, out, sizeof out);
     p->dmrd_out++;
+}
+
+/* The master's spoken answer to TG 4000: a short private call from 4000 to the key-up's source on its slot (a header,
+ * a superframe of silence, a terminator; all at once: the site decides on its first voice burst). */
+static void unlink_answer(peer_t *p, uint32_t to, int slot)
+{
+    const uint8_t lc[9] = {0x03, 0, 0, (uint8_t)(to >> 16), (uint8_t)(to >> 8), (uint8_t)to, 0, 0x0F, 0xA0};
+    const uint32_t sid = 0x4000u << 16 | ((uint32_t)rand() & 0xFFFF);
+    uint8_t burst[RDOF_BURST_BYTES], out[RDOF_DMRD_LEN];
+    int seq = 0;
+    rdof_lc_burst(lc, RDOF_DT_VOICE_LC_HEADER, 1, rdof_data_sync(RDOF_BS_VOICE), burst);
+    rdof_dmrd_packet(seq++, 4000, to, p->id, slot, false, RDOF_DT_VOICE_LC_HEADER, 0, sid, burst, 0, 0, out);
+    send_to(p, out, sizeof out);
+    for (int n = 0; n < 6; n++) {
+        rdof_silence_burst(n, 1, true, NULL, burst);
+        rdof_dmrd_packet(seq++, 4000, to, p->id, slot, false, n ? RDOF_DT_VOICE : RDOF_DT_VOICE_SYNC, n, sid, burst, 0,
+                         0, out);
+        send_to(p, out, sizeof out);
+    }
+    rdof_lc_burst(lc, RDOF_DT_TERMINATOR_WITH_LC, 1, rdof_data_sync(RDOF_BS_VOICE), burst);
+    rdof_dmrd_packet(seq++, 4000, to, p->id, slot, false, RDOF_DT_TERMINATOR_WITH_LC, 0, sid, burst, 0, 0, out);
+    send_to(p, out, sizeof out);
+    p->dmrd_out += (unsigned)seq;
+    say("unlink: answer to peer %u: 4000 -> %u PC s%d", (unsigned)p->id, (unsigned)to, slot);
 }
 
 /* The replay's own addresses: a private call or data comes back from 9990 to the caller (the parrot swapped them). */
@@ -441,6 +469,7 @@ static void dmrd_up(peer_t *p, const uint8_t *d, size_t n, double now)
                     dropped++;
                 }
             say("unlink: peer %u s%d: %d dynamic TGs dropped", (unsigned)p->id, b.slot, dropped);
+            unlink_answer(p, b.src, b.slot);
         }
     } else if (b.group && b.dst != LOCAL_TG) { /* TG 9: the repeater's own, nowhere else */
         relay_group(p, d, n, &b, now);
@@ -743,6 +772,7 @@ static void received(const struct sockaddr_in *a, const uint8_t *d, size_t n, do
         }
         memcpy(p->rptc, d, RDOF_RPTC_LEN);
         p->state = ST_UP;
+        p->up_at = now;
         answer(a, "RPTACK", id, NULL, 0);
         char c[9], rx[10], tx[10], cc[3], loc[21], desc[20], sw[41], pkg[41];
         say("RPTC %u: up: %s rx %s tx %s cc %s slots %c \"%s\" \"%s\" sw \"%s\" pkg \"%s\"", (unsigned)id,
@@ -758,6 +788,12 @@ static void received(const struct sockaddr_in *a, const uint8_t *d, size_t n, do
     } else if (n >= 53 && !memcmp(d, "DMRD", 4)) {
         if (p->state == ST_UP)
             dmrd_up(p, d, n, now);
+        if (p->state == ST_UP && F.close_on_data && ((d[15] >> 4) & 3) == 2 && (d[15] & 0x0F) == 6) {
+            F.close_on_data = 0;
+            say("peer %u: closed at its data header (MSTCL)", (unsigned)id);
+            answer(a, "MSTCL", id, NULL, 0);
+            p->state = ST_FREE;
+        }
     } else {
         say("%.4s from %u: ignored (%zu bytes)", (const char *)d, (unsigned)id, n);
     }
@@ -768,7 +804,7 @@ static void usage(void)
     fprintf(stderr, "usage: fakebm [--dialect dl5di|homebrew] [--port 62030] [--password P] [--ids ID,...]\n"
                     "              [--nak-step login|auth|config] [--no-pong] [--reply-s S] [--reply TEXT]\n"
                     "              [--no-tms-ack] [--min-preambles 12] [--log FILE]\n"
-                    "              [--static PEER:SLOT:TG ...] [--twin-sid]\n");
+                    "              [--static PEER:SLOT:TG ...] [--twin-sid] [--close-on-data] [--close-s S]\n");
     exit(2);
 }
 
@@ -801,6 +837,10 @@ int main(int argc, char **argv)
             i++;
         } else if (!strcmp(a, "--no-pong"))
             F.no_pong = 1;
+        else if (!strcmp(a, "--close-on-data"))
+            F.close_on_data = 1;
+        else if (!strcmp(a, "--close-s") && v)
+            F.close_s = atof(v), i++;
         else if (!strcmp(a, "--min-preambles") && v)
             F.min_preambles = atoi(v), i++;
         else if (!strcmp(a, "--no-tms-ack"))
@@ -874,6 +914,13 @@ int main(int argc, char **argv)
         rdof_ipgw_tick(&F.gw, now);
         sms_answer_due(now);
         acks_due(now);
+        for (int i = 0; i < MAX_PEERS; i++)
+            if (F.close_s > 0 && F.peers[i].state == ST_UP && now - F.peers[i].up_at >= F.close_s) {
+                F.close_s = 0;
+                say("peer %u: closed (MSTCL)", (unsigned)F.peers[i].id);
+                answer(&F.peers[i].addr, "MSTCL", F.peers[i].id, NULL, 0);
+                F.peers[i].state = ST_FREE;
+            }
         for (int i = 0; i < MAX_PEERS; i++)
             if (F.peers[i].state != ST_FREE && now - F.peers[i].last > 60) {
                 say("peer %u: nothing for 60 s: dropped", (unsigned)F.peers[i].id);

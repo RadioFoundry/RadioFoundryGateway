@@ -438,9 +438,9 @@ typedef struct {
     const char *trunk;    /* the trunk object's JSON (rdof_mn_trunk_info_json), NULL: none */
 } rdof_mn_info_t;
 size_t rdof_mn_info_json(const rdof_site_t *s, int net, const rdof_mn_info_t *i, char *out, size_t cap);
-/* paths_rev: CRC-16/CCITT-FALSE over, for each path on net in order, its index byte, its name and a zero byte;
+/* paths_rev: CRC-16/CCITT-FALSE over, for each path on net or in also in order, its index byte, its name and a zero byte;
  * 0xFFFF for none. */
-uint16_t rdof_mn_paths_rev(const rdof_site_t *s, int net);
+uint16_t rdof_mn_paths_rev(const rdof_site_t *s, int net, uint64_t also);
 /* CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, not reflected, no final XOR): "123456789" gives 0x29B1. */
 uint16_t rdof_mn_crc16(const uint8_t *data, size_t len);
 

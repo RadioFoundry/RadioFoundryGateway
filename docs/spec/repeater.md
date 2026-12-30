@@ -131,9 +131,15 @@ yet on air is dropped. *Basis: ETSI -1 G.2.2 (BOR in Call_Hangtime goes to Repea
 R3.8. The call hang is a timer, not a queue: its terminators are written just in time, at most two ahead in the
 modem (R10.3). *Basis: Design: lets R3.7 happen without DMR_ABORT and without delaying the next call.*
 
-R3.9. **CW ID** (optional, `cwid`): after the BS unkeys, if it sent anything since the last ID and at least
-`cwid_every_s` (default 900 s) has passed, the host waits for the modem to stop transmitting, puts it in idle mode,
-sends SEND_CWID, waits again, and returns it to DMR mode. *Basis: Design (station identification where the license
+R3.9. **CW ID** (optional, `cwid`): an ID is owed once the BS has sent anything since the last one, and due
+`cwid_every_s` (default 600 s) after it. A due ID goes at the first of: the BS unkeys; the BS is unkeyed (an ID
+owed from an earlier unkey); the BS is keyed with no call on either slot and nothing queued (in a call or channel
+hang, which it ends by unkeying). Never during a call. For the ID the host waits for the modem to stop transmitting,
+puts it in idle mode, sends SEND_CWID, waits again, and returns it to DMR mode. The first transmission after start
+is followed by an ID. A call longer than `cwid_every_s` delays the ID to its end.
+**Early ID** (optional, `cwid_early_s`, 0 by default: off): from `cwid_early_s` before the ID is due, the first break
+takes it: the BS unkeys, is unkeyed, or is keyed with no call on either slot and nothing queued. With 600 and 60, a
+busy repeater IDs in the first gap between calls after 9 minutes, so the 10-minute deadline rarely lands in a call. *Basis: Design (station identification where the license
 needs it); MMDVM (CW only from idle, MP 2.11).*
 
 ## 4. RF to RF: the local repeat (duplex)
@@ -565,7 +571,8 @@ receive the slot they're on. *Basis: ETSI -1 5.2.1.6 (politeness per channel; a 
 | DCDM slot spacing | TS2 30 ms after TS1, each slot every 60 ms | | ETSI (R13.2) |
 | CSBK preambles, simplex | 2 | `csbk_preambles` | Design (R11.6) |
 | L, listen before talk | 0.3 s | `listen_s` | Design (R11.7) |
-| CW ID interval | 900 s | `cwid_every_s` | Design (R3.9) |
+| CW ID interval | 600 s | `cwid_every_s` | Design (R3.9) |
+| Early CW ID window | 0 s (off) | `cwid_early_s` | Design (R3.9) |
 | Short LC slot order | ETSI (TS1 high) | `short_lc_ts1_low` | ETSI (R9.1); Design for the option (R9.6) |
 
 ## 15. Open questions

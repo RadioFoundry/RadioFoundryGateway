@@ -16,6 +16,8 @@ pub const WATCH: usize = 128;
 pub const WEB_RADIOS: usize = 100;
 /// An entry's own kind for a call that ended (EV_CH_CLOSE); the others are the events' ACT_* kinds.
 const W_END: u8 = 0xFF;
+/// A phone call's news (EV_PHONE, tier3.md 3.23).
+const W_PHONE: u8 = 0xFE;
 
 #[derive(Clone, Copy, Default)]
 pub struct Entry {
@@ -46,6 +48,7 @@ impl Watch {
     pub fn add(&mut self, now_ms: i64, e: &Event) {
         let kind = match (e.r#type, e.kind) {
             (t3::EV_CH_CLOSE, _) => W_END,
+            (t3::EV_PHONE, _) => W_PHONE,
             (
                 t3::EV_ACTIVITY,
                 k @ (t3::ACT_REG | t3::ACT_GRANT | t3::ACT_QUEUE | t3::ACT_REFUSE | t3::ACT_HEARD | t3::ACT_ANSWER),
@@ -232,6 +235,25 @@ fn entry_json(o: &mut Out, w: &Entry) {
             bool_(o, b",\"group\":", group);
             if w.op == t3::QUEUE_DROP {
                 int(o, b",\"reason\":", i64::from(w.reason));
+            }
+        }
+        W_PHONE => {
+            const OP: [&[u8]; 7] = [b"?", b"dial", b"connect", b"alerting", b"failed", b"end", b"cancel"];
+            str_(o, b",\"what\":", b"phone");
+            str_(o, b",\"op\":", OP[usize::from(w.op).min(OP.len() - 1)]);
+            int(o, b",\"id\":", i64::from(w.src));
+            int(o, b",\"to\":", i64::from(w.dst));
+            if w.op == t3::PH_CONNECT || w.op == t3::PH_END {
+                chan(o, w.ch);
+            }
+            if w.op == t3::PH_FAILED {
+                int(o, b",\"reason\":", i64::from(w.reason));
+            }
+            if w.op == t3::PH_END {
+                let why = close_why(w.why);
+                if !why.is_empty() {
+                    str_(o, b",\"why\":", why);
+                }
             }
         }
         t3::ACT_REFUSE => {

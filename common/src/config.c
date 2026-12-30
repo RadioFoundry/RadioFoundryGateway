@@ -688,7 +688,7 @@ static bool unit_roamer(ctx_t *c, const rdof_plan_t *p, const rdof_unit_t *u, co
         double *p;
     } fl[] = {{"listen_s", 0.3, &cfg->listen_s}, {"clear_s", 2.0, &cfg->clear_s}, {"answer_s", 0.75, &cfg->answer_s},
               {"answer_max_s", 5.0, &cfg->answer_max_s}, {"idle_after_s", 0, &cfg->idle_after_s},
-              {"cwid_every_s", 900, &cfg->cwid_every_s}};
+              {"cwid_every_s", 600, &cfg->cwid_every_s}};
     for (size_t k = 0; k < sizeof fl / sizeof fl[0]; k++)
         if (!fget(c, r, fl[k].k, fl[k].d, fl[k].p, where))
             return false;
@@ -756,8 +756,11 @@ static bool unit_repeater(ctx_t *c, const rdof_plan_t *p, const rdof_unit_t *u, 
             return err(c, "%s: frequencies.%s has tx false: nothing transmits on it", where, s->freq[f].name);
     cfg->power = rdof_txpower_level(&c->map, s->freq[out].power_dbm);
     if (!fget(c, r, "hang_s", 5.0, &cfg->hang_s, where) || !fget(c, r, "call_hang_s", 3.0, &cfg->call_hang_s, where) ||
-        !fget(c, r, "cwid_every_s", 900, &cfg->cwid_every_s, where))
+        !fget(c, r, "cwid_every_s", 600, &cfg->cwid_every_s, where) ||
+        !fget(c, r, "cwid_early_s", 0, &cfg->cwid_early_s, where))
         return false;
+    if (!(cfg->cwid_early_s == 0 || (cfg->cwid_early_s > 0 && cfg->cwid_early_s < cfg->cwid_every_s)))
+        return err(c, "%s: cwid_early_s: 0 or more, less than cwid_every_s", where);
     if (!jitter(c, r, where, cfg))
         return false;
     sget(c, r, "cwid", "", cfg->cwid, sizeof cfg->cwid);
@@ -1146,6 +1149,8 @@ size_t rdof_config_describe(const rdof_config_t *c, char *out, size_t cap)
         add(&s, "sfr=%d;inbound=%d;ts1low=%d;timing=%s;", c->sfr, c->inbound_slot, c->short_lc_ts1_low, tm);
     }
     add(&s, "cwid=%s,%s;", c->cwid, f3(c->cwid_every_s, a));
+    if (c->cwid_early_s > 0)
+        add(&s, "cwid_early=%s;", f3(c->cwid_early_s, a));
     if (c->has_parrot)
         add(&s, "parrot=%lu;", (unsigned long)c->parrot);
     if (c->has_location)

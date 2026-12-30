@@ -62,7 +62,7 @@ void rdof_repeater_init(rdof_repeater_t *r, rdof_radio_t *radio, uint32_t peer_i
     r->inactivity_s = 5.0;
     rdof_repeater_set_call_hang(r, 3.0);
     r->prebuffer = 6;
-    r->cwid_every_s = 900.0;
+    r->cwid_every_s = 600.0;
     r->inbound = 1;
     r->outbound = 2;
     for (int n = 1; n <= 2; n++) {
@@ -497,8 +497,33 @@ static bool key(rdof_repeater_t *r)
         !(rdof_modem_set_mode(modem(r), RDOF_MODE_DMR) && rdof_modem_dmr_start(modem(r), true)))
         return false;
     r->keyed = true;
+    r->keyed_at = now_of(r);
     if (r->on_key)
         r->on_key(r->ctx, true);
+    return true;
+}
+
+/* R3.9: a CW ID is owed once the repeater has sent since its last one, and due cwid_every_s after that one. */
+static bool id_due(const rdof_repeater_t *r, double now)
+{
+    return r->cwid[0] && r->sent_since_id && now - r->last_id >= r->cwid_every_s;
+}
+
+/* R3.9: an owed ID a break takes: from cwid_early_s before it is due. */
+static bool id_break(const rdof_repeater_t *r, double now)
+{
+    return r->cwid[0] && r->sent_since_id && now - r->last_id >= r->cwid_every_s - r->cwid_early_s;
+}
+
+/* The modem sends CW only from idle: unkeyed first, back to DMR after. */
+static bool send_id(rdof_repeater_t *r)
+{
+    if (!wait_until_quiet(r) || !rdof_modem_set_mode(modem(r), RDOF_MODE_IDLE) ||
+        !rdof_modem_send_cwid(modem(r), r->cwid) || !wait_until_quiet(r) ||
+        !rdof_modem_set_mode(modem(r), RDOF_MODE_DMR))
+        return false;
+    r->last_id = now_of(r);
+    r->sent_since_id = false;
     return true;
 }
 
@@ -516,15 +541,7 @@ static bool unkey(rdof_repeater_t *r, double now)
     }
     if (r->on_key)
         r->on_key(r->ctx, false);
-    if (r->cwid[0] && r->sent_since_id && now - r->last_id >= r->cwid_every_s) {
-        if (!wait_until_quiet(r) || !rdof_modem_set_mode(modem(r), RDOF_MODE_IDLE) ||
-            !rdof_modem_send_cwid(modem(r), r->cwid) || !wait_until_quiet(r) ||
-            !rdof_modem_set_mode(modem(r), RDOF_MODE_DMR))
-            return false;
-        r->last_id = now_of(r);
-        r->sent_since_id = false;
-    }
-    return true;
+    return !id_break(r, now) || send_id(r);
 }
 
 /* R9.4: a new short LC whenever either slot's activity changes, the Null one when both are idle. */
@@ -1268,7 +1285,16 @@ static bool transmit(rdof_repeater_t *r, double now)
         any |= active[n];
         traffic |= s->count > 0;
     }
+    bool calls = false;
+    for (int n = 1; n <= 2; n++)
+        calls |= r->slots[n].count > 0 || r->slots[n].rf.active || r->slots[n].net >= 0;
+    /* R3.9: between calls, in a call hang, an ID goes keyed a whole cwid_every_s, or early (cwid_early_s) */
+    const bool held = now - r->keyed_at >= r->cwid_every_s && id_due(r, now);
+    if (r->keyed && !calls && (held || (r->cwid_early_s > 0 && id_break(r, now))))
+        return unkey(r, now);
     if (!any) {
+        if (!r->keyed && id_break(r, now))
+            return send_id(r); /* R3.9: owed since the last unkey */
         if (r->keyed && now >= r->tx_until && !r->slots[1].rf.active && !r->slots[2].rf.active &&
             r->slots[1].net < 0 && r->slots[2].net < 0)
             return unkey(r, now); /* R3.4 */

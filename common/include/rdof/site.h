@@ -157,6 +157,10 @@ typedef struct {
     rdof_rule_t rule[RDOF_SITE_MAX_RULES];
     /* the rules, by network: the talkgroups and private-call IDs it may not carry (first matching rule wins) */
     rdof_idset_t net_deny_tg[RDOF_SITE_MAX_NETS], net_deny_pc[RDOF_SITE_MAX_NETS];
+    /* the trunked site's path as the first MQTT network's rules leave it, when its own traffic takes another network
+       (a BrandMeister login): info lists it there with these sets. trunk_net -1: none */
+    int trunk_net;
+    rdof_idset_t trunk_tg, trunk_ptt, trunk_pc;
     /* what's left to set up, said and shown (/api/status settings_warning); "" none. A login network with its
        host, password or an ID left empty or 0 is left out (not an error), and named here */
     char setup[200];

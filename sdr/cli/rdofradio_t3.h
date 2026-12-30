@@ -38,6 +38,7 @@
 #include <stdint.h>
 
 #include "rdof/layer2.h"
+#include "rdof/netcalls.h"
 #include "rdof/sdr/demod.h"
 #include "rdofradio_cfg.h"
 
@@ -109,8 +110,12 @@ typedef struct {
 } rdofradio_t3_hat_t;
 bool rdofradio_t3_start_hat(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, const rdofradio_t3_dev_t *dev,
                             const rdofradio_t3_hat_t *hat, char *err, size_t cap);
-/* A bench job has the modem (true; nothing written, the grid dropped), or it's back (false: set up again first). */
-void rdofradio_t3_hat_pause(bool pause);
+/* A bench job or the CW ID has the modem (true; nothing written, the grid dropped; why for the log), or it's back
+ * (false: set up again first; why unused). */
+void rdofradio_t3_hat_pause(bool pause, const char *why);
+/* No call on the site, none queued and no packet of the site's going: the modem may stop for a CW ID (tier3-hat.md
+ * 3.9). */
+bool rdofradio_t3_hat_quiet(void);
 /* Whether the modem has been off the air some seconds at now (it started over, or doesn't answer): it wants its setup
  * again. True once per try, and the site lets go of it: rdofradio_t3_hat_again() once it is set up. */
 bool rdofradio_t3_hat_down(double now);
@@ -160,6 +165,9 @@ void rdofradio_t3_carrier2(char *out, size_t cap, uint32_t *sent, uint32_t *hear
 /* The web page's view of the site (rdof_t3unit_web_json: registrations and recent activity); 0 when none runs or it
  * doesn't fit. */
 size_t rdofradio_t3_web_json(char *out, size_t cap);
+/* The site's BrandMeister login for the status page (rdof_hb_peer_login_status into out), whether it's up and what
+ * crossed it; false when the site has none. */
+bool rdofradio_t3_bm(char *out, size_t cap, bool *up, unsigned *tx, unsigned *rx);
 /* The bench's site op (bench-api.md 14.13): a line for the air MSs (--air-ms), as a script line without its time or
  * as one on ROOT/node/NODE/air-ms; false with err the reason (no site, a bad line, an ID not among them). */
 bool rdofradio_t3_air_line(const char *line, char *err, size_t cap);
@@ -168,5 +176,8 @@ void rdofradio_t3_air_voice(const uint8_t *frames, size_t n);
 /* The air MSs as a JSON array (each one's id, state, registration, channel and calls); 0 when it doesn't fit. */
 size_t rdofradio_t3_air_json(char *out, size_t cap);
 void rdofradio_t3_stop(void);
+/* From rdofradio.c: a network call the site airs starts or ends ("start", "end"; d its seconds), for last heard.
+   carrier: 0 the radio's own row; k > 0 carrier k's ("<radio> c<k>"), so calls on two carriers keep their rows. */
+void rdofradio_net_heard(const char *action, const rdof_tx_call_info_t *c, double d, int carrier);
 
 #endif

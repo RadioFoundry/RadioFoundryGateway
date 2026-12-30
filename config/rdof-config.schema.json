@@ -402,6 +402,7 @@
             "active_slots": {"$ref": "#/$defs/active_slots"},
             "cwid": {"type": "string"},
             "cwid_every_s": {"type": "number", "minimum": 0},
+            "cwid_early_s": {"type": "number", "minimum": 0},
             "prebuffer": {},
             "jitter_buffer": {},
             "jitter_min_ms": {"type": "number", "minimum": 0},
@@ -485,6 +486,7 @@
         "split": {"$ref": "#/$defs/split"},
         "cwid": {"type": "string"},
         "cwid_every_s": {"type": "number", "minimum": 0},
+        "cwid_early_s": {"type": "number", "minimum": 0},
         "prebuffer": {},
         "jitter_buffer": {},
         "jitter_min_ms": {"type": "number", "minimum": 0},
@@ -562,10 +564,43 @@
         "broadcast": {"type": "object"},
         "services": {"type": "object"},
         "auth": {"enum": ["off", "registration", "required"]},
+        "cwid": {"type": "string"},
+        "cwid_every_s": {"type": "number", "exclusiveMinimum": 0},
+        "cwid_early_s": {"type": "number", "minimum": 0},
         "standby": {"oneOf": [{"type": "boolean"},
                               {"type": "object", "additionalProperties": false,
                                "properties": {"takeover_s": {"type": "number", "minimum": 12, "maximum": 120},
-                                              "fence_s": {"type": "number", "minimum": 9, "maximum": 60}}}]}
+                                              "fence_s": {"type": "number", "minimum": 9, "maximum": 60}}}]},
+        "phone": {
+          "type": "object", "additionalProperties": false, "required": ["sip", "vocoder"],
+          "description": "Phone calls through the PSTN gateway (docs/spec/fw/tier3.md 3.23).",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "sip": {
+              "type": "object", "additionalProperties": false, "required": ["server", "user"],
+              "properties": {
+                "server": {"type": "string", "maxLength": 63},
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "domain": {"type": "string", "maxLength": 63},
+                "user": {"type": "string", "maxLength": 31},
+                "auth_user": {"type": "string", "maxLength": 31},
+                "password": {"type": "string", "maxLength": 63},
+                "local_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "rtp_port": {"type": "integer", "minimum": 2, "maximum": 65534, "multipleOf": 2,
+                             "description": "RTCP the next; each call after the first two more, all under 65536"},
+                "register_s": {"type": "integer", "minimum": 60, "maximum": 86400},
+                "codec": {"enum": ["pcmu", "pcma"]}
+              }
+            },
+            "vocoder": {"type": "string", "maxLength": 63, "description": "host or host:port (2460)"},
+            "ms": {"type": "integer", "minimum": 0, "maximum": 16776415},
+            "call_s": {"type": "number", "minimum": 0, "maximum": 4094},
+            "ring_s": {"type": "number", "minimum": 5, "maximum": 120},
+            "vox": {"type": "boolean"},
+            "vox_dbfs": {"type": "integer", "minimum": -90, "maximum": -10},
+            "max_calls": {"type": "integer", "minimum": 1, "maximum": 4}
+          }
+        }
       }
     },
     "app3": {
@@ -614,6 +649,7 @@
         "renew_s": {"type": "number", "minimum": 0, "maximum": 3600, "description": "A trunked site's login: key a wanted talkgroup again after this long with nothing keyed on it there (default 840; 0 never)."},
         "unlink_s": {"type": "number", "minimum": 0, "maximum": 3600, "description": "A trunked site's login: TG 4000 this long after the last call on a talkgroup no radio wants (default 120)."},
         "announce": {"type": "boolean", "description": "A trunked site's login: a radio that registers is keyed from its ID on TG 9 so the master routes its private calls there (default true)."},
+        "statics_h": {"type": "number", "minimum": 0, "maximum": 168, "description": "A trunked site's BrandMeister login: read its statics from BrandMeister's API this often (hours) and at each login, and never key them (default 4; 0 never)."},
         "ts1_tg": {"type": "array", "maxItems": 16, "items": {"type": "integer", "minimum": 1, "maximum": 16777215}, "description": "A trunked site's login: talkgroups that always go on its slot 1."},
         "ts2_tg": {"type": "array", "maxItems": 16, "items": {"type": "integer", "minimum": 1, "maximum": 16777215}, "description": "A trunked site's login: talkgroups that always go on its slot 2."}
       }

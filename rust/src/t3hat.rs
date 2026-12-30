@@ -1243,6 +1243,7 @@ const SIM_BURST_S: f64 = 264.0 * SIM_BIT_S;
 const SIM_TAG_S: f64 = 72.0 * SIM_BIT_S; // the inbound tag moves to the outbound timeslot 9 bytes into its burst
 const SIM_RX_LATENCY: f64 = 0.001;
 const SIM_WATCHDOG: f64 = 1.0;
+const SIM_CW_S: f64 = 1.5; // a CW ID's air time
 const SIM_HOLD: u32 = 20; // slots after a key-up by DMR_START 1: the queues not read, the AT 0
 const SIM_JITTER: f64 = 0.0008; // the fetch lead's spread (the bit buffer 1016-1023 bits)
 const IDLE_BURST: [u8; BURST] = [0x55; BURST]; // the sim's own fill: not a valid burst, never one of the host's
@@ -1320,6 +1321,9 @@ pub struct Sim {
     slip: (i64, f64),     // from this slot of a key-up on, its slots this much later (tier3-hat.md H12)
     space_lag: [f64; 2],  // each timeslot's status counts a burst queued this long after it's fetched (H16)
     took_t: [[f64; 8]; 2], // when each timeslot's last bursts were fetched
+    pub cws: u32,         // CW IDs sent
+    cw_until: f64,        // transmitting a CW ID until then
+    pub cw_lost: u32,     // the next SEND_CWIDs lost on the way: no reply, no CW
 }
 
 const ACK: u8 = 0x70;
@@ -1376,6 +1380,9 @@ impl Sim {
             slip: (0, 0.0),
             space_lag: [0.0; 2],
             took_t: [[f64::NEG_INFINITY; 8]; 2],
+            cws: 0,
+            cw_until: f64::NEG_INFINITY,
+            cw_lost: 0,
         }
     }
 
@@ -1491,7 +1498,7 @@ impl Sim {
             }
             0x01 => {
                 self.status_t = t;
-                let flags = u8::from(self.keyed);
+                let flags = u8::from(self.keyed || t < self.cw_until);
                 let space = |n: usize| ((SIM_FIFO_BYTES - n * BURST) / 35) as u8;
                 let held = |ts: usize| self.took_t[ts].iter().filter(|&&f| t - f < self.space_lag[ts]).count();
                 let (s1, s2) = (space(self.qn[0] + held(0)), space(self.qn[1] + held(1)));
@@ -1565,6 +1572,15 @@ impl Sim {
             0x1E => {
                 let ts = if p.first().copied().unwrap_or(1) == 2 { 1 } else { 0 };
                 self.abort[ts] = true;
+            }
+            0x0A if self.cw_lost > 0 => self.cw_lost -= 1,
+            0x0A if self.dmr || self.keyed || t < self.cw_until => {
+                self.naks += 1;
+                self.reply(NAK, &[cmd, 2]); // CW only from idle, unkeyed
+            }
+            0x0A => {
+                self.cws += 1;
+                self.cw_until = t + SIM_CW_S; // taken: no reply (only a refusal has one)
             }
             _ => self.reply(ACK, &[cmd]),
         }
@@ -2008,6 +2024,11 @@ pub unsafe extern "C" fn rdof_t3hatsim_dead(s: *mut Sim) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_cw_lost(s: *mut Sim, n: u32) {
+    (*s).cw_lost = n;
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rdof_t3hatsim_restart(s: *mut Sim) {
     (*s).restart();
 }
@@ -2022,11 +2043,11 @@ pub unsafe extern "C" fn rdof_t3hatsim_hear(s: *mut Sim, t_sync: f64, control: u
     (*s).hear(t_sync, control, &*(burst as *const [u8; BURST]));
 }
 
-/// Its counts: key-ups, unkeys, watchdog drops (while keyed), short LC cycles latched Null, writes NAKed.
+/// Its counts: key-ups, unkeys, watchdog drops (while keyed), short LC cycles latched Null, NAKs, CW IDs.
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3hatsim_counts(s: *const Sim, out: *mut u32) {
     let s = &*s;
-    let c = [s.keyups, s.unkeys, s.drops, s.nulls, s.naks];
+    let c = [s.keyups, s.unkeys, s.drops, s.nulls, s.naks, s.cws];
     core::ptr::copy_nonoverlapping(c.as_ptr(), out, c.len());
 }
 

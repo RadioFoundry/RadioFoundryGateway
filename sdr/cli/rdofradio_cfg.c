@@ -218,6 +218,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         t->bm_announce = ni < 0 || rdof_jnode(d, ni)->b;
         const int ui = m >= 0 ? rdof_jget(d, m, "unlink_s") : -1;
         t->bm_unlink_s = ui >= 0 && rdof_jnode(d, ui)->type == RDOF_JNUM ? rdof_jnode(d, ui)->num : 120;
+        const int hi = m >= 0 ? rdof_jget(d, m, "statics_h") : -1;
+        t->bm_statics_h = !t->bm_dl5di ? 0 : hi >= 0 && rdof_jnode(d, hi)->type == RDOF_JNUM ? rdof_jnode(d, hi)->num : 4;
         t->bm_npin = 0;
         for (int sl = 1; sl <= 2 && m >= 0; sl++) {
             const int ai = rdof_jget(d, m, sl == 1 ? "ts1_tg" : "ts2_tg");
@@ -275,6 +277,45 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
             snprintf(err, cap, "apps.%s.standby: needs the site's mqtt network", where);
             return false;
         }
+    }
+    /* "cwid", "cwid_every_s", "cwid_early_s" (tier3-hat.md 3.9): off unless set */
+    t->cwid[0] = 0, t->cwid_every_s = 600, t->cwid_early_s = 0;
+    {
+        const rdof_jdoc_t *d = rdof_plan_doc(p);
+        const int a = rdof_plan_app_node(p, u->app);
+        const int ci = a >= 0 ? rdof_jget(d, a, "cwid") : -1, ei = a >= 0 ? rdof_jget(d, a, "cwid_every_s") : -1;
+        const rdof_jnode_t *cn = ci >= 0 ? rdof_jnode(d, ci) : NULL, *en = ei >= 0 ? rdof_jnode(d, ei) : NULL;
+        const char *where = s->app[u->app].name;
+        if (cn && cn->type == RDOF_JSTR) {
+            snprintf(t->cwid, sizeof t->cwid, "%s", cn->str);
+        } else if (cn && cn->type != RDOF_JNULL) {
+            snprintf(err, cap, "apps.%s.cwid: the text to send in CW, such as a callsign", where);
+            return false;
+        }
+        if (en && (en->type != RDOF_JNUM || !(en->num > 0))) {
+            snprintf(err, cap, "apps.%s.cwid_every_s: a number of seconds over 0", where);
+            return false;
+        }
+        if (en)
+            t->cwid_every_s = en->num;
+        const int yi = a >= 0 ? rdof_jget(d, a, "cwid_early_s") : -1;
+        const rdof_jnode_t *yn = yi >= 0 ? rdof_jnode(d, yi) : NULL;
+        if (yn && (yn->type != RDOF_JNUM || !(yn->num >= 0 && yn->num < t->cwid_every_s))) {
+            snprintf(err, cap, "apps.%s.cwid_early_s: a number of seconds, 0 or more, less than cwid_every_s", where);
+            return false;
+        }
+        if (yn)
+            t->cwid_early_s = yn->num;
+    }
+    if (!rdof_t3cfg_phone(p, unit, &t->phone, err, cap))
+        return false;
+    /* a parrot app beside the site: the site answers it (tier3.md 3.24) */
+    const int pa = rdof_site_app_of(s, RDOF_APP_PARROT);
+    t->parrot = pa >= 0 ? rdof_idset_single(&s->app[pa].pc) : 0;
+    if (pa >= 0 && (!t->parrot || !rdof_idset_empty(&s->app[pa].tg))) {
+        snprintf(err, cap, "apps.%s: beside a tier3 site the parrot answers private calls: one ID in pc, no tg",
+                 s->app[pa].name[0] ? s->app[pa].name : "parrot");
+        return false;
     }
     /* the IP gateway app beside the site: the site's packet data goes to it (tier3.md 3.16) */
     o->has_ipgw = false;
@@ -484,6 +525,7 @@ void rdofradio_cfg_apply_unit(const rdof_config_t *c, rdof_repeater_t *r)
     r->jb.max = rdof_jb_bursts(c->jitter_max_ms);
     snprintf(r->cwid, sizeof r->cwid, "%s", c->cwid);
     r->cwid_every_s = c->cwid_every_s;
+    r->cwid_early_s = c->cwid_early_s;
 }
 
 void rdofradio_cfg_apply_txvr(const rdofradio_cfg_t *o, rdof_txvr_t *t)

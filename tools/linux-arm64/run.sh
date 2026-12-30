@@ -24,10 +24,13 @@ if [ -f "$U" ]; then
     rm -f "$U"
     chmod 755 "$S/new"
     if "$S/new" --help 2>&1 | grep -q "^usage: rdofradio"; then
-        [ -f "$B/rdofradio" ] && cp "$B/rdofradio" "$B/rdofradio.prev"
-        mv "$S/new" "$B/rdofradio"
-        echo 0 > "$S/fails"
-        say "updated"
+        if { [ ! -f "$B/rdofradio" ] || cp "$B/rdofradio" "$B/rdofradio.prev"; } && mv "$S/new" "$B/rdofradio"; then
+            echo 0 > "$S/fails"
+            say "updated"
+        else # e.g. Pi-Star's root file system, read-only unless remounted
+            rm -f "$S/new"
+            say "update failed: $B can't be written (a read-only file system?); the program before it runs"
+        fi
     else
         rm -f "$S/new"
         say "update refused: it doesn't run here"

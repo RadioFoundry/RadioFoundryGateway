@@ -588,7 +588,7 @@ enum {
 
 typedef struct {
     rdof_modem_t *m;
-    int mode, writes, waits, sleeps, replies, rx, lost, nak_cmd, nak_err, rssi;
+    int mode, writes, waits, sleeps, replies, rx, lost, nak_cmd, nak_err, rssi, wait_ms;
 } port_t;
 
 static void feed_frame(port_t *p, uint8_t cmd, const uint8_t *pl, size_t n)
@@ -638,6 +638,7 @@ static bool p_wait(void *ctx, int ms)
 {
     port_t *p = ctx;
     p->waits++;
+    p->wait_ms = ms;
     if (p->mode == P_UNPLUG_WAITING)
         rdof_modem_fail(p->m, "unplugged");
     if (p->mode == P_LATE) {
@@ -708,6 +709,18 @@ static void t_modem(void)
     CHECK(!rdof_modem_status(&m, &st) && !strcmp(m.error, "short status reply"), "short status: %s", m.error);
     modem_on(&m, &p, P_SILENT);
     CHECK(!rdof_modem_status(&m, &st), "status: no reply");
+    modem_on(&m, &p, P_SILENT);
+    CHECK(!rdof_modem_send_cwid(&m, "W1AW") && m.no_reply == 1, "CW ID: no reply, not taken");
+    modem_on(&m, &p, P_SILENT);
+    CHECK(rdof_modem_send_cwid_unacked(&m, "W1AW") && m.no_reply == 0 && !m.error[0],
+          "CW ID unacked: no reply is taken: %s", m.error);
+    CHECK(p.wait_ms == 250 && m.timeout_ms == 1000, "CW ID unacked: a refusal waited on 250 ms (%d), then %d again",
+          p.wait_ms, m.timeout_ms);
+    modem_on(&m, &p, P_ACK);
+    CHECK(rdof_modem_send_cwid_unacked(&m, "W1AW"), "CW ID unacked: an ACK is taken");
+    modem_on(&m, &p, P_NAK);
+    CHECK(!rdof_modem_send_cwid_unacked(&m, "W1AW") && m.refused == 1 && strstr(m.error, "refused command 0x0a"),
+          "CW ID unacked: a NAK refuses it: %s", m.error);
     /* what the modem hears, unasked */
     modem_on(&m, &p, P_SILENT);
     uint8_t d[36] = {0x42};
@@ -2205,20 +2218,43 @@ static void t_tracker_edges(void)
               "CSBK %02x/%02x addressing", cs[i].op, cs[i].fid);
     }
     /* on a Tier III carrier (a C_ALOHA heard) the opcodes are Tier III's: a random access request, not a call alert */
+    /* a C_RAND by its Service_Kind (octet 3's low 4 bits): a registration's target is its talkgroup with
+       TRGT_ADR_CNTS 1 (octet 3's top 2 bits), else no address (REGI); Reg_Dereg is octet 2's bit 1 */
     static const struct {
-        uint8_t op;
+        uint8_t op, b2, b3;
         const char *desc;
-    } t3[] = {{0x1F, "Random Access Request"}, {0x20, "Acknowledgment"}, {0x24, NULL}, {0x04, NULL}};
+        uint32_t dst;
+        bool group;
+    } t3[] = {
+        {0x1F, 0, 0x00, "Private Call Request", 100, false},
+        {0x1F, 0, 0x01, "Group Call Request", 100, true},
+        {0x1F, 0, 0x05, "Group Short Data", 100, true},
+        {0x1F, 0x02, 0x4E, "Registration Request", 100, true},
+        {0x1F, 0x02, 0x0E, "Registration Request", 0xFFFEC6, false},
+        {0x1F, 0x02, 0x8E, "Registration Request", 0xFFFEC6, false},
+        {0x1F, 0, 0x0E, "Deregistration Request", 0xFFFEC6, false},
+        {0x1F, 0, 0x0B, "Random Access Request", 100, false},
+        {0x20, 0, 0, "Acknowledgment", 100, false},
+        {0x24, 0, 0, NULL, 0, false},
+        {0x04, 0, 0, NULL, 0, false},
+    };
     for (size_t i = 0; i < sizeof t3 / sizeof t3[0]; i++) {
         trk_on(0, 0);
         trk_csbk(0x19, 0, 0, 0, 0, 0, b);
         trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 100.0);
-        trk_csbk(t3[i].op, 0, 0, 0, 100, 200, b);
+        trk_csbk(t3[i].op, 0, t3[i].b2, t3[i].b3, 100, 200, b);
+        trk.nframes = 0;
         trk_feed(RDOF_DT_CSBK, 0, 1, b, NAN, 101.0);
         char want[96];
         snprintf(want, sizeof want, "\"csbk_desc\":\"%s\"", t3[i].desc ? t3[i].desc : "");
-        CHECK(t3[i].desc ? trk_said(want) : !trk_said("csbk_desc"), "Tier III CSBK %02x: %s", t3[i].op, trk.log);
+        CHECK(t3[i].desc ? trk_said(want) : !trk_said("csbk_desc"), "Tier III CSBK %02x/%02x: %s", t3[i].op, t3[i].b3,
+              trk.log);
         CHECK(!trk_said("Call Alert") && !trk_said("Radio Check"), "Tier III CSBK %02x: %s", t3[i].op, trk.log);
+        if (t3[i].desc)
+            CHECK(trk.nframes == 1 && trk.frames[0].src == 200 && trk.frames[0].dst == t3[i].dst &&
+                      trk.frames[0].group == t3[i].group,
+                  "Tier III CSBK %02x/%02x addressing: %u, group %d", t3[i].op, t3[i].b3,
+                  trk.nframes ? (unsigned)trk.frames[0].dst : 0, trk.nframes ? trk.frames[0].group : -1);
     }
     /* ... and conventional again once the control channel has been gone a while */
     trk_on(0, 0);
@@ -3763,6 +3799,10 @@ static void t_config_errors(void)
          "apps.R: hang_s > 0 and call_hang_s >= 0"},
         {T_REP, "", ", \"cwid_every_s\": \"x\"",
          "apps.R: cwid_every_s isn't a number"},
+        {T_REP, "", ", \"cwid_early_s\": 600",
+         "apps.R: cwid_early_s: 0 or more, less than cwid_every_s"},
+        {T_REP, "", ", \"cwid_early_s\": -1",
+         "apps.R: cwid_early_s: 0 or more, less than cwid_every_s"},
         {T_REP, "", ", \"prebuffer\": \"x\"",
          "apps.R: prebuffer isn't a whole number"},
         {T_REP, "", ", \"active_slots\": [3]",
@@ -4112,6 +4152,14 @@ static void t_config_edges(void)
                  sizeof error);
     CHECK(ok && !strcmp(cfg.cwid, "N0CALL") && cfg.cwid_every_s == 600, "sfr cwid: %s %g %s", cfg.cwid,
           cfg.cwid_every_s, error);
+    /* the early CW ID: off by default, on in the description only when set */
+    ok = cfg_try(T_REP, "", "", &cfg, error, sizeof error);
+    CHECK(ok && cfg.cwid_early_s == 0, "cwid_early_s default: %g %s", cfg.cwid_early_s, error);
+    ok = cfg_try(T_REP, "", ", \"cwid\": \"N0CALL\", \"cwid_early_s\": 60", &cfg, error, sizeof error);
+    char desc[2048];
+    rdof_config_describe(&cfg, desc, sizeof desc);
+    CHECK(ok && cfg.cwid_early_s == 60 && strstr(desc, "cwid=N0CALL,600.0;cwid_early=60.0;"), "cwid_early_s: %g %s %s",
+          cfg.cwid_early_s, error, desc);
     /* env references: falsy, and "" as text; almost-references are text */
     ok = cfg_try(T_ROAM, ", \"callsign\": \"${CALL}\"", ", \"cwid\": \"${CWID}\"", &cfg, error, sizeof error);
     CHECK(ok && !strcmp(cfg.callsign, "R") && !strcmp(cfg.cwid, ""), "env: %s %s %s", cfg.callsign, cfg.cwid, error);

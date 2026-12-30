@@ -61,7 +61,7 @@ void rdof_txvr_init(rdof_txvr_t *t, rdof_radio_t *radio, uint32_t peer_id)
     t->csbk_preambles = 2;
     t->answer_s = 0.75;
     t->answer_max_s = 5.0;
-    t->cwid_every_s = 900.0;
+    t->cwid_every_s = 600.0;
     t->tuned_at = -INFINITY;
     t->air_until = -INFINITY;
     t->last_status = -INFINITY;

@@ -168,12 +168,14 @@ void rdof_t3hatsim_input(rdof_t3hatsim_t *s, double now, const uint8_t *d, size_
 size_t rdof_t3hatsim_output(rdof_t3hatsim_t *s, uint8_t *out, size_t cap);
 /* An MS's burst on the inbound, its sync ending at t_sync: reported as DMR_DATA1/2 once the burst ends. */
 void rdof_t3hatsim_hear(rdof_t3hatsim_t *s, double t_sync, uint8_t control, const uint8_t burst[33]);
-/* Its counts: key-ups, unkeys, watchdog drops while keyed, short LC cycles latched Null while written, NAKs. */
-void rdof_t3hatsim_counts(const rdof_t3hatsim_t *s, uint32_t out[5]);
+/* Its counts: key-ups, unkeys, watchdog drops while keyed, short LC cycles latched Null while written, NAKs, CW IDs. */
+void rdof_t3hatsim_counts(const rdof_t3hatsim_t *s, uint32_t out[6]);
 /* Left in DMR and keyed by another host a moment before now. */
 void rdof_t3hatsim_left_keyed(rdof_t3hatsim_t *s, double now);
 /* Its transmitter not running, as SET_FREQ while keyed leaves it: all replies as before, nothing on the air. */
 void rdof_t3hatsim_dead(rdof_t3hatsim_t *s);
+/* The next n SEND_CWIDs lost on the way: no reply, no CW. */
+void rdof_t3hatsim_cw_lost(rdof_t3hatsim_t *s, uint32_t n);
 /* Started over: off the air at once, no bursts taken until it is set up again. */
 void rdof_t3hatsim_restart(rdof_t3hatsim_t *s);
 /* Its clock to now. */

@@ -271,6 +271,11 @@ unsafe fn write_frame(m: *mut RdofModem, cmd: u8, payload: &[u8]) -> bool {
 }
 
 unsafe fn request(m: *mut RdofModem, cmd: u8, payload: &[u8]) -> bool {
+    request_q(m, cmd, payload, false)
+}
+
+/// quiet_ok: no reply means taken (a modem that answers the command only to refuse it).
+unsafe fn request_q(m: *mut RdofModem, cmd: u8, payload: &[u8], quiet_ok: bool) -> bool {
     set_reply_ready(m, false);
     set_waiting_for(m, cmd.into());
     (*m).requests = (*m).requests.wrapping_add(1);
@@ -285,6 +290,10 @@ unsafe fn request(m: *mut RdofModem, cmd: u8, payload: &[u8]) -> bool {
     if failed(m) {
         error_failed(m);
         return false;
+    }
+    if !came && quiet_ok {
+        set_error(m, |_| {});
+        return true;
     }
     if !came {
         (*m).no_reply = (*m).no_reply.wrapping_add(1);
@@ -393,6 +402,23 @@ pub unsafe extern "C" fn rdof_modem_set_mode(m: *mut RdofModem, mode: c_int) -> 
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_modem_send_cwid(m: *mut RdofModem, text: *const c_char) -> bool {
+    send_cwid(m, text, false)
+}
+
+/// The same to a modem that answers SEND_CWID only to refuse it (a Tier III site's): no reply in CWID_NAK_MS is
+/// taken, a NAK isn't. Waited on no longer, so the caller sees a short ID on its status.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_modem_send_cwid_unacked(m: *mut RdofModem, text: *const c_char) -> bool {
+    let t = (*m).timeout_ms;
+    (*m).timeout_ms = t.min(CWID_NAK_MS);
+    let ok = send_cwid(m, text, true);
+    (*m).timeout_ms = t;
+    ok
+}
+
+const CWID_NAK_MS: c_int = 250;
+
+unsafe fn send_cwid(m: *mut RdofModem, text: *const c_char, quiet_ok: bool) -> bool {
     let mut p = [0u8; 40];
     let mut n = 0;
     for &c in c_bytes(text) {
@@ -404,7 +430,7 @@ pub unsafe extern "C" fn rdof_modem_send_cwid(m: *mut RdofModem, text: *const c_
             n += 1;
         }
     }
-    request(m, SEND_CWID, &p[..n])
+    request_q(m, SEND_CWID, &p[..n], quiet_ok)
 }
 
 #[no_mangle]

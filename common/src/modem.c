@@ -110,7 +110,8 @@ static bool write_frame(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, si
     return true;
 }
 
-static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t len)
+/* quiet_ok: no reply means taken (a modem that answers the command only to refuse it) */
+static bool request_q(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t len, bool quiet_ok)
 {
     m->reply_ready = false;
     m->waiting_for = cmd;
@@ -126,6 +127,10 @@ static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t
         snprintf(m->error, sizeof m->error, "%s", m->failed);
         return false;
     }
+    if (!came && quiet_ok) {
+        m->error[0] = 0;
+        return true;
+    }
     if (!came) {
         m->no_reply++;
         snprintf(m->error, sizeof m->error, "no reply to command 0x%02x", cmd);
@@ -138,6 +143,11 @@ static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t
         return false;
     }
     return true;
+}
+
+static bool request(rdof_modem_t *m, uint8_t cmd, const uint8_t *payload, size_t len)
+{
+    return request_q(m, cmd, payload, len, false);
 }
 
 bool rdof_modem_start(rdof_modem_t *m, int tries)
@@ -197,14 +207,27 @@ bool rdof_modem_set_mode(rdof_modem_t *m, int mode)
     return request(m, RDOF_MMDVM_SET_MODE, &p, 1);
 }
 
-bool rdof_modem_send_cwid(rdof_modem_t *m, const char *text)
+static bool send_cwid(rdof_modem_t *m, const char *text, bool quiet_ok)
 {
     uint8_t p[40];
     size_t n = 0;
     for (; *text && n < sizeof p; text++)
         if ((unsigned char)*text < 0x80)
             p[n++] = (uint8_t)toupper((unsigned char)*text);
-    return request(m, RDOF_MMDVM_SEND_CWID, p, n);
+    return request_q(m, RDOF_MMDVM_SEND_CWID, p, n, quiet_ok);
+}
+
+bool rdof_modem_send_cwid(rdof_modem_t *m, const char *text) { return send_cwid(m, text, false); }
+
+#define CWID_NAK_MS 250 /* a refusal comes at once: waited on no longer, so the caller sees a short ID on its status */
+
+bool rdof_modem_send_cwid_unacked(rdof_modem_t *m, const char *text)
+{
+    const int t = m->timeout_ms;
+    m->timeout_ms = t < CWID_NAK_MS ? t : CWID_NAK_MS;
+    const bool ok = send_cwid(m, text, true);
+    m->timeout_ms = t;
+    return ok;
 }
 
 bool rdof_modem_write_dmr(rdof_modem_t *m, uint8_t control, const uint8_t burst[RDOF_BURST_BYTES], int slot)

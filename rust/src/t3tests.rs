@@ -305,7 +305,7 @@ fn group_call_hang_and_clear() {
     assert_eq!(air.ms[1].status().heard_src, 1001);
     // talk 2 s, hang 3 s, then P_CLEAR takes them all back
     assert!(air.until(8000, &mut log.f(), all_idle));
-    air.run(300, &mut log.f()); // the rest of the P_CLEARs
+    air.run(600, &mut log.f()); // the rest of the P_CLEARs
     let close = log.of(EV_CH_CLOSE);
     assert_eq!((close.len(), close[0].why), (1, CLOSE_HANG));
     assert_eq!(air.ms[0].status().calls_done, 1);
@@ -506,6 +506,63 @@ fn late_entry_grant_repeats() {
     assert!((3..=4).contains(&late), "{late}");
 }
 
+/// 6.6.2.4.2: CallTimer_Parms with the time the call has left goes just before a Late_Entry grant, the site's own
+/// right after, so a late entrant's call timer ends with the call's, and the others' (6.6.2.3.2.9 c).
+#[test]
+fn late_entrants_timer_ends_with_the_call() {
+    let mut s = site_with(|c| {
+        c.call_ms = 20_000;
+        c.hang_ms = 30_000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(12_000, &mut log.f(), |a| a.ms[1].bcasts(BC_CALL_TIMERS) > 0), "B has the site's timers");
+    air.off = 2; // B away while the call starts
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 4000, 0, now);
+    air.run(8000, &mut log.f());
+    air.off = 0;
+    let mut tscc: Vec<[u8; 10]> = Vec::new();
+    while air.now() < now + 15_000 {
+        air.step(&mut log.f());
+        if (air.k - 1) & 1 == 0 && air.last.tscc_dt == DT_CSBK {
+            tscc.push(air.last.tscc_pdu);
+        }
+    }
+    assert_eq!(air.ms[1].state(), t3ms::PAYLOAD, "B joined late");
+    let timers = |p: &[u8; 10]| Bcast::decode(p).filter(|b| b.ann == BC_CALL_TIMERS).map(|b| call_timers_of(&b)[2]);
+    let not_aloha = |p: &&[u8; 10]| opcode(p) != OP_ALOHA;
+    // a repeat every LE_TIMERS_EVERY_MS goes between the time left (rounded up) and the site's own; the rest alone
+    let late: Vec<usize> =
+        (1..tscc.len()).filter(|&i| Grant::decode(&tscc[i]).is_some_and(|g| g.late_entry)).collect();
+    let paired: Vec<(u32, Option<u32>)> = late
+        .iter()
+        .filter_map(|&i| {
+            // (the site's own periodic one may come just before a grant too)
+            let before = tscc[..i].iter().rev().find(not_aloha).and_then(timers).flatten().filter(|&s| s != 20)?;
+            Some((before, tscc[i + 1..].iter().find(not_aloha).and_then(timers).flatten()))
+        })
+        .collect();
+    assert!(late.len() > paired.len(), "{} repeats, {} paired", late.len(), paired.len());
+    assert!(matches!(paired[..], [(s, Some(20))] if (6..=12).contains(&s)), "{paired:?}");
+    // and the site's own once more a second later (TSCC blocks are 60 ms apart), for an idle MS that missed the one
+    // after the grant in a fade
+    let own = |p: &[u8; 10]| timers(p).flatten() == Some(20);
+    let i = (1..tscc.len())
+        .find(|&i| own(&tscc[i]) && Grant::decode(&tscc[i - 1]).is_some_and(|g| g.late_entry))
+        .expect("the pair's own");
+    let again = tscc[i + 1..].iter().position(|p| own(p)).map(|n| (n + 1) * 60);
+    assert!(again.is_some_and(|ms| (900..2000).contains(&ms)), "the site's own again after {again:?} ms");
+    // both leave when the call's timer runs out (not the hang)
+    assert!(air.until(12_000, &mut log.f(), |a| a.ms.iter().all(|m| m.state() == t3ms::IDLE)));
+    let t = air.now() - now;
+    assert!((18_500..21_000).contains(&t), "left at {t} ms");
+    // B's timer (the time left, rounded up) doesn't end before the call's: the site's P_CLEAR ends B's call, never
+    // B's P_MAINT the others'
+    assert!(log.of(EV_CH_CLOSE).iter().all(|e| e.why == CLOSE_TIMER), "{:?}", log.of(EV_CH_CLOSE));
+}
+
 /// 6.6.2.4.1: the TSCC may send Late_Entry grants "at intervals while the call is active"; the call holds its payload
 /// channel through TV_Hangtime (6.6.2, quasi-transmission trunking), so the repeats go on in the hang time (the
 /// captured site sends them up to P_CLEAR). None once the call is cleared. A member talking in the hang time is the
@@ -564,6 +621,8 @@ fn call_timer() {
     let close = log.of(EV_CH_CLOSE);
     assert_eq!((close.len(), close[0].why), (1, CLOSE_TIMER));
     assert_eq!(air.ms[0].state(), t3ms::IDLE);
+    // the CallTimer_Parms gave it the same timer: it ended its over and left on its own (6.6.2.3.2.9 c)
+    assert_eq!(air.ms[0].timeouts(), 1);
 }
 
 #[test]
@@ -627,7 +686,7 @@ fn payload_radio_check_and_selective_clear() {
     assert!(air.site.command("clear_ms", TG, 1));
     wait(&mut air, &mut log, &format!("selective clear of TG {TG} on payload: answers collided"));
     assert!(air.until(3000, &mut log.f(), all_idle));
-    air.run(300, &mut log.f());
+    air.run(600, &mut log.f());
     assert!(air.ms.iter().all(|m| m.payload_ahoys().1 == 1));
     assert_eq!(log.of(EV_CH_CLOSE)[0].why, CLOSE_CMD);
     // no call: a selective clear is refused, a radio check goes on the TSCC (6.4.12)
@@ -651,7 +710,7 @@ fn individual_oacsu() {
     assert_eq!((open[0].src, open[0].dst, open[0].flags & F_GROUP), (1001, 1002, 0));
     // the caller ends with P_MAINT: the channel clears at once, no hang
     assert!(air.until(4000, &mut log.f(), all_idle));
-    air.run(300, &mut log.f());
+    air.run(600, &mut log.f());
     assert_eq!(log.of(EV_CH_CLOSE)[0].why, CLOSE_DISCON);
     assert_eq!(air.ms[0].status().calls_done, 1);
 }
@@ -820,6 +879,69 @@ fn network_group_on_composite_tscc() {
     air.site.net_end_in(77);
     assert!(air.until(8000, &mut log.f(), |a| !a.site.tscc_payload() && a.ms[1].state() == t3ms::IDLE), "TSCC back");
     assert_eq!(air.ms[0].state(), t3ms::PAYLOAD, "A's call on TS2 goes on");
+}
+
+/// The same from the BrandMeister login: it doesn't take the TSCC's slot unless composite_brandmeister allows it (a
+/// busy talkgroup's overs could hold the TSCC for minutes, with no Aloha, access or registration meanwhile); it waits
+/// for a payload channel and the TSCC stays the control channel.
+#[test]
+fn brandmeister_group_on_composite_tscc() {
+    for allow in [false, true] {
+        let mut s = site_with(|c| {
+            c.composite = 1;
+            c.composite_bm = allow as u8;
+        });
+        let mut p = Policy::default_open();
+        p.wide_tg = IdSet::of(&[(TG, TG)]);
+        s.policy_set(&p);
+        s.set_link(true);
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001, &[8], &[1]), ms(1002, &[TG], &[1])], T0);
+        register_all(&mut air, &mut log);
+        reg_tg(&mut air, &mut log, 1, TG);
+        let now = air.now();
+        air.ms[0].act(t3ms::DO_GROUP, 8, 20_000, 0, now);
+        assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD && a.ms[0].status().ch == 1));
+        let now = air.now();
+        air.site.net_group_in(77, 5555, TG, F_FROM_BM, now);
+        let follows = air.until(3000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD);
+        assert_eq!(follows, allow, "B follows it on the TSCC's slot only when allowed");
+        assert_eq!(log.of(EV_CH_OPEN).iter().any(|e| e.stream == 77 && e.ch == 0), allow);
+        assert_eq!(air.ms[0].state(), t3ms::PAYLOAD, "A's call on TS2 goes on");
+    }
+}
+
+/// Nor does a call from the BrandMeister login join a call on its talkgroup already on the TSCC's slot (one from the
+/// air, lent the slot with the payload channel busy): its over is dropped, unless composite_brandmeister allows it.
+#[test]
+fn brandmeister_group_joins_tscc_slot_call_only_when_allowed() {
+    for allow in [false, true] {
+        let mut s = site_with(|c| {
+            c.composite = 1;
+            c.composite_bm = allow as u8;
+        });
+        let mut p = Policy::default_open();
+        p.wide_tg = IdSet::of(&[(TG, TG)]);
+        s.policy_set(&p);
+        s.set_link(true);
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001, &[8], &[1]), ms(1002, &[TG], &[1])], T0);
+        register_all(&mut air, &mut log);
+        reg_tg(&mut air, &mut log, 1, TG);
+        let now = air.now();
+        air.ms[0].act(t3ms::DO_GROUP, 8, 20_000, 0, now);
+        assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD && a.ms[0].status().ch == 1));
+        let now = air.now();
+        air.ms[1].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+        assert!(air.until(5000, &mut log.f(), |a| a.ms[1].state() == t3ms::PAYLOAD && a.ms[1].status().ch == 0));
+        air.until(1300, &mut log.f(), |_| false); // its over ends: the slot in hang
+        assert!(air.site.tscc_payload(), "the TSCC's slot still lent");
+        let now = air.now();
+        air.site.net_group_in(78, 5555, TG, F_FROM_BM, now);
+        air.until(300, &mut log.f(), |_| false);
+        let joined = log.of(EV_CH_STREAM).iter().any(|e| e.stream == 78);
+        assert_eq!(joined, allow, "the master's over joins the TSCC slot's call only when allowed");
+    }
 }
 
 /// A network group call with no channel free waits `net_queue_s` (2 s) in the queue, then is dropped (congestion,
@@ -1078,7 +1200,7 @@ fn records_reload() {
     };
     // a restarted site loads it: the MS calls without registering again
     let mut s2 = site_with(|_| {});
-    assert!(s2.load_record(&rec));
+    assert!(s2.load_record(&rec, 0));
     let mut subs = [0u32; 4];
     let n = s2.subs(&mut subs);
     assert_eq!(&subs[..n], &[TG]);
@@ -1087,14 +1209,14 @@ fn records_reload() {
     air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now + 300);
     assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
     // an expired record isn't loaded
-    assert!(!air.site.load_record(&Record { id: 1002, exp_ms: T0 - 1, ..rec }));
+    assert!(!air.site.load_record(&Record { id: 1002, exp_ms: T0 - 1, ..rec }, 0));
     // resend_records writes every record again
     let mut l2 = Log::default();
     assert!(air.site.command("resend_records", 0, 0));
     assert!(l2.take(&mut air).of(EV_RECORD).iter().any(|e| e.src == 1001));
     // records expire
     let mut s3 = site_with(|c| c.reg_hold_s = 60);
-    assert!(s3.load_record(&Record { exp_ms: T0 + 60_000, ..rec }));
+    assert!(s3.load_record(&Record { exp_ms: T0 + 60_000, ..rec }, 0));
     let mut air = Air::new(&mut s3, [], T0);
     air.run(65_000, &mut log.f());
     assert!(air.site.record(1001).is_some(), "kept while a registration is demanded of it (6.4.5.0)");
@@ -1141,6 +1263,42 @@ fn provisioning_changes() {
     let at = air.site.record(1001).unwrap().at_ms + 1;
     air.site.where_in(1001, false, at);
     assert!(air.site.record(1001).is_none());
+}
+
+/// The unit's own ID (its parrot): a call to it needs no network, and its playback, set up as a network call to the
+/// MS in its hang time, isn't cut when the network goes down (tier3.md 3.24).
+#[test]
+fn the_parrots_calls_outlast_the_network() {
+    let mut s = site_with(|c| c.hang_ms = 5000);
+    unsafe { rdof_t3_local_id(&mut *s, 9990999) };
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_PRIVATE, 9990999, 1000, 0, now);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::WAITING), "no network: the unit's call");
+    let rq = *log.setups(SETUP_REQUEST).last().unwrap();
+    let now = air.now();
+    let m = Setup { op: SETUP_ACCEPT, src: 1001, dst: 9990999, stream: 900, r#ref: rq.stream, ..Default::default() };
+    air.site.net_setup_in(&m, now);
+    assert!(air.until(2000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
+    air.until(2000, &mut log.f(), |_| false); // the MS's call over, its channel in its hang time
+    air.site.set_link(true);
+    // the playback: from the parrot's ID to the MS, onto the caller's channel
+    let now = air.now();
+    let m = Setup { op: SETUP_REQUEST, src: 9990999, dst: 1001, stream: 500, ..Default::default() };
+    air.site.net_setup_in(&m, now);
+    air.until(3000, &mut log.f(), |_| false);
+    assert!(log.setups(SETUP_ACCEPT).iter().any(|e| e.r#ref == 500), "the MS takes it");
+    let now = air.now();
+    air.site.net_private_in(600, 9990999, 1001, now);
+    assert!(log.take(&mut air).of(EV_CH_STREAM).iter().any(|e| e.stream == 600));
+    let ch = (0..4).find(|&i| air.site.status().ch[i].r#use == USE_CALL).expect("the playback's channel");
+    air.site.set_link(false);
+    air.until(200, &mut log.f(), |_| false);
+    assert_eq!(air.site.status().ch[ch].r#use, USE_CALL, "the playback goes on");
+    air.site.net_end_in(600);
+    assert!(air.until(9000, &mut log.f(), all_idle));
 }
 
 #[test]
@@ -1228,8 +1386,11 @@ fn withdraw_and_restore() {
     air.run(1000, &mut log.f());
     assert_eq!(air.last.tscc_dt, 0);
     assert_eq!(air.site.status().withdrawn, 1);
+    // the talker can't hear the P_CLEARs: they go on until its over ends, and it hears the ones after
+    assert!(log.of(EV_CH_CLOSE).is_empty() && air.ms[0].state() == t3ms::PAYLOAD);
+    assert!(air.until(10_000, &mut log.f(), |a| a.ms[0].state() == t3ms::IDLE));
+    air.run(600, &mut log.f());
     assert!(log.of(EV_CH_CLOSE).iter().any(|e| e.why == CLOSE_WITHDRAW));
-    assert_eq!(air.ms[0].state(), t3ms::IDLE);
     assert!(air.site.command("restore", 0, 0));
     assert!(air.until(200, &mut log.f(), |a| a.last.tscc_dt == DT_CSBK));
     assert!(!air.site.command("nonsense", 0, 0));
@@ -1270,7 +1431,7 @@ fn an_expiring_record_demands_a_registration() {
     assert!(air.until(5000, &mut log.f(), |a| a.site.record(1001).is_some()));
     let rec = air.site.record(1001).unwrap();
     assert_eq!(rec.tgs(), &[TG][..]);
-    assert!(air.site.load_record(&Record { id: 1002, ..rec }));
+    assert!(air.site.load_record(&Record { id: 1002, ..rec }, 0));
     air.run(rec.exp_ms - air.now() + 3000, &mut log.f());
     assert_eq!(air.ms[0].mass_regs(), 1, "the demand reached 1001");
     let r = air.site.record(1001).unwrap();

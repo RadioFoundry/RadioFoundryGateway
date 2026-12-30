@@ -5,8 +5,8 @@
  *  - every fixture in fixtures/config/v3: good ones pass the schema, bad ones fail it, except "bad-semantic-*" (only
  *    the C sees those: names that don't exist, ownership, caps), which pass it; test_site.c runs the same files
  *    through the C;
- *  - every key list in common/src/site.c and common/src/siteplan.c is the schema's list for that place, so a key
- *    added to one and not the other fails here.
+ *  - every key list in common/src/site.c and common/src/siteplan.c, and the phone's in rust/src/t3cfg.rs, is the
+ *    schema's list for that place, so a key added to one and not the other fails here.
  * node host-tests/test_schema.js; exit 1 on a failure.
  */
 "use strict";
@@ -79,6 +79,8 @@ function lists(file) {
             if (new RegExp("\\b" + name + "\\b").test(m[2])) keys = keys.concat(mk);
         out[m[1]] = keys;
     }
+    for (const m of src.matchAll(/const (\w+_KEYS): &\[&\[u8\]\] =\s*&\[([^\]]*)\]/g))
+        out[m[1]] = (m[2].match(/b"[^"]+"/g) || []).map((s) => JSON.parse(s.slice(1)));
     return out;
 }
 const D = schema.$defs;
@@ -128,9 +130,13 @@ const places = {
         BENCH_KEYS: props(D.bench),
         BENCH_TX_KEYS: props(D.bench.properties.tx),
     },
+    "rust/src/t3cfg.rs": {
+        PHONE_KEYS: props(D.tier3.properties.phone),
+        SIP_KEYS: props(D.tier3.properties.phone.properties.sip),
+    },
 };
-// Lists that are part of another (checked there).
-const partOf = ["RADIO_FREQ_KEYS", "DEV_TALKER_KEYS"];
+// Lists that are part of another (checked there), and those of objects the schema leaves open.
+const partOf = ["RADIO_FREQ_KEYS", "DEV_TALKER_KEYS", "SYSTEM_KEYS", "BROADCAST_KEYS", "SERVICES_KEYS"];
 for (const [file, want] of Object.entries(places)) {
     const have = lists(file);
     for (const [name, schemaKeys] of Object.entries(want)) {

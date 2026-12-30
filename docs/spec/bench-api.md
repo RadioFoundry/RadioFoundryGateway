@@ -1726,7 +1726,7 @@ two modes (`mode`):
 - **Down:** each datagram, to a radio by its 12.x.y.z destination (`radio_net` 12.0.0.0/8), goes out as an
   unconfirmed rate 1/2 packet (SAP 4, MS data sync, TTL less one), after `preambles` data preamble CSBKs (0, the
   default, to 16: a radio saving its battery wakes on them, and a key-up's start loses them, not the header), from
-  `id` (9999999 when 0), on
+  `id` (IPI, 16776899, when 0), on
   `freq` at `cc` and the arm's power, one key-up each (`tx_open` as built, as a `raw` job's), at most 2 a second
   (`down_pps`). A radio heard on `freq` lately gets its packet with the color code it was heard with. A packet
   waits for the modem behind any running or queued job (2 s at most: then dropped, `tx.waited_out`), and jobs wait

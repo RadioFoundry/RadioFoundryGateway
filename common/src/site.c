@@ -110,7 +110,7 @@ static const char *const TOP_KEYS[] = {"version", "name", "id", "callsign", "loc
    with dcdm). */
 #define FREQ_RADIO_KEYS                                                                                                \
     "hang_s", "call_hang_s", "inbound_slot", "short_lc_ts1_low", "slot_timing", "duplex", "active_slots", "cwid",   \
-        "cwid_every_s", "prebuffer", "jitter_buffer", "jitter_min_ms", "jitter_max_ms"
+        "cwid_every_s", "cwid_early_s", "prebuffer", "jitter_buffer", "jitter_min_ms", "jitter_max_ms"
 static const char *const FREQ_KEYS[] = {"freq", "name", "cc", "mode", "ts", "tx", "power_dbm", "devices", "slots",
                                         "policy", POLICY_KEYS, FREQ_RADIO_KEYS, NULL};
 static const char *const RADIO_FREQ_KEYS[] = {FREQ_RADIO_KEYS, NULL};
@@ -126,7 +126,7 @@ static const char *const SLOT_KEYS[] = {"policy", POLICY_KEYS, NULL};
 static const char *const DEV_TALKER_KEYS[] = {TALKER_KEYS, NULL};
 static const char *const HEARS_KEYS[] = {"idle", "scan", "dwell_s", "hang_s", "carrier_s", NULL};
 static const char *const REPEATER_KEYS[] = {"name", "type", "in", "out", "slots", "policy", POLICY_KEYS, "hang_s",
-                                            "call_hang_s", "cwid", "cwid_every_s", "short_lc_ts1_low",
+                                            "call_hang_s", "cwid", "cwid_every_s", "cwid_early_s", "short_lc_ts1_low",
                                             "slot_timing", "split", "prebuffer", "jitter_buffer", "jitter_min_ms",
                                             "jitter_max_ms", "active_slots", NULL};
 static const char *const PARROT_KEYS[] = {"name", "type", "tg", "pc", NULL};
@@ -134,7 +134,7 @@ static const char *const TIER3_KEYS[] = {"name", "type", "carriers", "system", "
                                          "require_registration", "refuse_unlisted", "private", "tg", "wide_tg",
                                          "static_tg", "foacsu", "dgna_from_ms", "ambient_listening",
                                          "call_diversion", "data_gateway", "timers", "broadcast", "services", "auth",
-                                         "standby", NULL};
+                                         "standby", "cwid", "cwid_every_s", "cwid_early_s", "phone", NULL};
 static const char *const CARRIER_KEYS[] = {"out", "in", "chan", "tscc", NULL};
 static const char *const IPGW_KEYS[] = {"name", "type", "tg", "pc", "radio_net", "tx", "ack", "max_bytes",
                                         "up_pps", "down_pps", "idle_s", "max_flows", "preambles", "routes", "nat",
@@ -143,7 +143,8 @@ static const char *const HBLINK_KEYS[] = {"name", "type", "host", "port", "trans
                                           "sctp_heartbeat_ms", "sctp_max_retransmit", "sctp_ttl_ms", "identity",
                                           "peer_ids", "roaming", NULL};
 static const char *const BM_KEYS[] = {"name", "type", "host", "port", "password", "peer_ids", "location",
-                                      "description", "url", "activate", "renew_s", "unlink_s", "announce", "ts1_tg", "ts2_tg", NULL};
+                                      "description", "url", "activate", "renew_s", "unlink_s", "announce", "ts1_tg", "ts2_tg",
+                                      "statics_h", NULL};
 static const char *const MQTT_KEYS[] = {"name", "type", "host", "port", "username", "password", "root", "tls",
                                         "report", "calls", "format", "bundle", "raw_tx", "transport", NULL};
 
@@ -672,6 +673,9 @@ static bool parse_nets(ctx_t *c, rdof_site_t *s)
             ai = get(c, e, "unlink_s");
             if (ai >= 0 && (!num_of(c, ai, &rv) || rv < 0 || rv > 3600))
                 return fail(c, "%s.unlink_s: seconds, 0 to 3600", path);
+            ai = get(c, e, "statics_h");
+            if (ai >= 0 && (!num_of(c, ai, &rv) || rv < 0 || rv > 168))
+                return fail(c, "%s.statics_h: hours, 0 (never) to 168", path);
             for (int sl = 1; sl <= 2; sl++) { /* talkgroups pinned to a slot of the login */
                 ai = get(c, e, sl == 1 ? "ts1_tg" : "ts2_tg");
                 if (ai < 0)
@@ -1113,8 +1117,50 @@ static bool rule_fold(ctx_t *c, const rdof_idset_t *deny, rdof_idset_t *set, con
     return true;
 }
 
+/* deny folded into set, false when it doesn't fit (set then partly folded) */
+static bool fold_fits(const rdof_idset_t *deny, rdof_idset_t *set)
+{
+    if (rdof_idset_empty(set) || rdof_idset_empty(deny))
+        return true;
+    rdof_idrange_t rg[RDOF_IDSET_MAX];
+    const int n = rdof_idset_ranges(deny, rg, RDOF_IDSET_MAX);
+    char why[96];
+    for (int i = 0; i < n && i < RDOF_IDSET_MAX; i++) {
+        char item[26];
+        snprintf(item, sizeof item, "!%" PRIu32 "-%" PRIu32, rg[i].lo, rg[i].hi);
+        if (!rdof_idset_add(set, item, why, sizeof why))
+            return false;
+    }
+    rdof_idset_finish(set);
+    return true;
+}
+
 static bool apply_rules(ctx_t *c, rdof_site_t *s)
 {
+    /* the trunked site's path on the first MQTT network, when its own traffic takes another one and that network
+       carries calls: its sets as that network's rules leave them, for info (mqttnet.c), before its own network's fold
+       in. Too many ranges: not listed there (a note, not a refusal: the site runs on its own network as before) */
+    s->trunk_net = -1;
+    const int a3 = rdof_site_app_of(s, RDOF_APP_TIER3);
+    int mq = -1;
+    for (int k = 0; k < s->nnet && mq < 0; k++)
+        if (s->net[k].type == RDOF_NET_MQTT)
+            mq = k;
+    if (a3 >= 0 && mq >= 0 && s->app[a3].path[0] >= 0) {
+        const rdof_path_t *p = &s->path[s->app[a3].path[0]];
+        if (p->pol.net >= 0 && p->pol.net != mq && s->net[mq].calls) {
+            s->trunk_tg = p->pol.tg, s->trunk_ptt = p->pol.ptt, s->trunk_pc = p->pol.pc;
+            if (fold_fits(&s->net_deny_tg[mq], &s->trunk_tg) && fold_fits(&s->net_deny_tg[mq], &s->trunk_ptt) &&
+                fold_fits(&s->net_deny_pc[mq], &s->trunk_pc)) {
+                s->trunk_net = mq;
+            } else {
+                const size_t m = strlen(s->setup);
+                snprintf(s->setup + m, sizeof s->setup - m,
+                         "%s%s: not offered on the MQTT network, its sets with the rules take too many ranges",
+                         m ? "; " : "", p->name);
+            }
+        }
+    }
     for (int i = 0; i < s->npath; i++) {
         rdof_path_t *p = &s->path[i];
         const int k = p->pol.net;

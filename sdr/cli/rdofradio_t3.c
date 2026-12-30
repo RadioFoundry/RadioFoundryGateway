@@ -13,7 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -84,6 +87,17 @@ static struct {
     /* the site's own BrandMeister (or Homebrew) login (tier3.md 5.11) */
     bool bm_on, bm_up;
     rdofnet_peer_t bm;
+    int64_t bm_statics_next; /* the next read of the master's API for the login's statics; 0: at login */
+    /* the records file in --state-dir (tier3.md 6.2): the change it holds, and when the next is written */
+    uint32_t rec_gen;
+    int64_t rec_due;
+    /* phone calls' line (tier3.md 3.23): its sockets (RDOF_T3PHONE_SOCK_*); its settings, wanted, and the addresses
+       it runs on, resolved again at ph_next (ph_tick) */
+    bool ph_on, ph_want, ph_said;
+    rdof_t3phone_cfg_t ph_cfg;
+    uint32_t ph_server_ip, ph_vocoder_ip;
+    int64_t ph_next;
+    int ph_sock[RDOF_T3PHONE_SOCKS]; /* -1: not open (ph_stop at start sets them) */
 } T = {.mu = PTHREAD_MUTEX_INITIALIZER};
 
 /* messages from libmosquitto's thread, taken by the loop */
@@ -159,10 +173,298 @@ static void io_dmrd(void *ctx, const uint8_t *pkt, size_t len)
         rdofnet_peer_send(&T.bm, pkt, len);
 }
 
+/* A network call the site airs (BrandMeister's, the network's): last heard's NET rows */
+static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group)
+{
+    static double began[RDOF_T3RF_CHANNELS];
+    static rdof_t3rf_ch_t was[RDOF_T3RF_CHANNELS]; /* its counters at the start */
+    const double now = mono_ms() / 1000.0;
+    rdof_tx_call_info_t c = {.src = src, .dst = dst, .group = group, .slot = ch % 2 + 1, .frames = -1};
+    if (ch < 0 || ch >= RDOF_T3RF_CHANNELS)
+        return;
+    /* aired on its carrier's outbound, on the site's color code */
+    const rdof_t3_cfg_t *cfg = rdof_t3unit_cfg(T.u);
+    c.freq = ch / 2 < cfg->ncarriers ? cfg->carriers[ch / 2].tx_hz : 0;
+    c.cc = cfg->cc;
+    const rdof_t3rf_ch_t *x = &rdof_t3unit_rf(T.u)->ch[ch], *w = &was[ch];
+    if (start) {
+        began[ch] = now;
+        was[ch] = *x;
+        tsay("network call start: carrier %d slot %d %u -> %s%u", ch / 2 + 1, ch % 2 + 1, src, group ? "TG " : "", dst);
+    } else /* what it took: a gap on air shows as fills (lost, late), trims, overflows or idle bursts */
+        tsay("network call end: carrier %d slot %d %u -> %s%u (%.2f s; %u bursts in, %u filled, %u late, %u trimmed, "
+             "%u overflowed, %u dropped, %u idle out)",
+             ch / 2 + 1, ch % 2 + 1, src, group ? "TG " : "", dst, now - began[ch], x->net_bursts - w->net_bursts,
+             x->net_filled - w->net_filled, x->net_late - w->net_late, x->net_trimmed - w->net_trimmed,
+             x->overflows - w->overflows, x->net_dropped - w->net_dropped, x->tx_idle - w->tx_idle);
+    /* a site of several carriers: a row per carrier and slot (last heard keys a NET row by radio and slot) */
+    const int carrier = rdof_t3unit_cfg(T.u)->ncarriers > 1 ? ch / 2 + 1 : 0;
+    rdofradio_net_heard(start ? "start" : "end", &c, start ? 0 : now - began[ch], carrier);
+}
+
+/* The login's statics from BrandMeister's API (tier3.md 5.11), read by curl on its own thread so the loop never
+   waits: the device profile, every statics_h hours and at each login. RDOF_BM_API sets the API's base (a test's
+   file:// directory). */
+#define BS_CAP (256 * 1024) /* a profile's JSON, at most (a login's lists are a few KB) */
+static struct {
+    pthread_mutex_t mu;
+    bool busy, done;
+    int len;    /* -1: curl failed; -2: the profile was over BS_CAP */
+    char *text; /* the last read's (malloc'd), len bytes */
+} BS = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static void *bm_statics_get(void *arg)
+{
+    char cmd[256];
+    const char *base = getenv("RDOF_BM_API");
+    snprintf(cmd, sizeof cmd, "curl -s -f --max-time 20 '%s/device/%u/profile'",
+             base && base[0] && !strchr(base, '\'') ? base : "https://api.brandmeister.network/v2",
+             (unsigned)(uintptr_t)arg);
+    char *buf = malloc(BS_CAP);
+    int n = -1;
+    FILE *f = buf ? popen(cmd, "r") : NULL;
+    if (f) {
+        n = (int)fread(buf, 1, BS_CAP, f);
+        bool over = false;
+        char rest[4096];
+        while (fread(rest, 1, sizeof rest, f) > 0) /* read to its end: curl exits on its own, not on a closed pipe */
+            over = true;
+        if (pclose(f) != 0)
+            n = -1;
+        else if (over || n == BS_CAP)
+            n = -2;
+    }
+    pthread_mutex_lock(&BS.mu);
+    free(BS.text);
+    BS.text = n > 0 ? buf : NULL;
+    if (n <= 0)
+        free(buf);
+    BS.len = n > 0 ? n : n == -2 ? -2 : -1;
+    BS.done = true;
+    BS.busy = false;
+    pthread_mutex_unlock(&BS.mu);
+    return NULL;
+}
+
+/* the loop's, T.mu held: a read due starts; one done goes to the unit */
+static void bm_statics_tick(int64_t now_ms)
+{
+    const double every_h = T.c ? T.c->t.bm_statics_h : 0;
+    if (!T.bm_on || every_h <= 0)
+        return;
+    pthread_mutex_lock(&BS.mu);
+    if (BS.done) {
+        BS.done = false;
+        const int n = rdof_t3unit_bm_statics(T.u, BS.len > 0 ? BS.text : NULL, BS.len > 0 ? (size_t)BS.len : 0);
+        if (n < 0) {
+            if (BS.len == -2)
+                tsay("brandmeister: the login's profile is over %d KB: its statics not read; asking again in 10 min",
+                     BS_CAP / 1024);
+            else
+                tsay("brandmeister: its API didn't give the login's statics; asking again in 10 min");
+            T.bm_statics_next = now_ms + 600000;
+        }
+    }
+    const bool start = !BS.busy && T.bm_up && T.bm_statics_next >= 0 && now_ms >= T.bm_statics_next;
+    if (start)
+        BS.busy = true;
+    pthread_mutex_unlock(&BS.mu);
+    if (!start)
+        return;
+    T.bm_statics_next = now_ms + (int64_t)(every_h * 3600000.0);
+    pthread_t th;
+    if (pthread_create(&th, NULL, bm_statics_get, (void *)(uintptr_t)T.c->t.bm_peer) == 0)
+        pthread_detach(th);
+    else {
+        pthread_mutex_lock(&BS.mu);
+        BS.busy = false;
+        pthread_mutex_unlock(&BS.mu);
+        rdof_t3unit_bm_statics(T.u, NULL, 0); /* no read: talkgroups wait no longer */
+    }
+}
+
 static void bm_packet(void *ctx, const uint8_t *d, size_t n)
 {
     if (n >= 4 && !memcmp(d, "DMRD", 4))
         rdof_t3unit_bm_dmrd(T.u, d, n);
+}
+
+/* ── phone calls' line (tier3.md 3.23): four UDP sockets for the unit's SIP, RTP, RTCP and vocoder ── */
+
+static void io_udp(void *ctx, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len)
+{
+    (void)ctx;
+    if (!T.ph_on || sock < 0 || sock >= RDOF_T3PHONE_SOCKS || T.ph_sock[sock] < 0)
+        return;
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip)};
+    (void)sendto(T.ph_sock[sock], d, len, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof to);
+}
+
+/* host's IPv4 address (host order), 0 when it doesn't resolve */
+static uint32_t ph_resolve(const char *host)
+{
+    struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *r = NULL;
+    if (getaddrinfo(host, NULL, &hint, &r) || !r)
+        return 0;
+    const uint32_t ip = ntohl(((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr);
+    freeaddrinfo(r);
+    return ip;
+}
+
+static int ph_bind(uint16_t port)
+{
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    /* no SO_REUSEADDR: on Linux it would share a port another program holds with it (a PBX's 5060), taking its
+       datagrams; a port in use fails here and is said */
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return fd;
+}
+
+static void ph_stop(void)
+{
+    for (int i = 0; i < RDOF_T3PHONE_SOCKS; i++) {
+        if (T.ph_on && T.ph_sock[i] >= 0)
+            close(T.ph_sock[i]);
+        T.ph_sock[i] = -1;
+    }
+    T.ph_on = false;
+}
+
+/* The line's server and vocoder resolved on a thread of their own: a lookup can take seconds, and the loop holds the
+   site meanwhile. */
+static struct {
+    pthread_mutex_t mu;
+    bool busy, done;
+    char server[64], vocoder[64];
+    uint32_t server_ip, vocoder_ip;
+} PR = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static void *ph_resolver(void *arg)
+{
+    char s[64], v[64];
+    pthread_mutex_lock(&PR.mu);
+    memcpy(s, PR.server, sizeof s), memcpy(v, PR.vocoder, sizeof v);
+    pthread_mutex_unlock(&PR.mu);
+    const uint32_t si = ph_resolve(s), vi = ph_resolve(v);
+    pthread_mutex_lock(&PR.mu);
+    PR.server_ip = si, PR.vocoder_ip = vi;
+    PR.done = true, PR.busy = false;
+    pthread_mutex_unlock(&PR.mu);
+    return NULL;
+}
+
+/* The line on these addresses: our address toward the server, the sockets bound. Not started: said, and the site
+   refuses phone calls (its line is down). */
+static void ph_open(uint32_t server_ip, uint32_t vocoder_ip)
+{
+    rdof_t3phone_cfg_t c = T.ph_cfg;
+    c.server_ip = server_ip, c.vocoder_ip = vocoder_ip;
+    T.ph_server_ip = server_ip, T.ph_vocoder_ip = vocoder_ip;
+    const int probe = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(c.port), .sin_addr.s_addr = htonl(c.server_ip)},
+                       me;
+    socklen_t ml = sizeof me;
+    if (probe >= 0 && !connect(probe, (struct sockaddr *)&to, sizeof to) &&
+        !getsockname(probe, (struct sockaddr *)&me, &ml))
+        c.local_ip = ntohl(me.sin_addr.s_addr);
+    if (probe >= 0)
+        close(probe);
+    /* SIP, then each call's RTP, RTCP and vocoder (RDOF_T3PHONE_SOCK_*) */
+    c.calls = c.calls < 1 ? 1 : c.calls > RDOF_T3PHONE_CALLS ? RDOF_T3PHONE_CALLS : c.calls;
+    uint16_t ports[RDOF_T3PHONE_SOCKS] = {c.sip_port};
+    for (int k = 0; k < c.calls; k++)
+        ports[RDOF_T3PHONE_SOCK_RTP(k)] = (uint16_t)(c.rtp_port + 2 * k),
+        ports[RDOF_T3PHONE_SOCK_RTCP(k)] = (uint16_t)(c.rtp_port + 2 * k + 1);
+    for (int i = 0; i < RDOF_T3PHONE_SOCKS; i++)
+        T.ph_sock[i] = -1;
+    T.ph_on = true;
+    for (int i = 0; i < 1 + 3 * c.calls; i++)
+        if ((T.ph_sock[i] = ph_bind(ports[i])) < 0) {
+            tsay("phone: UDP port %u: %s: phone calls refused", ports[i], strerror(errno));
+            ph_stop();
+            return;
+        }
+    if (!rdof_t3unit_phone(T.u, &c)) {
+        tsay("phone: the line didn't start: phone calls refused");
+        ph_stop();
+    }
+}
+
+#define PH_RETRY_MS 30000     /* a name that didn't resolve: tried again */
+#define PH_REFRESH_MS 900000  /* the line's addresses looked up again: a server on dynamic DNS moves */
+
+/* the loop's, T.mu held: the addresses looked up when due; the line started on them, or again on new ones when it
+   has no call in hand */
+static void ph_tick(int64_t now_ms)
+{
+    if (!T.ph_want)
+        return;
+    pthread_mutex_lock(&PR.mu);
+    const bool done = PR.done;
+    const uint32_t si = PR.server_ip, vi = PR.vocoder_ip;
+    PR.done = false;
+    pthread_mutex_unlock(&PR.mu);
+    if (done) {
+        const bool moved = T.ph_on && si && vi && (si != T.ph_server_ip || vi != T.ph_vocoder_ip);
+        if (!si || !vi) {
+            if (!T.ph_on && !T.ph_said)
+                tsay("phone: %s doesn't resolve: phone calls refused; trying again every %d s",
+                     !si ? T.ph_cfg.server : T.ph_cfg.vocoder, PH_RETRY_MS / 1000);
+            T.ph_said = true;
+        } else if (!T.ph_on || (moved && rdof_t3unit_phone_idle(T.u))) {
+            if (moved)
+                tsay("phone: %s or %s resolves to a new address: the line started again", T.ph_cfg.server,
+                     T.ph_cfg.vocoder);
+            if (T.ph_on)
+                rdof_t3unit_phone_stop(T.u); /* down at the site until it registers again, or for good if it fails */
+            ph_stop();
+            ph_open(si, vi);
+            T.ph_said = false;
+        }
+        T.ph_next = now_ms + (T.ph_on && !moved ? PH_REFRESH_MS : PH_RETRY_MS);
+    }
+    pthread_mutex_lock(&PR.mu);
+    const bool start = !PR.busy && !PR.done && now_ms >= T.ph_next;
+    if (start) {
+        PR.busy = true;
+        snprintf(PR.server, sizeof PR.server, "%s", T.ph_cfg.server);
+        snprintf(PR.vocoder, sizeof PR.vocoder, "%s", T.ph_cfg.vocoder);
+    }
+    pthread_mutex_unlock(&PR.mu);
+    if (!start)
+        return;
+    T.ph_next = INT64_MAX; /* set again when it answers */
+    pthread_t th;
+    if (pthread_create(&th, NULL, ph_resolver, NULL) == 0)
+        pthread_detach(th);
+    else {
+        pthread_mutex_lock(&PR.mu);
+        PR.busy = false;
+        pthread_mutex_unlock(&PR.mu);
+        T.ph_next = now_ms + PH_RETRY_MS;
+    }
+}
+
+/* Datagrams in on the line's sockets. Under T.mu. */
+static void ph_poll(void)
+{
+    uint8_t buf[2048];
+    for (int i = 0; T.ph_on && i < RDOF_T3PHONE_SOCKS; i++)
+        for (int k = 0; T.ph_sock[i] >= 0 && k < 64; k++) {
+            struct sockaddr_in from;
+            socklen_t fl = sizeof from;
+            const ssize_t n = recvfrom(T.ph_sock[i], buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+            if (n <= 0)
+                break;
+            rdof_t3unit_phone_rx(T.u, i, ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), buf, (size_t)n);
+        }
 }
 
 static void bm_say(const char *line)
@@ -195,7 +497,7 @@ static void io_cache(void *ctx)
     char path[512], tmp[520];
     cache_path(path, sizeof path);
     snprintf(tmp, sizeof tmp, "%s.new", path);
-    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600); /* it holds the MSs' authentication keys */
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600); /* it holds the MSs' keys */
     FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
     if (!f) {
         if (fd >= 0)
@@ -208,15 +510,203 @@ static void io_cache(void *ctx)
         tsay("%s: %s", path, strerror(errno));
 }
 
+/* the site's own file (<node>.records.json): two sites sharing a --state-dir don't read each other's radios */
+static void records_path(char *out, size_t cap)
+{
+    char name[sizeof T.node];
+    size_t i = 0;
+    for (; T.node[i] && i < sizeof name - 1; i++) {
+        const char c = T.node[i];
+        name[i] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' ? c
+                                                                                                                      : '_';
+    }
+    name[i] = 0;
+    snprintf(out, cap, "%s/%s.records.json", T.o.state_dir, i ? name : "site");
+}
+
+/* The registrations are written by a thread of their own: a slow SD card never holds the loop (T.mu). One copy
+   waits at most; a newer one replaces it. */
+static struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    char *text; /* the copy to write (malloc'd), len bytes; NULL none */
+    size_t len;
+    char path[512];
+    bool started, stop;
+    pthread_t th;
+} RW = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+
+static void records_write(const char *path, const char *text, size_t len)
+{
+    char tmp[520];
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!f) {
+        if (fd >= 0)
+            close(fd);
+        tsay("%s: %s", tmp, strerror(errno));
+        return;
+    }
+    const bool ok = fwrite(text, 1, len, f) == len;
+    if (fclose(f) || !ok || rename(tmp, path))
+        tsay("%s: %s", path, strerror(errno));
+}
+
+static void *records_writer(void *arg)
+{
+    pthread_mutex_lock(&RW.mu);
+    for (;;) {
+        while (!RW.text && !RW.stop)
+            pthread_cond_wait(&RW.cv, &RW.mu);
+        if (!RW.text)
+            break; /* stopping, all written */
+        char *text = RW.text, path[sizeof RW.path];
+        const size_t len = RW.len;
+        memcpy(path, RW.path, sizeof path);
+        RW.text = NULL;
+        pthread_mutex_unlock(&RW.mu);
+        records_write(path, text, len);
+        free(text);
+        pthread_mutex_lock(&RW.mu);
+    }
+    pthread_mutex_unlock(&RW.mu);
+    return NULL;
+}
+
+/* T.mu held: the registrations copied for the writer (so a restarted site with no network still has them) */
+static void records_save(void)
+{
+    char *text = NULL;
+    size_t len = 0;
+    FILE *m = open_memstream(&text, &len);
+    if (!m)
+        return;
+    T.rec_gen = rdof_t3unit_records_gen(T.u);
+    rdof_t3unit_records(T.u, cache_line, m);
+    if (fclose(m)) {
+        free(text);
+        return;
+    }
+    pthread_mutex_lock(&RW.mu);
+    free(RW.text);
+    RW.text = text, RW.len = len;
+    records_path(RW.path, sizeof RW.path);
+    if (!RW.started && pthread_create(&RW.th, NULL, records_writer, NULL) == 0)
+        RW.started = true;
+    if (!RW.started) { /* no thread: written here */
+        RW.text = NULL;
+        pthread_mutex_unlock(&RW.mu);
+        records_write(RW.path, text, len);
+        free(text);
+        return;
+    }
+    pthread_cond_signal(&RW.cv);
+    pthread_mutex_unlock(&RW.mu);
+}
+
+/* stopping, T.mu not held: what waits is written before the writer ends */
+static void records_flush(void)
+{
+    pthread_mutex_lock(&RW.mu);
+    const bool started = RW.started;
+    RW.stop = true;
+    pthread_cond_signal(&RW.cv);
+    pthread_mutex_unlock(&RW.mu);
+    if (started)
+        pthread_join(RW.th, NULL);
+    RW.started = false, RW.stop = false;
+}
+
+/* the main loop's, T.mu held: a second after a record changes, or at once (stopping) */
+static void records_tick(int64_t now_ms, bool now)
+{
+    if (!T.o.state_dir || rdof_t3unit_records_gen(T.u) == T.rec_gen)
+        return;
+    if (!T.rec_due)
+        T.rec_due = now_ms + 1000;
+    if (now || now_ms >= T.rec_due) {
+        T.rec_due = 0;
+        records_save();
+    }
+}
+
+/* --state-dir made (0700), or one already there (a link: where it leads) taken only when no one but this user and
+   root can write in it: else another user of the host could plant a file the site writes the MSs' keys into, or the
+   records it reads back (the files are opened without following links). One of this user's only its group can write
+   in (made under umask 002) is made 0700; one anyone can write in, or with the sticky bit (a shared directory such as
+   /tmp), isn't touched. Otherwise none is kept, the settings cache nor the records. */
+static void state_dir_check(void)
+{
+    struct stat st;
+    if (mkdir(T.o.state_dir, 0700) && errno != EEXIST)
+        tsay("--state-dir %s: %s", T.o.state_dir, strerror(errno));
+    if (stat(T.o.state_dir, &st)) {
+        tsay("--state-dir %s: %s; nothing kept", T.o.state_dir, strerror(errno));
+        T.o.state_dir = NULL;
+        return;
+    }
+    const bool mine = st.st_uid == geteuid();
+    if (!S_ISDIR(st.st_mode) || (!mine && st.st_uid != 0)) {
+        tsay("--state-dir %s: not a directory of this user's or root's; nothing kept", T.o.state_dir);
+        T.o.state_dir = NULL;
+    } else if (st.st_mode & (S_ISVTX | 002)) {
+        tsay("--state-dir %s: a directory anyone can write in; nothing kept (give one of the service's own)",
+             T.o.state_dir);
+        T.o.state_dir = NULL;
+    } else if ((st.st_mode & 020) && (!mine || chmod(T.o.state_dir, 0700))) {
+        tsay("--state-dir %s: its group can write in it%s; nothing kept", T.o.state_dir, mine ? " (chmod failed)" : "");
+        T.o.state_dir = NULL;
+    } else if (st.st_mode & 020)
+        tsay("--state-dir %s: its group could write in it: now 0700", T.o.state_dir);
+}
+
+static void records_load(void)
+{
+    if (!T.o.state_dir)
+        return;
+    state_dir_check();
+    if (!T.o.state_dir)
+        return;
+    char path[512];
+    records_path(path, sizeof path);
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
+    if (!f) {
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    static char line[1024];
+    int n = 0, lists = 0;
+    while (fgets(line, sizeof line, f)) {
+        size_t len = strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = 0;
+        if (len && rdof_t3unit_record_line(T.u, line, len))
+            *(strncmp(line, "{\"list\":", 8) ? &n : &lists) += 1;
+    }
+    fclose(f);
+    T.rec_gen = rdof_t3unit_records_gen(T.u);
+    if (lists)
+        tsay("%d registration%s (%d with a talkgroup list) from %s", n, n == 1 ? "" : "s", lists, path);
+    else
+        tsay("%d registration%s from %s", n, n == 1 ? "" : "s", path);
+}
+
 static void cache_load(void)
 {
     if (!T.o.state_dir)
         return;
     char path[512];
     cache_path(path, sizeof path);
-    FILE *f = fopen(path, "r");
-    if (!f)
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    FILE *f = fd >= 0 ? fdopen(fd, "r") : NULL;
+    if (!f) {
+        if (fd >= 0)
+            close(fd);
         return;
+    }
     static char line[16384];
     int n = 0;
     while (fgets(line, sizeof line, f)) {
@@ -269,9 +759,13 @@ static void publish_node(void)
     static char trunk[1024], buf[4096];
     rdof_t3unit_trunk_json(T.u, trunk, sizeof trunk);
     const rdofradio_t3_cfg_t *t = &T.c->t;
+    /* the trunk path: on this network, or on another with its sets as this one's rules leave them (apply_rules: only
+       when this one carries calls and they fit); a path kept off the networks isn't */
+    const int pn = t->path >= 0 && t->path < 64 ? T.c->site.path[t->path].pol.net : -1;
+    const bool listed = pn >= 0 && (pn == t->net || T.c->site.trunk_net == t->net);
     rdof_mn_info_t in = {.node = T.node, .name = T.c->site.name, .firmware = "rdofradio " RDOF_VERSION,
                          .transport = t->tls ? "mqtt/tls" : "mqtt", .bundle = 1,
-                         .trunk_paths = t->path >= 0 && t->path < 64 ? 1ull << t->path : 0, .trunk = trunk};
+                         .trunk_paths = listed ? 1ull << t->path : 0, .trunk = trunk};
     if (rdof_mn_info_json(&T.c->site, t->net, &in, buf, sizeof buf))
         rdofmq_publish(T.mq, T.info, buf, -1, 1, true);
 }
@@ -356,10 +850,12 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
         snprintf(err, cap, "no memory");
         return false;
     }
-    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log, io_cache, io_rand, NULL, io_data, io_dmrd};
+    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log,  io_cache,    io_rand,
+                                 NULL,       io_data,      io_dmrd, io_net_call, io_udp};
     if (!rdof_t3unit_init(T.u, T.site_mem, &t->cfg, &t->pol, &io, T.net ? (mq ? t->root : "DMR") : NULL,
                              T.net ? T.node : NULL, t->path, "rdofradio " RDOF_VERSION, err, cap))
         return false;
+    rdof_t3unit_parrot(T.u, t->parrot);
     for (int x = 0; x < 2; x++)
         for (int kind = 0; kind < 2; kind++) {
             rdof_idrange_t r[RDOF_IDSET_MAX];
@@ -390,6 +886,9 @@ static bool start_common(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o,
              t->bm_activate ? ", talkgroups keyed as radios register" : "");
     }
     rdof_t3unit_set_now(T.u, wall_ms());
+    records_load();
+    if (t->phone.on) /* started once its addresses resolve (ph_tick) */
+        T.ph_cfg = t->phone, T.ph_want = true, T.ph_said = false, T.ph_next = 0;
     cache_load();
     if (c->has_ipgw && c->ipgw.on && !rdofgw_on() && !rdofgw_start(&c->ipgw, t3_gw_send, NULL))
         tsay("ip gateway: no memory: packet data to the site goes unanswered");
@@ -633,21 +1132,39 @@ static void poll_locked(int64_t now_ms)
         const bool up = T.bm.sock >= 0 && rdof_hb_peer_may_send(&T.bm.peer);
         if (up != T.bm_up) {
             T.bm_up = up;
+            if (up)
+                T.bm_statics_next = 0; /* each login: the statics read again */
             rdof_t3unit_bm_link(T.u, up);
-            if (up != T.up)
-                rdof_t3unit_link(T.u, up); /* the network is up while either is */
+            if (up && T.c && T.c->t.bm_statics_h > 0)
+                rdof_t3unit_bm_statics_wait(T.u); /* its talkgroups wait for the read */
+            if (!T.up)
+                rdof_t3unit_link(T.u, up); /* the network is up while either is: MQTT down, it's the login's */
         }
     }
+    bm_statics_tick(now_ms);
     standby_tick();
+    ph_tick(now_ms);
+    ph_poll();
     rdof_t3unit_tick(T.u, now_ms);
+    records_tick(now_ms, false);
     gw_drain();
 }
 
 static void stop_common(void)
 {
+    if (T.u) {
+        pthread_mutex_lock(&T.mu);
+        records_tick(wall_ms(), true);
+        pthread_mutex_unlock(&T.mu);
+        records_flush();
+    }
+    T.ph_want = false;
+    ph_stop();
     if (T.bm_on) {
+        pthread_mutex_lock(&T.mu); /* the web publisher reads the peer */
         rdofnet_peer_close(&T.bm); /* RPTCL */
         T.bm_on = false;
+        pthread_mutex_unlock(&T.mu);
     }
 #ifdef RDOF_MQTT
     if (T.mq) {
@@ -679,10 +1196,12 @@ typedef struct {
 #define ACT_SETSUPP 0xF7   /* rdof_t3ms_set_supp (text, binary format) */
 #define ACT_MISSACK 0xF8   /* rdof_t3ms_miss_acks: arg how many */
 #define ACT_POWER 0xF9     /* an air MS switched off (arg 0: it neither hears nor sends) or on (1) */
+#define ACT_PHONE 0xFA     /* rdof_t3ms_dial: the digits in text, talk_ms */
 #define AIR_RADIO_NET 0x0C000000u /* 12.0.0.0/8: a radio's address, its id in the low 24 bits */
 #define AIR_FILL_MAX ((RDOF_IPGW_MAX_PACKET - 28) / 2) /* data *N: characters at most, one UDP/IPv4 datagram */
 #define ACT_HELP                                                                                                       \
     "ID register [TG] | deregister | group TG [TALK_MS] | egroup TG [TALK_MS] | private ID [TALK_MS] | status ID N | gstatus TG N | "        \
+    "phone DIGITS [TALK_MS] | "                                                                                       \
     "sdm ID TEXT | gsdm TG TEXT | upoll ID [BLOCKS] | setpoll TEXT | setsupp [TEXT] | "                               \
     "ipadv [A.B.C.D] [del] | data ID [@A.B.C.D] TEXT | "                                                                         \
     "cdata ID TEXT | gdata TG TEXT "                                                                                  \
@@ -709,19 +1228,22 @@ static int act_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-/* ACT_HELP (a # starts a comment; status N 0-127, 126 the emergency alarm; sdm up to 46 characters; data, cdata
- * (confirmed) and gdata up to 64 characters, or *N for N generated ones (up to AIR_FILL_MAX: a message of up to 127
- * blocks), a packet data call carrying them as a text message, UTF-16BE on UDP/IPv4 port 5016 (361-3 5.7.1), from
- * 12.x.y.z to 12.x.y.z, to a talkgroup 225.x.y.z, or (@A.B.C.D after the ID) to that address, a host through the
- * site's IP gateway, in rate 1/2 blocks; data34, cdata34, gdata34 in rate 3/4 blocks, data1, cdata1, gdata1 in rate
- * 1): 1 an action in *x (at_ms 0), 0 a blank line, -1 a bad one. */
+/* ACT_HELP (a # at a line's start or after a space starts a comment, so a phone call's digits keep theirs; status N
+ * 0-127, 126 the emergency alarm; sdm up to 46 characters; data, cdata (confirmed) and gdata up to 64 characters, or
+ * *N for N generated ones (up to AIR_FILL_MAX: a message of up to 127 blocks), a packet data call carrying them as a
+ * text message, UTF-16BE on UDP/IPv4 port 5016 (361-3 5.7.1), from 12.x.y.z to 12.x.y.z, to a talkgroup 225.x.y.z, or
+ * (@A.B.C.D after the ID) to that address, a host through the site's IP gateway, in rate 1/2 blocks; data34, cdata34,
+ * gdata34 in rate 3/4 blocks, data1, cdata1, gdata1 in rate 1): 1 an action in *x (at_ms 0), 0 a blank line, -1 a bad
+ * one. */
 static int act_parse(const char *text, act_t *x)
 {
     char line[256];
     snprintf(line, sizeof line, "%s", text);
-    char *h = strchr(line, '#');
-    if (h)
-        *h = 0;
+    for (char *h = line; (h = strchr(h, '#')); h++)
+        if (h == line || h[-1] == ' ' || h[-1] == '\t') {
+            *h = 0;
+            break;
+        }
     unsigned long id, a1 = 0, a2 = 0;
     char what[24];
     const int got = sscanf(line, "%lu %23s %lu %lu", &id, what, &a1, &a2);
@@ -739,7 +1261,16 @@ static int act_parse(const char *text, act_t *x)
         x->flags = what[0] == 'e' ? RDOF_T3MS_F_EMERGENCY : 0;
     else if (!strcmp(what, "private") && got >= 3)
         x->what = RDOF_T3MS_DO_PRIVATE, x->arg = (uint32_t)a1, x->talk_ms = got >= 4 ? (uint32_t)a2 : 2000;
-    else if (!strcmp(what, "als") && got >= 3)
+    else if (!strcmp(what, "phone")) { /* a phone call (PSTNI): 0-9, * and #, 1 to 44 of them */
+        char digits[48];
+        unsigned long talk = 2000;
+        const char *t = strstr(line, what) + strlen(what);
+        const int k = sscanf(t, " %47[0-9*#] %lu", digits, &talk);
+        if (k < 1 || strlen(digits) > 44)
+            return -1;
+        x->what = ACT_PHONE, x->len = (uint8_t)strlen(digits), x->talk_ms = (uint32_t)talk;
+        memcpy(x->text, digits, x->len);
+    } else if (!strcmp(what, "als") && got >= 3)
         x->what = RDOF_T3MS_DO_PRIVATE, x->arg = (uint32_t)a1, x->flags = RDOF_T3MS_F_ALS;
     else if ((!strcmp(what, "interrupt") || !strcmp(what, "ginterrupt")) && got >= 3)
         x->what = RDOF_T3MS_DO_INTERRUPT, x->arg = (uint32_t)a1, x->talk_ms = got >= 4 ? (uint32_t)a2 : 2000,
@@ -895,6 +1426,8 @@ static bool act_run(rdof_t3ms_t *ms, const act_t *a, int64_t now)
     }
     if (a->what == ACT_UPOLL)
         return rdof_t3ms_upoll(ms, a->arg, 4, a->len, now);
+    if (a->what == ACT_PHONE)
+        return rdof_t3ms_dial(ms, (const uint8_t *)a->text, a->len, a->talk_ms, now);
     if (a->what == ACT_IPADV)
         return rdof_t3ms_ip_advice(ms, a->arg, !(a->flags & 1), now);
     /* a status sent is the one it answers a poll with after (as a radio does) */
@@ -2767,7 +3300,7 @@ static double raw_s(void)
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-void rdofradio_t3_hat_pause(bool pause)
+void rdofradio_t3_hat_pause(bool pause, const char *why)
 {
     if (!H.on)
         return;
@@ -2778,9 +3311,22 @@ void rdofradio_t3_hat_pause(bool pause)
         H.slc_sent = false;
         H.state = -1;
         H.up_t = DEV.now();
-        tsay("carrier 1 (modem): %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
+        if (pause)
+            tsay("carrier 1 (modem): %s: paused", why);
+        else
+            tsay("carrier 1 (modem): the modem is back: on again");
     }
     pthread_mutex_unlock(&T.mu);
+}
+
+bool rdofradio_t3_hat_quiet(void)
+{
+    if (!H.on || !T.u)
+        return false;
+    pthread_mutex_lock(&T.mu);
+    const bool q = rdof_t3unit_quiet(T.u);
+    pthread_mutex_unlock(&T.mu);
+    return q;
 }
 
 bool rdofradio_t3_hat_down(double now)
@@ -3072,6 +3618,8 @@ int rdofradio_t3_hat_sim(double ppm, double fetch_s, char *err, size_t cap)
         return -1;
     }
     rdof_t3hatsim_init(HS.s, ppm, fetch_s, 0);
+    if (getenv("RDOF_SIM_HAT_CW_LOST")) /* tests: the next CW IDs lost on the way */
+        rdof_t3hatsim_cw_lost(HS.s, (uint32_t)atoi(getenv("RDOF_SIM_HAT_CW_LOST")));
     HS.fd = sv[1];
     HS.rx_delay = 0.004;
     HS.quit = false;
@@ -3092,10 +3640,12 @@ void rdofradio_t3_hat_sim_stop(void)
     HS.quit = true;
     pthread_join(HS.thread, NULL);
     close(HS.fd);
-    uint32_t c[5];
+    uint32_t c[6];
     rdof_t3hatsim_counts(HS.s, c);
-    fprintf(stderr, "sim-hat: %u key-ups, %u unkeys, %u watchdog drops, %u short LC cycles Null while written, %u NAKs\n",
-            c[0], c[1], c[2], c[3], c[4]);
+    fprintf(stderr,
+            "sim-hat: %u key-ups, %u unkeys, %u watchdog drops, %u short LC cycles Null while written, %u NAKs, "
+            "%u CW IDs\n",
+            c[0], c[1], c[2], c[3], c[4], c[5]);
     free(HS.s);
     HS.on = false;
 }
@@ -3105,6 +3655,10 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
                            const rdofradio_t3_dev_t *dev, char *err, size_t cap)
 {
     const rdofradio_t3_cfg_t *t = &c->t;
+    if (t->cwid[0]) { /* the SDR's modem and the split halves send no CW */
+        snprintf(err, cap, "%s: cwid: only a site on an MMDVM modem sends a CW ID (rdofradio --mmdvm)", t->name);
+        return false;
+    }
     all_split = !t->car[0].tx_sdr;
     for (int k = 0; all_split && k < t->ncar; k++)
         if (t->car[k].tx_sdr || !t->car[k].port[0] || (!t->car[k].rx_sdr && !t->car[k].rx_port[0])) {
@@ -3358,6 +3912,19 @@ size_t rdofradio_t3_web_json(char *out, size_t cap)
     const size_t n = rdof_t3unit_web_json(T.u, out, cap);
     pthread_mutex_unlock(&T.mu);
     return n;
+}
+
+/* the web publisher's (the main thread): the peer is polled and closed under T.mu by the site's threads */
+bool rdofradio_t3_bm(char *out, size_t cap, bool *up, unsigned *tx, unsigned *rx)
+{
+    if (!T.on)
+        return false;
+    pthread_mutex_lock(&T.mu);
+    const bool ok = T.bm_on && rdof_hb_peer_login_status(&T.bm.peer, out, cap);
+    if (ok)
+        *up = T.bm.peer.up, *tx = T.bm.peer.tx, *rx = T.bm.peer.rx;
+    pthread_mutex_unlock(&T.mu);
+    return ok;
 }
 
 void rdofradio_t3_stop(void)

@@ -77,6 +77,10 @@ bool rdof_modem_configure_mode(rdof_modem_t *m, const rdof_modem_config_t *c, in
 bool rdof_modem_set_freq(rdof_modem_t *m, uint32_t rx_hz, uint32_t tx_hz, int rf_level);
 bool rdof_modem_set_mode(rdof_modem_t *m, int mode);
 bool rdof_modem_send_cwid(rdof_modem_t *m, const char *text);
+/* The same to a modem that answers SEND_CWID only to refuse it (a Tier III site's, tier3-hat.md 3.9): no reply in
+   250 ms (or timeout_ms, if less) is taken, a NAK isn't. Whether it went out is for its status to say
+   (transmitting). */
+bool rdof_modem_send_cwid_unacked(rdof_modem_t *m, const char *text);
 /* Not waited on. */
 bool rdof_modem_write_dmr(rdof_modem_t *m, uint8_t control, const uint8_t burst[RDOF_BURST_BYTES], int slot);
 bool rdof_modem_dmr_start(rdof_modem_t *m, bool on);

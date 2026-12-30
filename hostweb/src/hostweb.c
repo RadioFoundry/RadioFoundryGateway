@@ -666,7 +666,7 @@ static void host_status(void *ctx, rdof_json_t *j, rdof_webapi_at_t at)
 
     rdof_json_open(j, "roamer");
     rdof_json_str(j, "name", s.name[0] ? s.name : W.name);
-    rdof_json_str(j, "mode", s.role == RDOF_HOSTWEB_REPEATER ? "repeater" : "roamer");
+    rdof_json_str(j, "mode", s.role == RDOF_HOSTWEB_REPEATER ? "repeater" : s.role == RDOF_HOSTWEB_SITE ? "site" : "roamer");
     rdof_json_bool(j, "started", true);
     rdof_json_str(j, "port", "");
     rdof_json_bool(j, "modem_open", true);
@@ -679,7 +679,7 @@ static void host_status(void *ctx, rdof_json_t *j, rdof_webapi_at_t at)
     rdof_json_str(j, "state", s.state);
     rdof_json_int(j, "frequency", s.tx_hz);
     rdof_json_int(j, "colorCode", s.cc);
-    if (s.role == RDOF_HOSTWEB_REPEATER) {
+    if (s.role == RDOF_HOSTWEB_REPEATER || s.role == RDOF_HOSTWEB_SITE) {
         rdof_json_bool(j, "keyed", s.keyed);
         rdof_json_bool(j, "busy1", s.slot[0].active);
         rdof_json_bool(j, "busy2", s.slot[1].active);

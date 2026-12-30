@@ -530,6 +530,7 @@ void radio_start(roam_t *r)
         r->rpt->jb.max = rdof_jb_bursts(c->jitter_max_ms);
         snprintf(r->rpt->cwid, sizeof r->rpt->cwid, "%s", c->cwid);
         r->rpt->cwid_every_s = c->cwid_every_s;
+        r->rpt->cwid_early_s = c->cwid_early_s;
         if (c->sfr)
             rdof_repeater_set_sfr(r->rpt, c->inbound_slot);
         else if (c->dcdm)

@@ -54,6 +54,18 @@ fn emerg_secs(t: u32) -> u32 {
     }
 }
 
+/// Table A.3: T_PACKET_TIMER's seconds for a token 1-30.
+fn packet_secs(t: u32) -> u32 {
+    match t {
+        0..=5 => t,
+        6..=10 => 10 + 5 * (t - 6),
+        11..=12 => 45 + 15 * (t - 11),
+        13..=20 => 90 + 30 * (t - 13),
+        21..=25 => 360 + 60 * (t - 21),
+        _ => 900 + 300 * (t - 26),
+    }
+}
+
 /// Table A.4 (and A.5): T_MS-MS_TIMER's seconds for a token 1-4094.
 fn msms_secs(t: u32) -> u32 {
     match t {
@@ -62,6 +74,11 @@ fn msms_secs(t: u32) -> u32 {
         108..=138 => 300 + 30 * (t - 108),
         _ => 1260 + 60 * (t - 139),
     }
+}
+
+/// The smallest token whose time reaches ms, max at most.
+fn token_up(ms: u32, max: u32, secs: fn(u32) -> u32) -> u32 {
+    (1..=max).find(|&t| u64::from(secs(t)) * 1000 >= u64::from(ms)).unwrap_or(max)
 }
 
 /// The largest token whose time doesn't pass ms (the MS's timer ends first, before the site's), 1 at least;
@@ -84,27 +101,40 @@ fn token(ms: u32, max: u32, secs: fn(u32) -> u32) -> u32 {
 }
 
 /// CallTimer_Parms (table 7.70): T_EMERG_TIMER (9), T_PACKET_TIMER (5) in Parms 1, T_MS-MS_TIMER (12) and
-/// T_MS-LINE_TIMER (12) in Parms 2. Packet and line timers 0: the MS's own (the site sets none).
-pub fn call_timers(reg: bool, backoff: u8, syscode: u16, emergency_ms: u32, call_ms: u32) -> Bcast {
-    let p1 = token(emergency_ms, 510, emerg_secs) << 5;
-    let p2 = token(call_ms, 4094, msms_secs) << 12;
+/// T_MS-LINE_TIMER (12) in Parms 2: the site's own timers, so the MS's end with them (0 ms: infinity).
+pub fn call_timers(reg: bool, backoff: u8, syscode: u16, t: &CallTimers) -> Bcast {
+    let p1 = token(t.emergency_ms, 510, emerg_secs) << 5 | token(t.packet_ms, 30, packet_secs);
+    let p2 = token(t.call_ms, 4094, msms_secs) << 12 | token(t.line_ms, 4094, msms_secs);
     Bcast { lb: true, ann: BC_CALL_TIMERS, parms1: p1 as u16, reg, backoff, syscode, parms2: p2 }
 }
 
-/// The emergency and MS-MS call timers' seconds a CallTimer_Parms gives (None: the MS's own; u32::MAX: infinity).
-pub fn call_timers_of(b: &Bcast) -> (Option<u32>, Option<u32>) {
-    let (e, m) = (u32::from(b.parms1) >> 5 & 0x1FF, b.parms2 >> 12 & 0xFFF);
-    let e = match e {
+/// The site's overall call timers, in ms (0: infinity).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CallTimers {
+    pub emergency_ms: u32,
+    pub packet_ms: u32,
+    pub call_ms: u32,
+    pub line_ms: u32,
+}
+
+/// A CallTimer_Parms field's seconds: None the MS's own, u32::MAX infinity.
+fn field_secs(t: u32, inf: u32, secs: fn(u32) -> u32) -> Option<u32> {
+    match t {
         0 => None,
-        511 => Some(u32::MAX),
-        t => Some(emerg_secs(t)),
-    };
-    let m = match m {
-        0 => None,
-        4095 => Some(u32::MAX),
-        t => Some(msms_secs(t)),
-    };
-    (e, m)
+        t if t == inf => Some(u32::MAX),
+        t => Some(secs(t)),
+    }
+}
+
+/// A CallTimer_Parms' emergency, packet, MS-MS and line timers in seconds (None: the MS's own; u32::MAX: infinity).
+pub fn call_timers_of(b: &Bcast) -> [Option<u32>; 4] {
+    let (p1, p2) = (u32::from(b.parms1), b.parms2);
+    [
+        field_secs(p1 >> 5 & 0x1FF, 511, emerg_secs),
+        field_secs(p1 & 31, 31, packet_secs),
+        field_secs(p2 >> 12 & 0xFFF, 4095, msms_secs),
+        field_secs(p2 & 0xFFF, 4095, msms_secs),
+    ]
 }
 
 /// CH_VOTE's value for "the frequencies follow in a VN_AP block" (7.2.19.3 c).
@@ -208,6 +238,67 @@ pub(super) struct BcState {
 }
 
 impl Site {
+    /// CallTimer_Parms: the site's timers, or (left Some(ch)) with ch's call's own timer at the time it has left, for
+    /// a late entrant's timer to end with the call's (6.6.2.4.2). That one rounds up: a late entrant's timer ending
+    /// first would end the call for all with its P_MAINT; the site's P_CLEAR ends it instead.
+    pub(super) fn timers_bcast(&self, left: Option<usize>) -> [u8; 10] {
+        let c = &self.cfg;
+        let t =
+            CallTimers { emergency_ms: c.emergency_call_ms, packet_ms: c.packet_ms, call_ms: c.call_ms, line_ms: c.line_ms };
+        let mut b = call_timers(self.reg_bit(), self.backoff(), self.syscode, &t);
+        if let Some(ch) = left {
+            let ch = &self.chans[ch];
+            let ms = (ch.call_end_ms - self.now).clamp(1000, i64::from(u32::MAX)) as u32;
+            match ch.flags {
+                f if f & F_DATA != 0 => b.parms1 = b.parms1 & !31 | token_up(ms, 30, packet_secs) as u16,
+                f if f & F_EMERGENCY != 0 => b.parms1 = b.parms1 & 31 | (token_up(ms, 510, emerg_secs) << 5) as u16,
+                _ if ch.phone != 0 => b.parms2 = b.parms2 & !0xFFF | token_up(ms, 4094, msms_secs),
+                _ => b.parms2 = b.parms2 & 0xFFF | token_up(ms, 4094, msms_secs) << 12,
+            }
+        }
+        b.encode()
+    }
+
+    /// Whether a grant into ch's running call goes between CallTimer_Parms with its time left and the site's own:
+    /// the timers broadcast, the call's timer neither infinite nor past, and no such sequence under way.
+    pub(super) fn timers_left(&self, ch: usize) -> bool {
+        let end = self.chans[ch].call_end_ms;
+        self.cfg.call_timers_ms > 0
+            && end != i64::MAX
+            && end - self.now >= LE_MIN_LEFT_MS
+            && self.le_left == 0
+            && !self.withdrawn
+    }
+
+    /// Starts the time-left sequence for ch's grants (6.6.2.4.2): CallTimer_Parms with its time left, the grants,
+    /// the site's own, in the TSCC's next blocks with nothing else between (an Aloha at most), so no new call's grant
+    /// takes the time left.
+    pub(super) fn le_start(&mut self, ch: usize, grants: &[[u8; 10]]) {
+        self.chans[ch].le_timers_ms = self.now;
+        let n = grants.len() + 2;
+        self.le_seq[0] = self.timers_bcast(Some(ch));
+        self.le_seq[1..n - 1].copy_from_slice(grants);
+        self.le_seq[n - 1] = self.timers_bcast(None);
+        (self.le_n, self.le_left) = (n, n);
+    }
+
+    /// The time-left sequence's next block.
+    pub(super) fn le_next(&mut self) -> [u8; 10] {
+        self.le_left -= 1;
+        if self.le_left == 0 {
+            self.bc.next_timers_ms = self.now + 1000; // the site's own once more, a fade later
+        }
+        self.le_seq[self.le_n - 1 - self.le_left]
+    }
+
+    /// A time-left sequence cut short (the TSCC lent or withdrawn): the site's own timers go out as soon as they can.
+    pub(super) fn le_drop(&mut self) {
+        if self.le_left > 0 {
+            self.bc.next_timers_ms = self.now;
+        }
+        self.le_left = 0;
+    }
+
     /// 6.4.5.0: demands a registration from one MS (Mask 24, its address) when no mass re-registration is under
     /// way; false when one is (try again later).
     pub(super) fn demand_registration(&mut self, ms: u32) -> bool {
@@ -268,8 +359,7 @@ impl Site {
         }
         if self.cfg.call_timers_ms > 0 && now >= self.bc.next_timers_ms {
             self.bc.next_timers_ms = now + self.cfg.call_timers_ms as i64;
-            let b = call_timers(reg, bo, sc, self.cfg.emergency_call_ms, self.cfg.call_ms);
-            return Some((b.encode(), DT_CSBK, None));
+            return Some((self.timers_bcast(None), DT_CSBK, None));
         }
         let nn = self.nneighbors;
         if self.cfg.vote_now_ms > 0 && nn > 0 && now >= self.bc.next_vote_ms {
@@ -523,11 +613,16 @@ mod tests {
         assert_eq!(token(300_000, 510, emerg_secs), 32); // 3.5 min + 3 x 30 s
         assert_eq!(token(0, 4094, msms_secs), 4095);
         assert_eq!(token(500, 4094, msms_secs), 1);
-        let b = Bcast::decode(&call_timers(true, 2, 0x1234, 300_000, 180_000).encode()).unwrap();
+        assert_eq!((packet_secs(6), packet_secs(10), packet_secs(12), packet_secs(20)), (10, 30, 60, 300));
+        assert_eq!((packet_secs(21), packet_secs(25), packet_secs(26), packet_secs(30)), (360, 600, 900, 2100));
+        let t = CallTimers { emergency_ms: 300_000, packet_ms: 300_000, call_ms: 180_000, line_ms: 600_000 };
+        let b = Bcast::decode(&call_timers(true, 2, 0x1234, &t).encode()).unwrap();
         assert_eq!(b.ann, BC_CALL_TIMERS);
-        assert_eq!(call_timers_of(&b), (Some(300), Some(180)));
-        assert_eq!(b.parms1 & 31, 0, "packet timer: the MS's");
-        assert_eq!(b.parms2 & 0xFFF, 0, "line timer: the MS's");
+        assert_eq!(call_timers_of(&b), [Some(300), Some(300), Some(180), Some(600)]);
+        assert_eq!((b.parms1 & 31, b.parms2 & 0xFFF), (20, 118), "packet 300 s (A.3), line 10 min (A.5)");
+        let inf = CallTimers::default();
+        let b = Bcast::decode(&call_timers(true, 2, 0x1234, &inf).encode()).unwrap();
+        assert_eq!(call_timers_of(&b), [Some(u32::MAX); 4], "0 ms: infinity in each");
     }
 
     #[test]

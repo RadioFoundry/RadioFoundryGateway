@@ -172,7 +172,9 @@ journalctl -u rdofradio -f
 
 - It restarts 5 s after any exit, so a dongle that drops off USB comes back.
 - Updates: the web page's Firmware update takes a new `rdofradio` (or its `.gz`). `run.sh` checks that it runs, keeps
-  the old one as `rdofradio.prev`, and puts it back after 3 quick failures in a row.
+  the old one as `rdofradio.prev`, and puts it back after 3 quick failures in a row. `~/rfg/bin` must be writable:
+  on a read-only root file system (Pi-Star's), remount it read-write first (`sudo mount -o remount,rw /`), or the log
+  says `update failed` and the old program runs on.
 - `touch ~/rfg/disabled` keeps it from starting, for example while another program uses the HAT.
 
 ## Without a settings file
@@ -227,4 +229,5 @@ An RTL-SDR beside the HAT can hear the carrier's out and in instead: list it in 
 the two frequencies within about 1 MHz.
 
 As a service (section 7), put `--tier3 /home/<you>/rfg/site.json` in `~/rfg/flags`, with the full path: `run.sh`
-doesn't expand `~`. The design and what's built: [tier3.md](spec/fw/tier3.md).
+doesn't expand `~`. Add `--state-dir /tmp/rdofradio` to keep the radios' registrations through a restart of the
+service (until the Pi reboots), so they don't have to register again. The design and what's built: [tier3.md](spec/fw/tier3.md).

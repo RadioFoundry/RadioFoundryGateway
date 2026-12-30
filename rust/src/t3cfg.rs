@@ -66,6 +66,13 @@ const BROADCAST_KEYS: &[&[u8]] = &[
     b"vote_blk",
     b"priority",
 ];
+const PHONE_KEYS: &[&[u8]] =
+    &[b"enabled", b"sip", b"vocoder", b"ms", b"call_s", b"ring_s", b"vox", b"vox_dbfs", b"max_calls"];
+const SIP_KEYS: &[&[u8]] = &[
+    b"server", b"port", b"domain", b"user", b"auth_user", b"password", b"local_port", b"rtp_port", b"register_s",
+    b"codec",
+];
+
 const SERVICES_KEYS: &[&[u8]] = &[
     b"emergency_preempt",
     b"power_save",
@@ -76,6 +83,7 @@ const SERVICES_KEYS: &[&[u8]] = &[
     b"duplex",
     b"composite_tscc",
     b"composite_late_entry",
+    b"composite_brandmeister",
     b"payload_late_entry",
     b"illegally_parked_s",
     b"clear_lpcn",
@@ -106,7 +114,7 @@ const fn tm(name: &'static [u8], at: At, lo: f64, hi: f64, frac: bool) -> Timer 
     Timer { name, at, lo, hi, frac }
 }
 
-static TIMERS: [Timer; 23] = [
+static TIMERS: [Timer; 24] = [
     tm(b"nrand_wait", At::U8(|c| &mut c.nrand_wait), 0.0, 15.0, false),
     tm(b"backoff_min", At::U8(|c| &mut c.backoff_min), 1.0, 15.0, false),
     tm(b"backoff_max", At::U8(|c| &mut c.backoff_max), 1.0, 15.0, false),
@@ -118,7 +126,7 @@ static TIMERS: [Timer; 23] = [
     tm(b"ahoy_tries", At::U8(|c| &mut c.ahoy_tries), 1.0, 10.0, false),
     tm(b"ahoy_every_s", At::Ms(|c| &mut c.ahoy_every_ms), 0.3, 5.0, true),
     tm(b"grant_every_s", At::Ms(|c| &mut c.grant_every_ms), 0.3, 10.0, true),
-    tm(b"clear_repeats", At::U8(|c| &mut c.clear_repeats), 1.0, 8.0, false),
+    tm(b"clear_repeats", At::U8(|c| &mut c.clear_repeats), 1.0, 16.0, false),
     tm(b"warmup_cach", At::U8(|c| &mut c.warmup_cach), 2.0, 4.0, false),
     tm(b"reg_hold_s", At::S(|c| &mut c.reg_hold_s), 60.0, 604_800.0, false),
     tm(b"queue_max", At::U8(|c| &mut c.queue_max), 1.0, 16.0, false),
@@ -129,7 +137,8 @@ static TIMERS: [Timer; 23] = [
     tm(b"sd_tries", At::U8(|c| &mut c.sd_tries), 1.0, 10.0, false),
     tm(b"sd_repeats", At::U8(|c| &mut c.sd_repeats), 1.0, 10.0, false),
     tm(b"sd_store_s", At::Ms(|c| &mut c.sd_store_ms), 0.0, 600.0, false),
-    tm(b"data_hang_s", At::Ms(|c| &mut c.data_hang_ms), 0.5, 30.0, true),
+    tm(b"data_hang_s", At::Ms(|c| &mut c.data_hang_ms), 1.0, 60.0, true),
+    tm(b"packet_s", At::Ms(|c| &mut c.packet_ms), 0.0, 2100.0, false),
 ];
 
 // ── text ──────────────────────────────────────────────────────────────────────
@@ -533,6 +542,21 @@ impl<'a> Cx<'a> {
             return false;
         }
         cfg.data_id = id as u32;
+        // phone calls (tier3.md 3.23): the controller's part; the line's is rdof_t3cfg_phone's
+        let ph = self.get(obj, c"phone");
+        if ph >= 0 {
+            let mut pb = [0u8; 96];
+            let p = join(&mut pb, path, b".phone");
+            let mut on = 1u8;
+            if !self.known(ph, p, PHONE_KEYS)
+                || !self.bool_of(ph, c"enabled", p, &mut on)
+                || !self.ms_in(ph, c"call_s", p, 0.0, 4094.0, &mut cfg.line_ms)
+                || !self.ms_in(ph, c"ring_s", p, 5.0, 120.0, &mut cfg.ring_ms)
+            {
+                return false;
+            }
+            cfg.phone = on;
+        }
         let t = self.get(obj, c"timers");
         if t >= 0 && !self.timer_keys(t, path, cfg) {
             return false;
@@ -547,6 +571,7 @@ impl<'a> Cx<'a> {
                 || !self.bool_of(sv, c"duplex", p, &mut cfg.duplex)
                 || !self.bool_of(sv, c"composite_tscc", p, &mut cfg.composite)
                 || !self.bool_of(sv, c"composite_late_entry", p, &mut cfg.composite_le)
+                || !self.bool_of(sv, c"composite_brandmeister", p, &mut cfg.composite_bm)
                 || !self.bool_of(sv, c"payload_late_entry", p, &mut cfg.payload_le)
                 || !self.ms_in(sv, c"illegally_parked_s", p, 0.0, 60.0, &mut cfg.park_ms)
                 || !self.u16_in(sv, c"clear_lpcn", p, 0, 4095, &mut cfg.clear_chan)
@@ -881,6 +906,130 @@ pub unsafe extern "C" fn rdof_t3cfg_plan(
         return cx.fail(&[S(path), S(b"."), S(field(&why))]);
     }
     true
+}
+
+impl Cx<'_> {
+    /// A string key into a NUL-padded array: absent, dflt; required with no dflt.
+    fn text_in(&mut self, obj: c_int, key: &CStr, path: &[u8], dflt: Option<&[u8]>, out: &mut [u8]) -> bool {
+        let i = self.get(obj, key);
+        let v = if i < 0 { dflt } else { self.str_of(i) };
+        let Some(v) = v.filter(|v| v.len() < out.len()) else {
+            let (k, n) = (key.to_bytes(), (out.len() - 1) as i64);
+            return self.fail(&[S(path), S(b"."), S(k), S(b": text of at most "), I(n), S(b" characters")]);
+        };
+        out.fill(0);
+        out[..v.len()].copy_from_slice(v);
+        true
+    }
+
+    fn port_in(&mut self, obj: c_int, key: &CStr, path: &[u8], out: &mut u16) -> bool {
+        let mut v = f64::from(*out);
+        if !self.num_in(obj, key, path, 1.0, 65535.0, false, &mut v) {
+            return false;
+        }
+        *out = v as u16;
+        true
+    }
+
+    /// The line's settings: the app's "phone" (tier3.md 3.23.6).
+    fn phone(&mut self, app: c_int, path: &[u8], o: &mut crate::t3unit::PhoneCfg) -> bool {
+        *o = crate::t3unit::PhoneCfg::default();
+        let ph = self.get(app, c"phone");
+        if ph < 0 {
+            return true;
+        }
+        let mut pb = [0u8; 96];
+        let p = join(&mut pb, path, b".phone");
+        let mut on = 1u8;
+        if !self.known(ph, p, PHONE_KEYS) || !self.bool_of(ph, c"enabled", p, &mut on) {
+            return false;
+        }
+        let sp = self.get(ph, c"sip");
+        let mut sb = [0u8; 112];
+        let spath = join(&mut sb, p, b".sip");
+        if sp < 0 {
+            return self.fail(&[S(p), S(b".sip: the SIP account (server, user, password)")]);
+        }
+        let (mut reg, mut ms, mut vox, mut calls) = (f64::from(o.register_s), 0.0, f64::from(o.vox_dbfs), 1.0);
+        if !self.known(sp, spath, SIP_KEYS)
+            || !self.text_in(sp, c"server", spath, None, &mut o.server)
+            || !self.port_in(sp, c"port", spath, &mut o.port)
+            || !self.text_in(sp, c"domain", spath, Some(b""), &mut o.domain)
+            || !self.text_in(sp, c"user", spath, None, &mut o.user)
+            || !self.text_in(sp, c"auth_user", spath, Some(b""), &mut o.auth_user)
+            || !self.text_in(sp, c"password", spath, Some(b""), &mut o.password)
+            || !self.port_in(sp, c"local_port", spath, &mut o.sip_port)
+            || !self.port_in(sp, c"rtp_port", spath, &mut o.rtp_port)
+            || !self.num_in(sp, c"register_s", spath, 60.0, 86_400.0, false, &mut reg)
+            || !self.num_in(ph, c"ms", p, 0.0, 16_776_415.0, false, &mut ms)
+            || !self.num_in(ph, c"vox_dbfs", p, -90.0, -10.0, false, &mut vox)
+            || !self.num_in(ph, c"max_calls", p, 1.0, crate::t3unit::t3phline::CALLS as f64, false, &mut calls)
+        {
+            return false;
+        }
+        let mut vox_on = 0u8;
+        if !self.bool_of(ph, c"vox", p, &mut vox_on) {
+            return false;
+        }
+        (o.register_s, o.ms, o.vox_dbfs, o.calls) = (reg as u32, ms as u32, vox as i8, calls as u8);
+        o.vox = vox_on != 0;
+        if o.rtp_port & 1 != 0 || u32::from(o.rtp_port) + 2 * u32::from(o.calls) > 65536 {
+            return self.fail(&[S(spath), S(b".rtp_port: even, RTCP takes the next, each call after it two more")]);
+        }
+        let ci = self.get(sp, c"codec");
+        if ci >= 0 {
+            o.codec = match self.str_of(ci) {
+                Some(b"pcmu") => 0,
+                Some(b"pcma") => 8,
+                _ => return self.fail(&[S(spath), S(b".codec: \"pcmu\" or \"pcma\"")]),
+            };
+        }
+        // "host" or "host:port" (DVSI's AMBE-3000 packets over UDP, 2460 unless given)
+        let vi = self.get(ph, c"vocoder");
+        let Some(v) = self.str_of(vi).filter(|v| !v.is_empty() && v.len() < o.vocoder.len()) else {
+            return self.fail(&[S(p), S(b".vocoder: \"host\" or \"host:port\", the network vocoder")]);
+        };
+        let (host, port) = match v.iter().rposition(|&c| c == b':') {
+            Some(i) => (&v[..i], Some(&v[i + 1..])),
+            None => (v, None),
+        };
+        if let Some(pt) = port {
+            let n = pt.iter().try_fold(0u32, |a, &c| c.is_ascii_digit().then(|| a * 10 + u32::from(c - b'0')));
+            match n.filter(|&n| (1..=65535).contains(&n) && !pt.is_empty()) {
+                Some(n) => o.vocoder_port = n as u16,
+                None => return self.fail(&[S(p), S(b".vocoder: its port 1 to 65535")]),
+            }
+        }
+        if host.is_empty() {
+            return self.fail(&[S(p), S(b".vocoder: no host")]);
+        }
+        o.vocoder.fill(0);
+        o.vocoder[..host.len()].copy_from_slice(host);
+        o.on = on != 0;
+        true
+    }
+}
+
+/// The line of the plan's trunked site (unit, or -1 the first): its app's "phone" into o (o.on false: none).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3cfg_phone(
+    p: *const RdofPlan,
+    unit: c_int,
+    o: *mut crate::t3unit::PhoneCfg,
+    err: *mut c_char,
+    cap: usize,
+) -> bool {
+    let mut cx = Cx { doc: None, err: err_buf(err, cap) };
+    let unit = if unit < 0 { rdof_t3cfg_unit(p) } else { unit };
+    let p = Plan::new(p);
+    if unit < 0 || unit >= p.nunits() || p.unit(unit).kind != UNIT_TRUNK {
+        return cx.fail(&[S(b"no trunked site (an app of type tier3)")]);
+    }
+    let app = p.unit(unit).app;
+    let mut pb = [0u8; SITE_NAME + 8];
+    let path = join(&mut pb, b"apps.", field(&p.site.app[app as usize].name));
+    cx.doc = Some(p.doc);
+    cx.phone(p.app_node(app), path, &mut *o)
 }
 
 #[no_mangle]

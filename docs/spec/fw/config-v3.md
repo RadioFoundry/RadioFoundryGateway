@@ -310,7 +310,7 @@ them. An SFR or DCDM frequency takes `prebuffer`, the jitter buffer and the CW I
 | `jitter_min_ms`, `jitter_max_ms` | ms | 180, 480 | auto's bounds: 60 ≤ min ≤ max ≤ 3000, each rounded up to whole bursts |
 | `prebuffer` | int | 6 | the older fixed size, in bursts; set, it turns auto off. Not with `jitter_buffer` |
 | `cwid` | str, ≤ 40 | `""` | the CW ID; empty: none |
-| `cwid_every_s` | number | 900 | |
+| `cwid_every_s` | number | 600 | |
 
 `jitter_buffer: 300` is a fixed 5 bursts (300 / 60); `310` is 6, since milliseconds round up. `prebuffer: 4` is the
 same as `jitter_buffer: 240`.
@@ -400,6 +400,7 @@ for SFR. The keys:
 | `call_hang_s` | number, ≥ 0 | 3.0 | a call's hang |
 | `short_lc_ts1_low` | bool | false | |
 | `slot_timing` | object | | `utc` refused: the radio keeps its own slot clock |
+| `cwid_early_s` | number, ≥ 0 | 0 | as the repeater app's |
 | `cwid`, `cwid_every_s`, `prebuffer`, `jitter_buffer`, `jitter_min_ms`, `jitter_max_ms` | | §4.5 | |
 
 ## 6. Apps
@@ -407,7 +408,7 @@ for SFR. The keys:
 | Type | Takes | Offers | Keys |
 |---|---|---|---|
 | `repeater` | `in` and `out` frequencies | paths `<name>/1`, `<name>/2` | §6.2 |
-| `parrot` | | answers the IDs in its `tg` or `pc` | `name`, `type`, and `tg` or `pc` (ID sets) |
+| `parrot` | | answers the IDs in its `tg` or `pc` | `name`, `type`, and `tg` or `pc` (ID sets); beside a `tier3` site, the site answers it, one ID in `pc` ([tier3.md](tier3.md) 3.24) |
 | `ipgw` | | answers its ID | §6.3 |
 | `tier3` | 1-4 carriers, each an `out` and an `in` frequency | one path `<name>` (`trunk: true` in `info`) | §6.4 |
 
@@ -444,7 +445,8 @@ and the one that sends `out` ([../repeater.md](../repeater.md)).
 | `policy`, policy keys | | | §8, for both slots |
 | `hang_s` | number, > 0 | 5.0 | the repeater's hang |
 | `call_hang_s` | number, ≥ 0 | 3.0 | a call's hang |
-| `cwid`, `cwid_every_s` | | `""`, 900 | the CW ID |
+| `cwid`, `cwid_every_s` | | `""`, 600 | the CW ID (repeater.md R3.9) |
+| `cwid_early_s` | number, ≥ 0, < `cwid_every_s` | 0 | the early ID: from this long before `cwid_every_s`, a break in traffic (no call on either slot) takes the ID (repeater.md R3.9). 0: off |
 | `short_lc_ts1_low` | bool | false | |
 | `active_slots` | `[1]`, `[2]`, `[1, 2]` | `[1, 2]` | the slots it repeats |
 | `slot_timing` | object | the top level's, on a split or the SDR | `utc` only on a split or the SDR |
@@ -513,9 +515,12 @@ tier3.md section 4 and 3.8; the manager's `cfg` documents override them (tier3.m
 | `call_diversion` | bool | true | MSs may divert their calls to another MS or a talkgroup (tier3.md 3.18) |
 | `data_gateway` | integer | 0 | the site's own data ID besides TSI: packet data to it goes to the site's IP gateway (tier3.md 3.16); 0 none |
 | `timers` | object | tier3.md 3.8 | |
-| `broadcast` | object | 5, 10, 6, 0, 0, 0, 6, 0 | `adjacent_s`, `chan_freq_s`, `local_time_s`, `call_timers_s`, `vote_now_s`, `ann_tscc_s`: 0 (off) or 1-600; `vote_blk`: 2-10 TDMA frames; `priority`: 0-7 (tier3.md 3.11) |
-| `services` | object | | `emergency_preempt` (bool, false): clear a running call for a waiting emergency (tier3.md 3.9); `power_save` (0-7, 0), `power_save_awake_s` (0.1-60, 1), `power_save_group_hold_s` (0-10, 2), `mass_reg_at_start_s` (0-200000, 0) (tier3.md 3.11); `hibernate_s` (0 or 1-300, 0) (tier3.md 3.12); `duplex` (bool, false) (tier3.md 3.13); `composite_tscc` (bool, false): the TSCC's slot carries a call when no payload channel is free (tier3.md 3.19); `composite_late_entry` (bool, false): while that slot is lent, Late_Entry grants as P_GRANTs on it in its call's hang time (tier3.md 3.19); `transmit_interrupt` (bool, false): a listener may interrupt the talker, an ALS caller end the call, and an expired call timer de-keys the talker first (tier3.md 3.20) |
+| `broadcast` | object | 5, 10, 6, 10, 0, 0, 6, 0 | `adjacent_s`, `chan_freq_s`, `local_time_s`, `call_timers_s`, `vote_now_s`, `ann_tscc_s`: 0 (off) or 1-600; `vote_blk`: 2-10 TDMA frames; `priority`: 0-7 (tier3.md 3.11) |
+| `services` | object | | `emergency_preempt` (bool, false): clear a running call for a waiting emergency (tier3.md 3.9); `power_save` (0-7, 0), `power_save_awake_s` (0.1-60, 1), `power_save_group_hold_s` (0-10, 2), `mass_reg_at_start_s` (0-200000, 0) (tier3.md 3.11); `hibernate_s` (0 or 1-300, 0) (tier3.md 3.12); `duplex` (bool, false) (tier3.md 3.13); `composite_tscc` (bool, false): the TSCC's slot carries a call when no payload channel is free (tier3.md 3.19); `composite_late_entry` (bool, false): while that slot is lent, Late_Entry grants as P_GRANTs on it in its call's hang time (tier3.md 3.19); `composite_brandmeister` (bool, false): BrandMeister talkgroup calls may take that slot too (tier3.md 3.19); `transmit_interrupt` (bool, false): a listener may interrupt the talker, an ALS caller end the call, and an expired call timer de-keys the talker first (tier3.md 3.20) |
 | `auth` | `off`, `registration`, `required` | `off` | MS authentication (tier3.md 3.14): challenge MSs with a key (`cfg/ms` `auth_k`) at registration, or every MS |
+| `cwid`, `cwid_every_s` | str ≤ 40, number > 0 | `""`, 600 | the CW ID: the text (such as a callsign), sent every `cwid_every_s` at a time with no call on the site (tier3-hat.md 3.9). Off when empty. A site on an MMDVM modem only |
+| `cwid_early_s` | number, ≥ 0, < `cwid_every_s` | 0 | the early ID: from this long before `cwid_every_s`, a time with no call on the site takes the ID (tier3-hat.md 3.9). 0: off |
+| `phone` | object | none | phone calls through the PSTN gateway (tier3.md 3.23.6): `sip` (`server`, `port`, `domain`, `user`, `auth_user`, `password`, `local_port`, `rtp_port`, `register_s`, `codec`), `vocoder` (`host` or `host:port`, a network vocoder speaking DVSI's AMBE-3000 packets over UDP), `ms`, `call_s`, `ring_s`, `vox` (false: the line's outbound runs for the whole call), `vox_dbfs`, `max_calls` (1-4, calls at once; `rtp_port` + 2 × `max_calls` at most 65536), `enabled`. rdofradio only |
 | `standby` | bool or object | false | two hosts with these settings, one on the air, the other taking over (tier3.md 6.2): `true`, or `{"takeover_s": 13, "fence_s": 9}` (`fence_s` 9-60, `takeover_s` at least `fence_s` + 3, at most 120). Needs the site's mqtt network; rdofradio only |
 
 Its frequencies are its own: no other app, gateway, transceiver or receiver uses them, and every carrier's color
@@ -573,7 +578,7 @@ The MQTT broker ([mqtt.md](mqtt.md)).
 | `port` | int | 1883 | |
 | `username`, `password` | str | `""` | |
 | `root` | str | `DMR` | the topic root; slashes at either end are dropped |
-| `tls` | bool | false | needs `CONFIG_RDOF_MQTT_TLS`; a build without it runs plain MQTT, with a warning |
+| `tls` | bool | false | the board needs `CONFIG_RDOF_MQTT_TLS` (the apt packages have TLS; a host build, its libmosquitto's); a build without it runs plain MQTT, with a warning |
 | `transport` | str | `mqtt/tcp` | `mqtt/tcp` or `mqtt/tls` ([mqtt-net.md](mqtt-net.md) §5); `mqtt/tls` is `tls: true`. `mqtt/tcp` with `tls: true` is refused. The other transports aren't built yet |
 | `report` | bool | true | status, the call JSON and the raw bursts, on today's topics ([mqtt.md](mqtt.md)) |
 | `calls` | bool | false | carry calls: bursts in and out on topics per path and talkgroup. With it, MQTT can be the only network (no HBlink) |
@@ -624,6 +629,7 @@ A trunked site (a `tier3` app named in `peer_ids`) logs in as one repeater, the 
 | `renew_s` | number, 0..3600 | 840 | key a wanted talkgroup again this long after the last call keyed on it here (0: never) |
 | `unlink_s` | number, 0..3600 | 120 | TG 4000 this long after the last call on a talkgroup no radio wants |
 | `announce` | bool | true | key a radio that registers from its ID on TG 9, so the master routes its private calls here |
+| `statics_h` | number, 0..168 | 4 | read the login's statics from BrandMeister's API (its device profile) this often and at each login, and treat them as `ts1_tg` / `ts2_tg` (0: never; `brandmeister` only) |
 | `ts1_tg`, `ts2_tg` | [int], ≤ 16 | | the login's static talkgroups at the master, on that slot: they always go on it, and a Tier III site never keys them (the rest: the slot they were keyed or heard on, else the less used one) |
 
 A device that transmits on a frequency of the network transmits on that one only (no roaming transceiver). `GET /api/config` shows the password, as it does MQTT's.

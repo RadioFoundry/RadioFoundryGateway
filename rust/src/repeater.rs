@@ -83,6 +83,7 @@ pub struct RdofVoiceRegen {
     pub cc: c_int,
     pub regen_ambe: bool,
     pub swap: bool,
+    pub own_lc: bool,
     pub lc_raw: [u8; 128],
     pub sending: [u8; 128],
     pub heard: [[u8; 32]; 5],
@@ -229,6 +230,7 @@ pub struct RdofRepeater {
     pub prebuffer: c_int,
     pub cwid: [c_char; 41],
     pub cwid_every_s: f64,
+    pub cwid_early_s: f64,
     pub sfr: bool,
     pub dcdm: bool,
     pub keep_up: bool,
@@ -276,6 +278,7 @@ pub struct RdofRepeater {
     pub jb: RdofJb,
     pub preempt: [u8; 4],
     pub has_preempt: bool,
+    pub keyed_at: f64,
 }
 
 type R = *mut RdofRepeater;
@@ -343,7 +346,7 @@ pub unsafe extern "C" fn rdof_repeater_init(r: R, radio: *mut RdofRadio, peer_id
     (*r).inactivity_s = 5.0;
     rdof_repeater_set_call_hang(r, 3.0);
     (*r).prebuffer = 6;
-    (*r).cwid_every_s = 900.0;
+    (*r).cwid_every_s = 600.0;
     (*r).inbound = 1;
     (*r).outbound = 2;
     for n in 1..=2 {
@@ -818,6 +821,7 @@ unsafe fn key(r: R) -> bool {
         return false;
     }
     (*r).keyed = true;
+    (*r).keyed_at = now_of(r);
     if let Some(f) = (*r).on_key {
         f((*r).ctx, true);
     }
@@ -840,19 +844,35 @@ unsafe fn unkey(r: R, now: f64) -> bool {
     if let Some(f) = (*r).on_key {
         f((*r).ctx, false);
     }
-    if (*r).cwid[0] != 0 && (*r).sent_since_id && now - (*r).last_id >= (*r).cwid_every_s {
-        let m = modem(r);
-        if !wait_until_quiet(r)
-            || !rdof_modem_set_mode(m, MODE_IDLE)
-            || !rdof_modem_send_cwid(m, addr_of!((*r).cwid).cast())
-            || !wait_until_quiet(r)
-            || !rdof_modem_set_mode(m, MODE_DMR)
-        {
-            return false;
-        }
-        (*r).last_id = now_of(r);
-        (*r).sent_since_id = false;
+    if id_break(r, now) {
+        return send_id(r);
     }
+    true
+}
+
+/// R3.9: a CW ID is owed once the repeater has sent since its last one, and due cwid_every_s after that one.
+unsafe fn id_due(r: *const RdofRepeater, now: f64) -> bool {
+    (*r).cwid[0] != 0 && (*r).sent_since_id && now - (*r).last_id >= (*r).cwid_every_s
+}
+
+/// R3.9: an owed ID a break takes: from cwid_early_s before it is due.
+unsafe fn id_break(r: *const RdofRepeater, now: f64) -> bool {
+    (*r).cwid[0] != 0 && (*r).sent_since_id && now - (*r).last_id >= (*r).cwid_every_s - (*r).cwid_early_s
+}
+
+/// The modem sends CW only from idle: unkeyed first, back to DMR after.
+unsafe fn send_id(r: R) -> bool {
+    let m = modem(r);
+    if !wait_until_quiet(r)
+        || !rdof_modem_set_mode(m, MODE_IDLE)
+        || !rdof_modem_send_cwid(m, addr_of!((*r).cwid).cast())
+        || !wait_until_quiet(r)
+        || !rdof_modem_set_mode(m, MODE_DMR)
+    {
+        return false;
+    }
+    (*r).last_id = now_of(r);
+    (*r).sent_since_id = false;
     true
 }
 
@@ -1639,7 +1659,16 @@ unsafe fn transmit(r: R, now: f64) -> bool {
         any |= active[n as usize];
         traffic |= (*s).count > 0;
     }
+    // R3.9: between calls, in a call hang, an ID goes keyed a whole cwid_every_s, or early (cwid_early_s)
+    let calls = (1..=2).any(|n| (*r).slots[n].count > 0 || (*r).slots[n].rf.active || (*r).slots[n].net >= 0);
+    let held = now - (*r).keyed_at >= (*r).cwid_every_s && id_due(r, now);
+    if (*r).keyed && !calls && (held || ((*r).cwid_early_s > 0.0 && id_break(r, now))) {
+        return unkey(r, now);
+    }
     if !any {
+        if !(*r).keyed && id_break(r, now) {
+            return send_id(r); // R3.9: owed since the last unkey
+        }
         if (*r).keyed
             && now >= (*r).tx_until
             && !(*r).slots[1].rf.active

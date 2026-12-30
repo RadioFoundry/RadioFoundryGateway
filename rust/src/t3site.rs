@@ -60,7 +60,8 @@ pub use status::{ahoy_status, status_ahoy, status_of, status_rand, STATUS_CANCEL
 #[path = "t3bcast.rs"]
 mod bcast;
 pub use bcast::{
-    call_timers_of, mass_reg_applies, mass_reg_of, ps_counter, ps_wake, reg_window_ms, reg_window_of, vn_ap_of,
+    call_timers, call_timers_of, CallTimers, mass_reg_applies, mass_reg_of, ps_counter, ps_wake, reg_window_ms, reg_window_of,
+    vn_ap_of,
 };
 use bcast::NbChan;
 #[path = "t3tscc.rs"]
@@ -79,6 +80,14 @@ mod pcheck;
 // field-site behaviors on a payload channel, each off by default (tier3.md 3.22)
 #[path = "t3park.rs"]
 mod park;
+// telephone interconnect: calls to and from the PSTN gateway (tier3.md 3.23)
+#[path = "t3phone.rs"]
+mod phone;
+pub use phone::{
+    bcd_blocks, bcd_digits, rdof_t3_phone_call, rdof_t3_phone_cli, rdof_t3_phone_end, rdof_t3_phone_on,
+    rdof_t3_phone_progress, rdof_t3_phone_ready, DIGITS_MAX, EV_PHONE, LINE_ANSWERED, LINE_REJECTED, LINE_RINGING,
+    PH_ALERTING, PH_CANCEL, PH_CONNECT, PH_DIAL, PH_END, PH_FAILED,
+};
 use pcheck::PaCheck;
 pub use intr::{ACT_INTR, INTR_ACCEPTED, INTR_CEASED, INTR_GAVE_UP, INTR_TALKS, STATUS_ALS_END, STATUS_INTERRUPT};
 use duplex::KIND_DUPLEX;
@@ -183,12 +192,17 @@ pub struct Cfg {
     pub composite_le: u8, // 1: Late_Entry grants on a lent composite TSCC slot in hang time (6.6.2.5.2)
     pub ps_hold_ms: u32, // a group call waits up to this long for its sleeping members' wake frame (6.4.7.1); 0 never
     pub payload_le: u8,  // 1: Late_Entry grants on a payload slot itself in its call's gaps (t3park.rs)
-    pub pad1: u8,
+    pub composite_bm: u8, // 1: BrandMeister talkgroup calls may take the composite TSCC's slot too (3.19)
     pub clear_chan: u16, // P_CLEAR's channel (0: none named, the TSCC); t3park.rs
     pub park_ms: u32,    // P_PROTECT(ILLEGALLY_PARKED) this long while a new call waits for voice; 0 off (t3park.rs)
     pub ack_first: u8,   // 1: a group call from RF: C_ACKD(Message_Accepted) on the TSCC before its grant (t3park.rs)
     pub pad2: [u8; 3],
     pub ack_gap_ms: u32, // with ack_first: the grant no sooner than this after the C_ACKD goes out
+    pub phone: u8,       // 1: calls to and from the PSTN gateway (t3phone.rs); 0 refused
+    pub pad3: [u8; 3],
+    pub line_ms: u32,   // T_MS-LINE_TIMER: a phone call's call timer; 0 infinity
+    pub ring_ms: u32,   // how long an MS's phone call waits for the line to answer
+    pub packet_ms: u32, // T_PACKET_TIMER: a packet data channel's call timer; 0 infinity
 }
 
 #[repr(C)]
@@ -460,6 +474,8 @@ pub const F_ALLCALL: u8 = 0x10;
 pub const F_LATE: u8 = 0x20;
 pub const F_PRIVATE_NET: u8 = 0x40;
 pub const F_DATA: u8 = 0x80; // a packet data call (tier3.md 3.16)
+/// net_group's flags only: the call comes from the BrandMeister login, not the MQTT network
+pub const F_FROM_BM: u8 = 0x80;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -613,6 +629,17 @@ const KIND_ALLCALL: u8 = 3;
 
 /// An RF talker heard nothing for this long (no frame, no terminator): the item ended.
 const VOICE_LOST_MS: i64 = 1500;
+/// A clearing channel closes this long after its clear at most, though its talker goes on (TV_Item's largest, A.1).
+const CLEAR_CAP_MS: i64 = 60_000;
+/// On the composite TSCC's lent slot, this long: the TSCC must come back (its MSs hunt after T_Nosig, A.1).
+const CLEAR_CAP_TSCC_MS: i64 = 3000;
+/// A clearing channel with no inbound burst for this long has nobody transmitting: it frees in a few slots.
+const CLEAR_QUIET_MS: i64 = 200;
+/// A call's Late_Entry grant repeats go between its time left and the site's call timers this often at most.
+const LE_TIMERS_EVERY_MS: i64 = 6000;
+/// No time left goes out for a call with less than this left: an idle MS that missed the site's own timers after it
+/// could take the short one into its next call.
+pub(super) const LE_MIN_LEFT_MS: i64 = 5000;
 /// C_WACKD and C_QACKD repeats to a caller that waits (it gives up after its own TP or TNP otherwise).
 const WACK_EVERY_MS: i64 = 2000;
 const QACK_EVERY_MS: i64 = 4000;
@@ -626,7 +653,7 @@ struct Chan {
     r#use: u8,
     kind: u8,
     flags: u8,
-    clear_left: u8,
+    clear_left: u8, // P_CLEARs still to go: clear_repeats after the last inbound burst
     close_why: u8,
     talking: bool,
     talking_net: bool,
@@ -636,6 +663,9 @@ struct Chan {
     talker: u32,
     since_ms: i64,
     call_end_ms: i64,
+    clear_cap_ms: i64,
+    clear_rx_ms: i64, // a clearing channel's last inbound burst
+    le_timers_ms: i64, // its last time-left CallTimer_Parms (6.6.2.4.2)
     idle_until_ms: i64,
     grant_next_ms: i64,
     last_voice_ms: i64,
@@ -654,6 +684,8 @@ struct Chan {
     pa: PaCheck, // a P_AHOY radio check or selective clear on the channel (t3pcheck.rs)
     park_until_ms: i64, // P_PROTECT(ILLEGALLY_PARKED) until then while no one talks; PARK_ACKED after (t3park.rs)
     le_next_ms: i64,    // the next Late_Entry grant on the channel's own slot (services.payload_late_entry)
+    phone: u32,         // a phone call's ref (t3phone.rs); 0 none
+    net_last: bool,     // its last talker came from the network: a phone call may pre-empt it (t3phone.rs)
 }
 
 const P_AHOY: u8 = 1; // waiting for the called MS's answer to C_AHOY
@@ -662,6 +694,8 @@ const P_NET: u8 = 3; // waiting for the network's answer to our setup request
 const P_QUEUED: u8 = 4; // both parties ready (or a group call): waiting for a payload channel
 const P_WAKE: u8 = 5; // a group call waiting for its members' power save wake frame (6.4.7.1)
 const P_SUPP: u8 = 6; // the caller's supplementary user data going up and down first (6.4.13, t3sdata SD_SUPP)
+const P_DIAL: u8 = 7; // a phone call: the caller's digits going up (t3phone.rs, t3sdata SD_DIAL)
+const P_PHONE: u8 = 8; // a phone call: waiting for the line to ring or answer
 
 #[derive(Clone, Copy, Default)]
 struct Pend {
@@ -684,12 +718,14 @@ struct Pend {
     next_ack_ms: i64,
     als: bool, // an Ambient Listening Service call (6.6.2.6)
     supp: u8,  // SUPED_SV: the supplementary user data's UDTs (SUPED_VAL plus 1), 0 none or done
+    phone: u32, // a phone call's ref (t3phone.rs); 0 none
 }
 
 #[derive(Clone, Copy, Default)]
 struct NetWait {
     used: bool,
     emergency: bool,
+    bm: bool, // from BrandMeister: the TSCC's slot only with composite_bm
     stream: u32,
     src: u32,
     tg: u32,
@@ -765,6 +801,7 @@ pub struct Site {
     /// why the C_RAND being handled goes unanswered (HEARD_OTHER_SYSTEM), for its ACT_HEARD
     rand_drop: u8,
     connected: bool,
+    local_net: u32, // an ID the unit answers itself (its parrot): a private call to it needs no network; 0 none
     withdrawn: bool,
     next_stream: u32,
     ended: [u32; 4], // network voice streams of ALS calls ended here (t3intr.rs): the rest of one isn't carried
@@ -774,6 +811,9 @@ pub struct Site {
     resp_head: usize,
     resp_len: usize,
     cont_pending: bool,
+    le_seq: [[u8; 10]; 4], // CallTimer_Parms with a call's time left, its grants, the site's own (6.6.2.4.2)
+    le_n: usize,
+    le_left: usize,
     cont: [u8; 10],
     since_aloha: u32,
     load: [u16; LOAD_BUCKETS],
@@ -811,6 +851,7 @@ pub struct Site {
     pd: pdata::PdState,
     tgl: tglist::TglState,
     supp: supp::SuppState,
+    phone: phone::PhoneState,
 }
 
 /// Text into a fixed buffer, NUL terminated, cut when full (LOG events, errors).
@@ -851,7 +892,7 @@ pub fn cfg_default() -> Cfg {
         nrand_wait: 6,
         backoff_min: 3,
         backoff_max: 9,
-        clear_repeats: 4,
+        clear_repeats: 8,
         warmup_cach: 4,
         ahoy_tries: 3,
         queue_max: 16,
@@ -859,7 +900,7 @@ pub fn cfg_default() -> Cfg {
         tp_ms: 20_000,
         tnp_ms: 10_000,
         hang_ms: 3000,
-        call_ms: 180_000,
+        call_ms: 300_000,
         emergency_call_ms: 300_000,
         ahoy_every_ms: 1000,
         grant_every_ms: 1200,
@@ -871,6 +912,7 @@ pub fn cfg_default() -> Cfg {
         adjacent_ms: 5000,
         chan_freq_ms: 10_000,
         local_time_ms: 6000,
+        call_timers_ms: 10_000,
         gen_site_ms: 10_000,
         stream_seed: 1,
         awake_ms: 1000,
@@ -882,6 +924,9 @@ pub fn cfg_default() -> Cfg {
         vote_blk: 6,
         ps_hold_ms: 2000,
         ack_gap_ms: 120,
+        line_ms: 600_000,
+        ring_ms: 45_000,
+        packet_ms: 300_000,
         ..Default::default()
     };
     c.carriers[0] = Carrier { tx_hz: 438_750_000, rx_hz: 438_250_000, chan: 1, tscc: 1, enabled: 1 };
@@ -969,8 +1014,8 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
     if !(300..=10_000).contains(&c.grant_every_ms) {
         no!("timers.grant_every_s: 0.3 to 10");
     }
-    if !(1..=8).contains(&c.clear_repeats) {
-        no!("timers.clear_repeats: 1 to 8");
+    if !(1..=16).contains(&c.clear_repeats) {
+        no!("timers.clear_repeats: 1 to 16");
     }
     if c.warmup_cach != 2 && c.warmup_cach != 4 {
         no!("timers.warmup_cach: 2 or 4");
@@ -996,8 +1041,8 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
     if c.sd_tries > 10 || c.sd_repeats > 10 || c.sd_store_ms > 600_000 {
         no!("timers.sd_tries 1 to 10, sd_repeats 1 to 10, sd_store_s 0 to 600");
     }
-    if !(500..=30_000).contains(&c.data_hang_ms) {
-        no!("timers.data_hang_s: 0.5 to 30");
+    if !(1000..=60_000).contains(&c.data_hang_ms) {
+        no!("timers.data_hang_s: 1 to 60");
     }
     if c.data_id > 0xFFFCDF {
         no!("data_id: an individual ID, 1 to 16776415, or 0");
@@ -1014,6 +1059,9 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
     if c.intr > 1 {
         no!("transmit_interrupt: true or false");
     }
+    if c.composite_bm > 1 {
+        no!("composite_brandmeister: true or false");
+    }
     if c.composite_le > 1 {
         no!("composite_late_entry: true or false");
     }
@@ -1025,6 +1073,15 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
     }
     if c.ack_first > 1 {
         no!("ack_before_grant: true or false");
+    }
+    if c.line_ms > 4_094_000 {
+        no!("phone.call_s: 0 (infinity) or 1 to 4094");
+    }
+    if c.packet_ms > 2_100_000 {
+        no!("timers.packet_s: 0 (infinity) or 1 to 2100");
+    }
+    if c.phone != 0 && !(5000..=120_000).contains(&c.ring_ms) {
+        no!("phone.ring_s: 5 to 120");
     }
     if c.ack_gap_ms > 2000 {
         no!("ack_before_grant_gap_s: 0 to 2");
@@ -1356,6 +1413,11 @@ impl Site {
     /// A grant repeat that is due (Late_Entry, for MSs that missed the start): the oldest one. Through the call and
     /// its hang time, until P_CLEAR (6.6.2.4.1, "while a call is active"; the captured site does the same).
     fn due_grant(&mut self) -> Option<[u8; 10]> {
+        self.due_grant_of().map(|(g, _)| g)
+    }
+
+    /// due_grant's grant and its channel.
+    fn due_grant_of(&mut self) -> Option<([u8; 10], usize)> {
         self.ps_regrant();
         let now = self.now;
         let ch = (0..CHANNELS)
@@ -1363,7 +1425,7 @@ impl Site {
             .min_by_key(|&i| self.chans[i].grant_next_ms)?;
         self.chans[ch].grant_next_ms = now + self.cfg.grant_every_ms as i64;
         let c = self.chans[ch];
-        Some(self.grant_pdu(ch, true, if c.talker != 0 { c.talker } else { c.src }))
+        Some((self.grant_pdu(ch, true, if c.talker != 0 { c.talker } else { c.src }), ch))
     }
 
     /// A broadcast that is due: the block and its type, and an MBC's continuation.
@@ -1425,6 +1487,9 @@ impl Site {
             (DT_CSBK, self.vote_wait().unwrap_or(a), false)
         } else if let Some(b) = self.sd_cont() {
             b // a UDT's next block, or a slot kept for an upload
+        } else if self.le_left > 0 && self.since_aloha < 3 {
+            // nothing between the grant and the site's timers again: no new call's grant takes the time left
+            (DT_CSBK, self.le_next(), false)
         } else if self.since_aloha >= 3 || (self.since_aloha == 2 && self.resp_len > 0 && self.resp[self.resp_head].has_cont) {
             // an MBC's two blocks must end before the Aloha that's due: it waits a slot
             (DT_CSBK, self.aloha(), false)
@@ -1451,8 +1516,15 @@ impl Site {
             (r.dt, r.pdu, r.solicit)
         } else if let Some(b) = self.sd_start() {
             b
-        } else if let Some(g) = self.due_grant() {
-            (DT_CSBK, g, false)
+        } else if let Some((g, ch)) = self.due_grant_of() {
+            // 6.6.2.4.2: a late entrant's call timer ends with the call's; every LE_TIMERS_EVERY_MS at most a call,
+            // for the TSCC's other blocks
+            if self.timers_left(ch) && self.resp_len == 0 && self.now - self.chans[ch].le_timers_ms >= LE_TIMERS_EVERY_MS {
+                self.le_start(ch, &[g]);
+                (DT_CSBK, self.le_next(), false)
+            } else {
+                (DT_CSBK, g, false)
+            }
         } else if let Some((b, dt, cont)) = if self.since_aloha < 2 { self.due_bcast() } else { None } {
             if let Some(c) = cont {
                 self.cont_pending = true;
@@ -1517,25 +1589,39 @@ impl Site {
 
     // ── payload channels ──
 
-    /// A free payload channel: an idle one, preferring a carrier already keyed (its other slot in use).
+    /// A free payload channel: an idle one, preferring a carrier already keyed (its other slot in use); else the
+    /// TSCC's own slot (composite_channel).
     fn free_channel(&self) -> Option<usize> {
+        self.idle_channel().or_else(|| {
+            // a payload channel sending its P_CLEAR is free in a few slots (clear_repeats): the call waits in the
+            // queue for it rather than taking the TSCC away for a whole call (seen on air, 2026-11-14)
+            let clearing = (0..CHANNELS).any(|i| self.clearing_soon(i) && i != self.tscc_carrier * 2);
+            if clearing { None } else { self.composite_channel() }
+        })
+    }
+
+    /// A network group call's channel. One from BrandMeister takes the TSCC's own slot only with composite_bm: a busy
+    /// talkgroup's overs back to back could hold it for minutes, with no Aloha, access or registration meanwhile.
+    fn net_channel(&self, bm: bool) -> Option<usize> {
+        if bm && self.cfg.composite_bm == 0 { self.idle_channel() } else { self.free_channel() }
+    }
+
+    /// An idle payload channel, never the TSCC's own slot.
+    fn idle_channel(&self) -> Option<usize> {
         let keyed = |i: usize| matches!(self.chans[i ^ 1].r#use, USE_CALL | USE_HANG | USE_CLEAR | USE_TSCC);
-        (0..CHANNELS)
-            .filter(|&i| self.chans[i].r#use == USE_IDLE)
-            .min_by_key(|&i| (!keyed(i), i))
-            .or_else(|| {
-                // a payload channel sending its P_CLEAR is free in a few slots (clear_repeats): the call waits in
-                // the queue for it rather than taking the TSCC away for a whole call (seen on air, 2026-11-14)
-                let clearing = (0..CHANNELS).any(|i| self.chans[i].r#use == USE_CLEAR && i != self.tscc_carrier * 2);
-                if clearing { None } else { self.composite_channel() }
-            })
+        (0..CHANNELS).filter(|&i| self.chans[i].r#use == USE_IDLE).min_by_key(|&i| (!keyed(i), i))
     }
 
     /// Opens a call on channel ch and queues its grant twice.
     #[allow(clippy::too_many_arguments)]
     fn open(&mut self, ch: usize, kind: u8, src: u32, dst: u32, flags: u8, stream: u32, talking_net: bool) {
         let now = self.now;
-        let timer = if flags & F_EMERGENCY != 0 { self.cfg.emergency_call_ms } else { self.cfg.call_ms } as i64;
+        // the overall call timer (6.6.2.3.1.0, 6.6.3.3.1.0); a phone call's is the line's (phone_open)
+        let timer = match flags {
+            f if f & F_DATA != 0 => self.cfg.packet_ms,
+            f if f & F_EMERGENCY != 0 => self.cfg.emergency_call_ms,
+            _ => self.cfg.call_ms,
+        };
         self.chans[ch] = Chan {
             r#use: if talking_net { USE_CALL } else { USE_HANG },
             kind,
@@ -1546,8 +1632,9 @@ impl Site {
             dst,
             stream,
             talker: if talking_net { src } else { 0 },
+            net_last: talking_net,
             since_ms: now,
-            call_end_ms: now + timer,
+            call_end_ms: if timer == 0 { i64::MAX } else { now + i64::from(timer) },
             idle_until_ms: now + self.cfg.start_grace_ms as i64 + Self::hang_of(&self.tgpol, self.cfg.hang_ms, kind, dst),
             grant_next_ms: now + self.cfg.grant_every_ms as i64,
             last_voice_ms: now,
@@ -1584,8 +1671,12 @@ impl Site {
         }
         let source = if self.chans[ch].kind == KIND_PRIVATE { self.chans[ch].src } else { src };
         let g = self.grant_pdu(ch, false, source);
-        self.push(DT_CSBK, g, false, None);
-        self.push(DT_CSBK, g, false, None);
+        if self.timers_left(ch) {
+            self.le_start(ch, &[g, g]); // 6.6.2.4.2
+        } else {
+            self.push(DT_CSBK, g, false, None);
+            self.push(DT_CSBK, g, false, None);
+        }
         let mut a = self.chan_ev(ch, EV_ACTIVITY);
         a.kind = ACT_GRANT;
         a.src = src;
@@ -1600,8 +1691,10 @@ impl Site {
             return;
         }
         let (stream, net) = (c.stream, c.talking_net);
+        c.clear_rx_ms = if c.talking && !c.talking_net { c.last_voice_ms } else { i64::MIN / 2 };
         c.r#use = USE_CLEAR;
         c.clear_left = self.cfg.clear_repeats;
+        c.clear_cap_ms = self.now + if ch == self.tscc_carrier * 2 { CLEAR_CAP_TSCC_MS } else { CLEAR_CAP_MS };
         c.close_why = why;
         c.talking = false;
         c.talking_net = false;
@@ -1611,11 +1704,27 @@ impl Site {
         self.duplex_clear(ch, why);
     }
 
+    /// An inbound burst on a clearing channel: its sender can't hear the P_CLEARs it sends over (it transmits), so
+    /// clear_repeats more go after it, for it to hear once it stops (6.6.2.3.1.6, 6.6.3.3.1.5).
+    fn clear_heard(&mut self, ch: usize) {
+        if ch < CHANNELS && self.chans[ch].r#use == USE_CLEAR {
+            self.chans[ch].clear_left = self.cfg.clear_repeats;
+            self.chans[ch].clear_rx_ms = self.now;
+        }
+    }
+
+    /// A clearing channel that frees in a few slots: nobody transmits on it any more.
+    pub(super) fn clearing_soon(&self, ch: usize) -> bool {
+        let c = &self.chans[ch];
+        c.r#use == USE_CLEAR && !c.held && self.now - c.clear_rx_ms > CLEAR_QUIET_MS
+    }
+
     fn close(&mut self, ch: usize) {
         self.pa_closed(ch);
         let mut e = self.chan_ev(ch, EV_CH_CLOSE);
         e.why = self.chans[ch].close_why;
         self.ev(e);
+        self.phone_close(ch);
         let carrier = ch / 2;
         let on = carrier < self.cfg.ncarriers as usize && self.cfg.carriers[carrier].enabled != 0;
         self.chans[ch] = Chan { r#use: if on { USE_IDLE } else { USE_OFF }, ..Default::default() };
@@ -1670,7 +1779,8 @@ impl Site {
             out.ch[ch].dt = DT_CSBK;
             out.ch[ch].pdu = c.encode();
             self.chans[ch].clear_left = self.chans[ch].clear_left.saturating_sub(1);
-            if self.chans[ch].clear_left == 0 && !self.still_keyed(ch) {
+            let capped = self.now >= self.chans[ch].clear_cap_ms;
+            if (self.chans[ch].clear_left == 0 && !self.still_keyed(ch)) || capped {
                 self.close(ch);
             }
         }
@@ -1693,11 +1803,13 @@ impl Site {
                 let hang = Self::hang_of(&self.tgpol, self.cfg.hang_ms, c.kind, c.dst);
                 let c = &mut self.chans[ch];
                 c.talking = false;
-                c.r#use = USE_HANG;
-                c.idle_until_ms = now + hang;
+                if c.phone == 0 {
+                    c.r#use = USE_HANG; // a phone call's outbound is the line's voice: never hang time
+                    c.idle_until_ms = now + hang;
+                }
             }
             let c = self.chans[ch];
-            if !c.talking && now >= c.idle_until_ms && !self.duplex_held(ch) {
+            if !c.talking && now >= c.idle_until_ms && !self.duplex_held(ch) && c.phone == 0 {
                 self.clear(ch, CLOSE_HANG);
             }
         }
@@ -1710,15 +1822,20 @@ impl Site {
         loop {
             let Some(ch) = self.free_channel() else { return };
             let mut best: Option<((bool, u8, i64), bool, usize)> = None; // key, is_net, index
+            let lent = self.chans[ch].r#use == USE_TSCC;
             for (i, p) in self.pend.iter().enumerate() {
                 let key = (p.svc & SO_EMERGENCY != 0, p.prio, p.since_ms);
-                if p.used && p.state == P_QUEUED && better(&key, &best) {
+                if p.used && p.state == P_QUEUED && !(lent && p.phone != 0) && better(&key, &best) {
                     best = Some((key, false, i));
                 }
             }
+            // a payload channel a phone call waits for doesn't go to the network (RF beats the network), but for an
+            // emergency call, which ranks first
+            let phone_waits = !lent && self.pend.iter().any(|p| p.used && p.state == P_QUEUED && p.phone != 0);
             for (i, n) in self.net.iter().enumerate() {
                 let key = (n.emergency, 0, n.since_ms);
-                if n.used && better(&key, &best) {
+                let bm_off_tscc = lent && n.bm && self.cfg.composite_bm == 0;
+                if n.used && (n.emergency || !phone_waits) && !bm_off_tscc && better(&key, &best) {
                     best = Some((key, true, i));
                 }
             }
@@ -1727,7 +1844,7 @@ impl Site {
                 let n = self.net[i];
                 self.net[i].used = false;
                 self.queue_act(QUEUE_OUT, n.src, n.tg, true, 0);
-                self.net_group_go(n.stream, n.src, n.tg, n.emergency, Some(ch));
+                self.net_group_go(n.stream, n.src, n.tg, n.emergency, n.bm, Some(ch));
             } else {
                 let p = self.pend[i];
                 self.pend[i].used = false;
@@ -1771,6 +1888,13 @@ impl Site {
     /// Ends a request that failed: C_NACKD to a local caller (and a cancel to the network if it was asked), a
     /// reject to a network caller, a drop of the voice waiting for it.
     fn fail(&mut self, p: &Pend, reason: u8, why: u8) {
+        if p.phone != 0 {
+            if p.caller_local {
+                self.refuse(reason, p.caller, p.called);
+            }
+            self.phone_failed(p, reason, why);
+            return;
+        }
         if p.caller_local {
             self.refuse(reason, p.caller, p.called);
             if !p.called_local && p.state == P_NET {
@@ -2059,6 +2183,7 @@ impl Site {
             return; // stunned, diverted, or a diversion request
         }
         match r.service_kind {
+            SK_IND_VOICE if r.target == PSTNI => self.phone_rand(r),
             SK_IND_VOICE | SK_TG_VOICE => self.call_request(r),
             SK_CALL_ANSWER => self.call_answer(r),
             SK_CANCEL => self.cancel(r.source),
@@ -2077,7 +2202,8 @@ impl Site {
         let group = matches!(r.service_kind, SK_TG_VOICE | SK_TG_PD);
         let site = self.pd_to_site(r); // data to the site itself
         let not_ms = !group && (r.target == ms || is_allcall(r.target));
-        if (is_gateway(r.target) && !site) || r.target == ADRNULL || not_ms {
+        let phone = r.target == PSTNI && r.service_kind == SK_IND_VOICE; // t3phone.rs
+        if (is_gateway(r.target) && !site && !phone) || r.target == ADRNULL || not_ms {
             self.refuse(R_NOT_SUPPORTED, ms, r.target);
             return None;
         }
@@ -2231,7 +2357,7 @@ impl Site {
             self.ack(R_WAIT, ms, dst);
             self.pend[i] = p;
             self.ahoy_tick(i);
-        } else if self.connected && self.ms_policy(ms).wide_private != 0 {
+        } else if (self.connected && self.ms_policy(ms).wide_private != 0) || (dst == self.local_net && dst != 0) {
             if p.svc & SO_SUPED != 0 {
                 p.supp = (r.dep >> 2 & 3) + 1; // after the called MS's site answers (tier3.md 3.21)
             }
@@ -2304,6 +2430,12 @@ impl Site {
         if p.svc & SO_EMERGENCY != 0 {
             flags |= F_EMERGENCY;
         }
+        if p.phone != 0 {
+            // a phone call stays on the site: the line's voice comes from the application, not the network
+            self.open(ch, KIND_PRIVATE, p.caller, p.called, flags, 0, false);
+            self.phone_open(p, ch);
+            return;
+        }
         if !p.caller_local || !p.called_local {
             flags |= F_PRIVATE_NET | F_WIDE;
         }
@@ -2326,9 +2458,16 @@ impl Site {
             self.duplex_ready(&p);
             return;
         }
-        match self.free_channel() {
+        // a phone call never takes the TSCC's slot: it lasts minutes, with no Aloha, access or registration meanwhile
+        let ch = if p.phone != 0 { self.idle_channel() } else { self.free_channel() };
+        match ch {
             Some(ch) => self.private_go(&p, ch),
-            None => self.enqueue(p),
+            None => {
+                if p.phone != 0 {
+                    self.phone_preempt();
+                }
+                self.enqueue(p)
+            }
         }
     }
 
@@ -2457,6 +2596,9 @@ impl Site {
                 q.deadline_ms = self.now + tp;
                 if p.caller_local {
                     self.ack(R_MS_ALERTING, p.caller, p.called); // mirrored
+                } else if p.phone != 0 {
+                    let (r#ref, src, dst) = (p.phone, p.caller, p.called);
+                    self.ev(Event { r#type: EV_PHONE, op: PH_ALERTING, r#ref, src, dst, ..Default::default() });
                 } else if p.stream != 0 {
                     self.setup_out(SETUP_ALERTING, WHY_OK, SETUP_F_FOACSU, p.svc, p.caller, p.called, p.stream);
                 }
@@ -2517,6 +2659,10 @@ impl Site {
             let p = self.pend[i];
             self.pend[i].used = false;
             self.ack(R_MESSAGE_ACCEPTED, ms, p.called);
+            if p.phone != 0 {
+                self.phone_cancelled(&p);
+                return;
+            }
             if p.called_local && p.answered {
                 // tell the called MS (it may be alerting)
                 let a = Ahoy { service_kind: SK_CANCEL, target: p.called, source: p.caller, ..Default::default() };
@@ -2625,13 +2771,14 @@ impl Site {
             || self.tgl_wants(tg)
     }
 
-    fn net_group_go(&mut self, stream: u32, src: u32, tg: u32, emergency: bool, ch: Option<usize>) {
-        let Some(ch) = ch.or_else(|| self.free_channel()) else {
+    fn net_group_go(&mut self, stream: u32, src: u32, tg: u32, emergency: bool, bm: bool, ch: Option<usize>) {
+        let Some(ch) = ch.or_else(|| self.net_channel(bm)) else {
             match self.net.iter().position(|n| !n.used) {
                 Some(i) if self.cfg.net_queue_ms > 0 && self.queue_len() < self.cfg.queue_max as usize => {
                     self.net[i] = NetWait {
                         used: true,
                         emergency,
+                        bm,
                         stream,
                         src,
                         tg,
@@ -2664,6 +2811,7 @@ impl Site {
         c.stream = stream;
         c.talking = true;
         c.talking_net = true;
+        c.net_last = true;
         c.talker = src;
         c.r#use = USE_CALL;
         c.last_voice_ms = now;
@@ -2707,13 +2855,16 @@ impl Site {
         }
         if let Some(ch) = self.group_channel(tg) {
             let c = self.chans[ch];
-            if c.talking && !c.talking_net {
-                self.drop_stream(stream, WHY_BUSY); // RF has the floor
+            // a call from BrandMeister doesn't join one on the TSCC's own slot either, unless composite_bm: back to
+            // back overs would hold it there (net_channel); not a second channel for the talkgroup: this over is lost
+            let tscc_slot = ch == self.tscc_carrier * 2 && flags & F_FROM_BM != 0 && self.cfg.composite_bm == 0;
+            if (c.talking && !c.talking_net) || tscc_slot {
+                self.drop_stream(stream, WHY_BUSY); // RF has the floor, or the TSCC's slot isn't the master's
             } else {
                 self.attach(ch, stream, src);
             }
         } else if self.wants_tg(tg) {
-            self.net_group_go(stream, src, tg, flags & F_EMERGENCY != 0, None);
+            self.net_group_go(stream, src, tg, flags & F_EMERGENCY != 0, flags & F_FROM_BM != 0, None);
         } else {
             self.drop_stream(stream, WHY_NOT_FOUND);
         }
@@ -2905,7 +3056,10 @@ impl Site {
         self.pd_link_down();
         for i in 0..PENDING {
             let p = self.pend[i];
-            if p.used && (!p.caller_local || !p.called_local) && p.state != P_QUEUED {
+            // a phone call's other party is PSTNI, on the line, not the network: it goes on
+            // nor is a call to or from the unit's own ID (its parrot, its playback)
+            let own = self.local_net != 0 && (p.called == self.local_net || p.caller == self.local_net);
+            if p.used && (!p.caller_local || !p.called_local) && p.state != P_QUEUED && p.phone == 0 && !own {
                 self.pend[i].used = false;
                 if p.caller_local {
                     self.refuse(R_MSAWAY, p.caller, p.called);
@@ -2913,15 +3067,15 @@ impl Site {
             }
         }
         for i in 0..STREAMS {
-            if self.net[i].used {
+            if self.net[i].used && (self.net[i].src != self.local_net || self.local_net == 0) {
                 self.net[i].used = false;
                 let s = self.net[i].stream;
                 self.drop_stream(s, WHY_CONGESTION);
             }
         }
-        let now = self.now;
+        let (now, own) = (self.now, self.local_net);
         for c in self.chans.iter_mut() {
-            if Self::live(c) && c.talking_net {
+            if Self::live(c) && c.talking_net && (c.talker != own || own == 0) {
                 c.talking = false;
                 c.talking_net = false;
                 c.stream = 0;
@@ -3039,6 +3193,9 @@ impl Site {
     }
 
     pub fn rx_pdu(&mut self, ch: usize, dt: u8, pdu: &[u8; 10]) {
+        if ch < CHANNELS && (ch != self.tscc_carrier * 2 || self.tscc_payload()) {
+            self.clear_heard(ch);
+        }
         if self.withdrawn || ch >= CHANNELS {
             return;
         }
@@ -3083,10 +3240,9 @@ impl Site {
             self.pa_answer(ch, &a); // P_ACKU to a radio check or a selective clear (t3pcheck.rs)
         } else if let Some(m) = Maint::decode(pdu) {
             let c = self.chans[ch];
-            if m.kind == MAINT_DISCON
-                && Self::live(&c)
-                && (m.source == c.src || (c.kind == KIND_PRIVATE && m.source == c.dst))
-            {
+            // 6.6.2.3.1.6 b: any party's, as each MS sends them when its call timer runs out (6.6.2.3.2.9 c), a
+            // talkgroup call's listeners too (P_MAINT's target is the TSI, table 7.32: it can't name the call)
+            if m.kind == MAINT_DISCON && Self::live(&c) && m.source != 0 {
                 self.heard(m.source);
                 self.clear(ch, CLOSE_DISCON);
             }
@@ -3111,6 +3267,9 @@ impl Site {
     }
 
     pub fn rx_voice(&mut self, ch: usize, what: u8, src: u32) {
+        if what != VOICE_LOST {
+            self.clear_heard(ch);
+        }
         if ch < CHANNELS && self.chans[ch].held {
             self.held_voice(ch, what);
             return;
@@ -3130,6 +3289,7 @@ impl Site {
                 let c = &mut self.chans[ch];
                 c.talking = true;
                 c.talking_net = false;
+                c.net_last = false;
                 c.r#use = USE_CALL;
                 c.last_voice_ms = now;
                 if src != 0 {
@@ -3142,8 +3302,10 @@ impl Site {
                 let c = &mut self.chans[ch];
                 if !c.talking_net {
                     c.talking = false;
-                    c.r#use = USE_HANG;
-                    c.idle_until_ms = now + hang;
+                    if c.phone == 0 {
+                        c.r#use = USE_HANG; // a phone call's outbound is the line's voice: never hang time
+                        c.idle_until_ms = now + hang;
+                    }
                 }
             }
             _ => {}
@@ -3206,12 +3368,34 @@ impl Site {
             }
             self.resp_len = 0;
             self.cont_pending = false;
+            self.le_drop();
         }
         self.withdrawn = off;
     }
 
     pub fn record(&self, ms: u32) -> Option<Record> {
         self.reg_index(ms).map(|i| self.regs[i].rec)
+    }
+
+    /// Registration slot i's record; None when the slot is free.
+    pub fn record_at(&self, i: usize) -> Option<Record> {
+        self.regs.get(i).filter(|r| r.used).map(|r| r.rec)
+    }
+
+    /// A radio registered here to tg (any registered radio for 0): in its record, its talkgroup list (3.17) or its
+    /// MS policy, as the site's subscriptions take them.
+    pub fn radio_for(&self, tg: u32) -> Option<u32> {
+        self.regs.iter().filter(|r| r.used).map(|r| r.rec.id).find(|&ms| {
+            tg == 0
+                || self.reg_index(ms).is_some_and(|i| self.regs[i].rec.tgs().contains(&tg))
+                || self.tgl_of(ms).any(|t| t == tg)
+                || self.ms_policy(ms).tgs().contains(&tg)
+        })
+    }
+
+    /// When ms registered here, or its record was made; None when it has no record.
+    pub fn reg_ms(&self, ms: u32) -> Option<i64> {
+        self.reg_index(ms).map(|i| self.regs[i].reg_ms)
     }
 
     /// When registration slot i's MS was last heard; None when the slot is free.
@@ -3251,7 +3435,9 @@ impl Site {
         Some(v)
     }
 
-    pub fn load_record(&mut self, r: &Record) -> bool {
+    /// A record from the network or the records file. reg_ms: when it registered, from the record (0: not given;
+    /// then when it was made here, or when it was last heard while the site's clock isn't set, at the start).
+    pub fn load_record(&mut self, r: &Record, reg_ms: i64) -> bool {
         if r.id == 0 || r.exp_ms <= self.now {
             return false;
         }
@@ -3259,6 +3445,11 @@ impl Site {
         let mut rec = *r;
         rec.ntg = rec.ntg.min(REG_TGS as u8);
         self.regs[i].rec = rec;
+        if reg_ms > 0 {
+            self.regs[i].reg_ms = reg_ms;
+        } else if self.regs[i].reg_ms <= 0 {
+            self.regs[i].reg_ms = r.at_ms;
+        }
         self.regs[i].written_ms = self.now;
         self.subs_dirty = true;
         self.check_subs();
@@ -3610,6 +3801,12 @@ pub unsafe extern "C" fn rdof_t3_net_link(s: *mut Site, connected: bool) {
     (*s).link(connected);
 }
 
+/// An ID the unit answers itself (its parrot): a private call to it goes the network's way, with no network up.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3_local_id(s: *mut Site, id: u32) {
+    (*s).local_net = id;
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3_neighbors(s: *mut Site, n: *const Neighbor, count: c_int) {
     let count = (count.max(0) as usize).min(NEIGHBORS);
@@ -3650,7 +3847,7 @@ pub unsafe extern "C" fn rdof_t3_ms_policy(s: *mut Site, ms: u32, p: *const MsPo
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3_load_record(s: *mut Site, r: *const Record) -> bool {
-    (*s).load_record(&*r)
+    (*s).load_record(&*r, 0)
 }
 
 #[no_mangle]

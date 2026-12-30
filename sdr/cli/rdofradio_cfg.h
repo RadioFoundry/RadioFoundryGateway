@@ -32,6 +32,7 @@
 #include "rdof/site.h"
 #include "rdof/siteplan.h"
 #include "rdof/t3.h"
+#include "rdof/t3cfg.h"
 #include "rdof/txvr.h"
 #include "rdof/sdr/config.h"
 
@@ -80,6 +81,8 @@ typedef struct {
     double bm_renew_s;      /* key them again after this long with none keyed here (0: never; default 840) */
     bool bm_announce;       /* key a radio that registers on TG 9 from its ID (default true) */
     double bm_unlink_s;     /* TG 4000 this long after the last call on a talkgroup no radio wants (default 120) */
+    uint32_t parrot;        /* a parrot app's ID beside the site: its private calls come back (0: none) */
+    double bm_statics_h;    /* BrandMeister: its API's statics of the login read this often (0: never; default 4) */
     uint32_t bm_pin_tg[32]; /* ts1_tg, ts2_tg: talkgroups that always go on that slot of the login */
     uint8_t bm_pin_slot[32];
     int bm_npin;
@@ -91,6 +94,12 @@ typedef struct {
        standby is there */
     bool standby;
     double takeover_s, fence_s;
+    /* "cwid" (tier3-hat.md 3.9): the CW ID a site on an MMDVM modem sends every cwid_every_s, "" none; from
+       cwid_early_s before that when the site is quiet */
+    char cwid[41];
+    double cwid_every_s, cwid_early_s;
+    /* "phone" (tier3.md 3.23): phone calls' line; phone.on false: none */
+    rdof_t3phone_cfg_t phone;
 } rdofradio_t3_cfg_t;
 
 typedef struct {
