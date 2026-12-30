@@ -5,7 +5,8 @@
  * takes the CACH with each scheduled burst (RDOF_OPS_CACH), so the controller's AT and short LC go out slot by slot:
  * every slot of carrier A is scheduled while the site runs, each CACH's AT, TC and short LC are the controller's, and
  * the MSs register and call from what the two halves air. Carrier B's half has no CACH op: its bursts go as before,
- * idle slots left to the half. */
+ * idle slots left to the half. Run again with services.hibernate_s: carrier A's half unkeys while the TSCC sleeps
+ * and keys again when an MS wakes it for a call. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,7 +171,10 @@ static rdof_t3ms_status_t ms_status(int i)
     return st;
 }
 
-int main(void)
+static void hibernating(void);
+
+/* hibernate_ms 0: the TSCC always on; else hibernating() runs once the MSs are registered */
+static void site(uint32_t hibernate_ms)
 {
     memset(&S, 0, sizeof S);
     S.clock = 1000.0;
@@ -188,6 +192,7 @@ int main(void)
     cfg.ncarriers = 2;
     cfg.carriers[0] = (rdof_t3_carrier_t){.tx_hz = TX_A, .rx_hz = RX_A, .chan = 1, .tscc = 1, .enabled = 1};
     cfg.carriers[1] = (rdof_t3_carrier_t){.tx_hz = TX_B, .rx_hz = RX_B, .chan = 2, .tscc = 0, .enabled = 1};
+    cfg.hibernate_ms = hibernate_ms;
     S.u = calloc(1, rdof_t3unit_size());
     void *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
     const rdof_t3unit_io_t io = {no_publish, no_subscribe, say, NULL, rand32, NULL};
@@ -252,6 +257,10 @@ int main(void)
           S.cach_none, S.cach_bad);
     for (int i = 0; i < NMS; i++)
         CHECK(ms_status(i).registered, "MS %d registered from the halves' air", i);
+    if (hibernate_ms) {
+        hibernating();
+        goto done;
+    }
 
     /* tg 9's call on carrier A's payload slot, tg 10's on carrier B */
     rdof_t3ms_do(S.ms[0], RDOF_T3MS_DO_GROUP, 9, 4000, 0, utc_ms());
@@ -285,13 +294,42 @@ int main(void)
           S.ts[1].o.cach_bursts);
     CHECK(S.f[0].sched_late == 0 && S.f[1].sched_late == 0, "none late (%u, %u)", S.f[0].sched_late,
           S.f[1].sched_late);
-
+done:
     for (int c = 0; c < 2; c++)
         rdof_t3split_free(&S.ts[c]);
     for (int i = 0; i < NMS; i++)
         free(S.ms[i]);
     free(mem);
     free(S.u);
+}
+
+/* tier3.md 3.12: idle, the TSCC sleeps and its half unkeys (DMR_START 0); an MS's BS_Dwn_Act, heard by the RX half
+ * on UTC slots as ever, wakes it: the half keys again and the call goes on carrier A's payload slot */
+static void hibernating(void)
+{
+    const uint32_t keyups = S.ts[0].o.keyups;
+    run(5.0);
+    CHECK(!S.ts[0].o.keyed && !S.ts[1].o.keyed, "asleep: both carriers unkeyed (%d, %d)", S.ts[0].o.keyed,
+          S.ts[1].o.keyed);
+    const uint32_t aired = S.aired[0];
+    run(2.0);
+    CHECK(S.aired[0] == aired, "asleep: nothing aired on carrier A (%u)", S.aired[0] - aired);
+    rdof_t3ms_do(S.ms[0], RDOF_T3MS_DO_GROUP, 9, 2000, 0, utc_ms());
+    run(3.0);
+    const rdof_t3ms_status_t a1 = ms_status(1);
+    CHECK(S.ts[0].o.keyed && S.ts[0].o.keyups == keyups + 1, "woken: carrier A keyed again (%d, %u key-ups)",
+          S.ts[0].o.keyed, S.ts[0].o.keyups - keyups);
+    CHECK(a1.state == RDOF_T3MS_PAYLOAD && a1.heard_src == S.id[0], "tg 9's call goes on (state %d, %u)", a1.state,
+          (unsigned)a1.heard_src);
+    run(10.0);
+    CHECK(ms_status(0).calls_done == 1 && !S.ts[0].o.keyed, "the call done, asleep again (%u, keyed %d)",
+          ms_status(0).calls_done, S.ts[0].o.keyed);
+}
+
+int main(void)
+{
+    site(0);
+    site(5000);
     if (fails)
         printf("rdof_t3split2_tests: %d failed\n", fails);
     else
