@@ -909,21 +909,24 @@ static esp_err_t pll_ring_end(pll_ring_t *r)
 /* ── transmit ───────────────────────────────────────────────────────────── */
 
 /* Half duplex: the receiver stops for each key-up (the user's choice: one chip roams every channel). The modem's
- * frequency samples (pull_freq, 48 kS/s) are pulled TX_LOOK ahead of the stream into a staging ring; each keyed span
- * (a DMR burst with its ramps) goes out as one run of frequency samples (spec R3.9-R3.19) keyed up at its time
- * (lr2021_iq_transmit's at_us: within a few us, R3.48), the receiver off around it (R3.16: no reset, and no CalibFE
- * in the cell the session calibrated). The stream's gap is filled with zeros so its sample count keeps real time.
- * Stream positions map to esp_timer through an anchor taken from the sample count while nothing is sent and held
- * through a transmission, so a call's runs keep their 60 ms spacing (the gaps' fill follows the same map). All of it
- * runs in the reader: it alone touches the chip while streaming. */
+ * frequency samples (pull_freq, 48 kS/s) are pulled TX_LOOK ahead of the stream (a continuous source TX_LOOK_SLOW)
+ * into a staging ring; each keyed span (a DMR burst with its ramps) goes out as one run of frequency samples (spec
+ * R3.9-R3.19) keyed up at its time (lr2021_iq_transmit's at_us: within a few us, R3.48), the receiver off around it
+ * (R3.16: no reset, and no CalibFE in the cell the session calibrated). The stream's gap is filled with zeros so its
+ * sample count keeps real time. Stream positions map to esp_timer through an anchor taken from the sample count while
+ * nothing is sent and held through a transmission, so a call's runs keep their 60 ms spacing (the gaps' fill follows
+ * the same map). All of it runs in the reader: it alone touches the chip while streaming. */
 #define TX_RATE 48000
 #define TX_FDEV 2048     /* 32 Hz a count (R3.10) */
 #define TX_STAGE 8192    /* staged samples (170 ms), a power of 2 */
 #define TX_LOOK 1920     /* pulled this far ahead of now (40 ms) */
-/* samples a pull (2 ms). Keyed blocks are costly: FM 96 in 475-613 us, a DMR modem's 48 in up to 535. A continuous
- * source (one long key-up, its start caught up if late) is pulled in halves: whole ones with the read before them
- * lost the RX FIFO 5-7 times before its key-up (R2.41). A slotted one keeps whole blocks: halves left 5 of a DMR
- * call's 47 bursts late. A turn pulls blocks until TX_PULL_US has passed */
+/* a continuous source's (128 ms), its turns only after reads (about every 1.4 ms): a key-up found 40 ms ahead never
+ * had its span staged by its time, and every short one was dropped late (R3.67) */
+#define TX_LOOK_SLOW 6144
+/* samples a pull (2 ms). Keyed blocks are costly: FM 96 in 475-613 us, a DMR modem's 48 in up to 535. Half blocks
+ * after reads staged a continuous source slower than real time, about 35 samples a ms (R3.67); whole blocks every
+ * pass lost the RX FIFO 5-7 times before its key-up (R2.41), so it gets whole ones after reads. A turn pulls blocks
+ * until TX_PULL_US has passed */
 #define TX_BLOCK 96
 #define TX_PULL_US 120
 #define TX_MAX_RUN 4096  /* the longest span sent as one run (85 ms): a longer one is cut there */
@@ -956,7 +959,7 @@ static struct {
     int64_t pos;               /* the next sample to pull (0: none pulled yet) */
     int64_t key;               /* the first keyed sample staged and not sent yet, or -1 */
     bool hold;                 /* the anchor held: a transmission on */
-    bool slow;                 /* a continuous source: half blocks, its turns after reads (TX_BLOCK) */
+    bool slow;                 /* a continuous source: TX_LOOK_SLOW ahead, its turns after reads but between runs */
     int blk_us;                /* the slowest keyed block, for the log */
     int64_t a_pos, a_us;       /* the anchor: stream sample a_pos (48 kS/s) at esp_timer a_us */
     int64_t last_us;           /* the last run's end */
@@ -1002,6 +1005,18 @@ static void tx_block_cost(int us)
         tx.blk_us = us;
 }
 
+/* Unkeyed samples from tx.pos to `to`, the source not pulled for them. Only their flags: no run reaches back past
+ * the key-up after them, and all four arrays were 43 KB of PSRAM in one turn */
+static void tx_skip(int64_t to)
+{
+    for (; tx.pos < to;) {
+        const size_t at = (size_t)(tx.pos & (TX_STAGE - 1));
+        const size_t n = (size_t)(to - tx.pos < (int64_t)(TX_STAGE - at) ? to - tx.pos : (int64_t)(TX_STAGE - at));
+        memset(&stage.k[at], 0, n);
+        tx.pos += (int64_t)n;
+    }
+}
+
 static void tx_fill(int64_t upto, int blocks, bool wait)
 {
     EXT_RAM_BSS_ATTR static float hz[TX_BLOCK], env[TX_BLOCK];
@@ -1010,7 +1025,15 @@ static void tx_fill(int64_t upto, int blocks, bool wait)
     const rdof_fe_tx_source_t *src = tx.src;
     while (src && tx.pos < upto && blocks-- > 0) {
         tx.slow = src->continuous && src->continuous(src->ctx);
-        const int n = tx.slow ? TX_BLOCK / 2 : TX_BLOCK;
+        if (tx.slow && !tx.hold && tx.key < 0 && !wait) {
+            /* a transmission of a continuous source (no slot grid) starts no nearer than its look-ahead: one that
+             * just opened at the frontier, TX_LOOK ahead, was dropped late (R3.67). Only at its opening, the stage
+             * still TX_LOOK ahead: later, a reader a few ms behind would skip the source and stretch its gaps */
+            const int64_t now48 = tx_now48(esp_timer_get_time());
+            if (tx.pos <= now48 + TX_LOOK + TX_BLOCK)
+                tx_skip(now48 + TX_LOOK_SLOW - TX_BLOCK);
+        }
+        const int n = TX_BLOCK;
         const int64_t t0 = esp_timer_get_time();
         if (src->iq_now && src->iq_now(src->ctx)) { /* polar I/Q */
             const int got = src->try_pull_iq && !wait ? src->try_pull_iq(src->ctx, tx.pos, x, n)
@@ -1040,7 +1063,7 @@ static void tx_fill(int64_t upto, int blocks, bool wait)
                                            : src->pull_freq(src->ctx, tx.pos, hz, env, n);
         if (got < 0) {
             tx_busy++;
-            return; /* staged TX_LOOK ahead: the next turn catches up */
+            return; /* staged ahead: the next turn catches up */
         }
         const bool keyed = got > 0;
         if (!keyed && (tx.pos & (TX_STAGE - 1)) + n <= TX_STAGE && hz[0] == hz[n - 1]) {
@@ -1595,7 +1618,7 @@ static void tx_said(void)
             tx.err_max, (long long)tx.zeros);
     if (tx.runs || tx.late)
         say("TX: %u late at the turn (under TX_LATE_US before its time); blocks of %d, a keyed one %d us at most",
-            tx.late_turn, tx.slow ? TX_BLOCK / 2 : TX_BLOCK, tx.blk_us);
+            tx.late_turn, TX_BLOCK, tx.blk_us);
 #if SOC_SPI_SCT_SUPPORTED
     if (tx.pll_runs || tx.pll_nomem)
         say("TX: %u PLL-word key-ups at %d S/s, %.2f s, %u words late, %u wakes, %.2f%% of a core; %u without memory "
@@ -1663,10 +1686,16 @@ static bool tx_service(void)
     /* blocks while the turn is short: after a burst a voice call's source is a run behind and the next key-up 32 ms
      * on, about twice real time to pull (one block a turn left every other burst late); a keyed FM block alone can
      * take 300 us, so none starts past TX_PULL_US */
-    for (int64_t was = -1; tx.src && tx.pos < n48 + TX_LOOK && tx.pos != was &&
+    /* a continuous source's none while a key-up is near: its keyed block can take 1.3 ms, and one pulled first left
+     * the run late (R3.67); the run pulls what its span still needs */
+    const rdof_fe_tx_source_t *src = tx.src;
+    const bool cont = src && src->continuous && src->continuous(src->ctx);
+    const int64_t look = cont ? TX_LOOK_SLOW : TX_LOOK;
+    const bool near = cont && tx.key >= 0 && tx_at_us(tx.key) - now <= TX_PREP_US + 2000;
+    for (int64_t was = -1; !near && tx.src && tx.pos < n48 + look && tx.pos != was &&
                            esp_timer_get_time() - now < TX_PULL_US;) {
         was = tx.pos;
-        tx_fill(n48 + TX_LOOK, 1, false);
+        tx_fill(n48 + look, 1, false);
     }
     if (tx.key < 0) {
         if (tx.hold && now - tx.last_us > TX_HOLD_US) {
@@ -1837,9 +1866,11 @@ static void reader_task(void *arg)
          * gets its turn every pass only once its run is due to be built (rendering a keyed block costs 370-640 us).
          * A slotted source held (a call: the receiver goes off for it) gets every pass, as the look-ahead must stage
          * a burst before its run is built: a turn only after a read left every other burst of a DMR call late (23
-         * of 47), every pass only once the next was staged still 12. */
+         * of 47), every pass only once the next was staged still 12. A continuous one gets it while its next key-up
+         * waits after a run: between key-ups 60 ms apart a turn only after a read left one in four late, while every
+         * pass before the first cost the receiver 5-11 reads and after the last one more (R3.67). */
         if ((tx.src || tx.hold) &&
-            (!slept || (tx.hold && !tx.slow) ||
+            (!slept || (tx.hold && (!tx.slow || ((tx.runs || tx.late) && tx.key >= 0))) ||
              (tx.key >= 0 && tx_at_us(tx.key) - esp_timer_get_time() <= TX_PREP_US + 1000)))
             tx_service();
         const int64_t t_lock = esp_timer_get_time();

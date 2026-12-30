@@ -938,11 +938,11 @@ transmitter ([transmitters.md](spec/fw/transmitters.md)).
   gate from `netclock_quality()`. Unkeyed, the duplex slot clock snaps to the grid; keyed, it's steered a sample a
   slot; the carrier is corrected by the crystal's ppm. Host tests: `test_utc_tx` (a crystal 25 ppm fast and 0–2 ms of
   arrival jitter: 30 s keyed within 97 µs of the grid), `test_utc_rx`, `test_split_tx_utc`, `test_pair_utc`.
-- **The LR2021's part:** half duplex, `RDOF_FE_TX_FREQ` at 48 kS/s, tuned by `tx_tune` within 1 MHz of the
-  receiver's center. The reader pulls the modulator 40 ms ahead, 2 ms a turn; each keyed span goes out as one run of
-  frequency samples (fdev 2048) through `lr2021_iq_transmit`, its SetTx timed to about ±10 us (R3.48), and the
-  receiver restarts with no CalibFE (R3.16). Every channel is muted while it sends. A log line a transmission: runs,
-  late, early (R3.17), underflows, the key-up error.
+- **The LR2021's part:** half duplex, `RDOF_FE_TX_FREQ` at 48 kS/s, tuned by `tx_tune` within 1 MHz of the receiver's
+  center. The reader pulls the modulator 40 ms ahead (a bench signal 128 ms, R3.67), 2 ms a turn; each keyed span goes
+  out as one run of frequency samples (fdev 2048) through `lr2021_iq_transmit`, its SetTx timed to about ±10 us (R3.48),
+  and the receiver restarts with no CalibFE (R3.16). Every channel is muted while it sends. A log line a transmission:
+  runs, late, early (R3.17), underflows, the key-up error.
 - **Measured:** on the W12 (2026-10-24) a 29-burst call through `WS /tx via=modem` at +10 dBm on 438.2625 MHz
   decoded whole on the SDR bench (0 FEC failures, about 0.9% bit errors, within 26 us of the TDMA grid); a 3 s call
   (2026-10-27): 50 of 50 bursts, spaced 59.96-60.04 ms.
