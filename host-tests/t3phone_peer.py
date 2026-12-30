@@ -214,8 +214,12 @@ def invite_to_site(name, to_user, cli="5550100"):
 
 
 def cancel_to_site(name):
-    """RFC 3261 9.1: the INVITE's Request-URI, Via branch, From, To (no tag) and CSeq number, method CANCEL."""
+    """RFC 3261 9.1: the INVITE's Request-URI, Via branch, From, To (no tag) and CSeq number, method CANCEL; not
+    before a provisional answer (it waits for one)."""
     c = calls[name]
+    if not c.get("prov"):
+        c["state"] = "cancel_wait"
+        return
     m = ("CANCEL sip:%s@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;branch=z9hG4bK%s\r\n"
          "From: <sip:%s@sip.example.com>;tag=far\r\nTo: <sip:%s@sip.example.com>\r\nCall-ID: %s\r\n"
          "CSeq: 1 CANCEL\r\nContent-Length: 0\r\n\r\n" % (USER, SITE, SITE_SIP, HOST, BASE, name, c["from"],
@@ -242,10 +246,10 @@ def bye_from_callee(name):
 
 def in_dialog(name, method, cseq):
     c = calls[name]
-    m = ("%s sip:%s@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;branch=z9hG4bK%s%d\r\n"
+    m = ("%s sip:%s@%s:%d SIP/2.0\r\nVia: SIP/2.0/UDP %s:%d;branch=z9hG4bK%s%s%d\r\n"
          "From: <sip:%s@sip.example.com>;tag=far\r\nTo: %s\r\nCall-ID: %s\r\nCSeq: %d %s\r\n"
-         "Content-Length: 0\r\n\r\n" % (method, USER, SITE, SITE_SIP, HOST, BASE, method, cseq, c["from"] or "5550100",
-                                         c["to"], c["cid"], cseq, method))
+         "Content-Length: 0\r\n\r\n" % (method, USER, SITE, SITE_SIP, HOST, BASE, name, method, cseq,
+                                         c["from"] or "5550100", c["to"], c["cid"], cseq, method))
     sip.sendto(m.encode(), (SITE, SITE_SIP))
 
 
@@ -268,9 +272,21 @@ def on_sip(d, src):
         if "INVITE" not in hdr(hdrs, "cseq"):
             return
         c = calls[name]
-        if code == 180:
-            c["state"] = "alerting"
-            say("%s: ringing" % name)
+        if code < 200:
+            c["prov"] = True
+            if c["state"] == "cancel_wait":
+                cancel_to_site(name)
+            elif code == 180 and c["state"] == "ringing":
+                c["state"] = "alerting"
+            if code == 180:
+                say("%s: ringing" % name)
+        elif code == 200 and not c["up"] and c["state"] in ("cancel_wait", "cancelling"):
+            # RFC 3261 9.1, 15: answered before the CANCEL took: ACK it, then BYE
+            c["up"], c["state"], c["to"] = True, "ending", hdr(hdrs, "to")
+            in_dialog(name, "ACK", 1)
+            c["cseq"] += 1
+            in_dialog(name, "BYE", c["cseq"])
+            say("%s: answered after the CANCEL: BYE" % name)
         elif code == 200 and not c["up"]:
             c["up"] = True
             c["state"] = "up"
@@ -336,7 +352,7 @@ def on_sip(d, src):
         cid = hdr(hdrs, "call-id")
         name = next((n for n, c in calls.items() if n.startswith("out") and c["cid"] == cid), None)
         c = calls.get(name)
-        if c and not c["up"] and not any(p[3] == name for p in pending_out):
+        if c and not c["up"] and c["state"] == "ringing" and not any(p[3] == name for p in pending_out):
             c["up"] = True
             c["state"] = "up"
             c["until"] = now() + (HOLD or 30)  # until the site hangs up
@@ -444,7 +460,8 @@ def control(req):
         invite_to_site(name, str(req["to"]), str(req.get("cli") or "anonymous"))
         return {"ok": True, "call": name}
     if op == "cancel":
-        names = [n for n, c in calls.items() if not n.startswith("out") and c["state"] in ("ringing", "alerting")]
+        names = [n for n, c in calls.items() if not n.startswith("out") and c["state"] in ("ringing", "alerting")
+                 and not c["up"]]
         for n in names:
             cancel_to_site(n)
         return {"ok": True, "cancelled": names}
@@ -521,8 +538,11 @@ while now() < SECS:
         d, src = s.recvfrom(4096)
         if s is ctl:
             try:
-                a = control(json.loads(d))
-            except (ValueError, KeyError, TypeError) as e:
+                req = json.loads(d)
+                if not isinstance(req, dict):
+                    raise TypeError("a request is a JSON object")
+                a = control(req)
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
                 a = {"ok": False, "error": str(e)}
             ctl.sendto(json.dumps(a).encode(), src)
             continue

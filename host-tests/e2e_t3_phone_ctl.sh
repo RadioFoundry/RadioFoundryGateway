@@ -53,6 +53,61 @@ sleep 9
 ctl '{"op": "status"}' st3
 ctl '{"op": "nope"}' bad
 wait $SITE 2>/dev/null
+# the site's own call cancelled while the line rings (as when the MS gives up): this script plays the site (digest,
+# INVITE, CANCEL, the 487's ACK); the call must end cancelled, not come up, and get no RTP
+python3 - $P $SIP $CTL > "$D/sitecancel" 2>&1 <<'P'
+import hashlib, json, socket, sys, time
+base, port, ctl = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", port))
+s.settimeout(2)
+r = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+r.bind(("127.0.0.1", 0))
+r.settimeout(0.2)
+def msg(method, cseq, extra="", to_tag="", body=""):
+    return ("%s sip:5550199@127.0.0.1:%d SIP/2.0\r\nVia: SIP/2.0/UDP 127.0.0.1:%d;branch=z9hG4bKsc1\r\n"
+            "From: <sip:site1@sip.example.com>;tag=st\r\nTo: <sip:5550199@sip.example.com>%s\r\nCall-ID: sc1@site\r\n"
+            "CSeq: %d %s\r\nContact: <sip:site1@127.0.0.1:%d>\r\n%sContent-Length: %d\r\n\r\n%s"
+            % (method, base, port, to_tag, cseq, method, port, extra, len(body), body)).encode()
+def recv(want):
+    while True:
+        d = s.recv(4096).decode()
+        if want in d.split("\r\n")[0] or want in d:
+            return d
+sdp = "v=0\r\nc=IN IP4 127.0.0.1\r\nm=audio %d RTP/AVP 0\r\n" % r.getsockname()[1]
+s.sendto(msg("INVITE", 1, body=sdp), ("127.0.0.1", base))
+d = recv("407")
+nonce = d.split('nonce="')[1].split('"')[0]
+ha1 = hashlib.md5(b"site1:sip.example.com:secret").hexdigest()
+ha2 = hashlib.md5(b"INVITE:sip:5550199@sip.example.com").hexdigest()
+resp = hashlib.md5(("%s:%s:%s" % (ha1, nonce, ha2)).encode()).hexdigest()
+auth = ('Proxy-Authorization: Digest username="site1", realm="sip.example.com", nonce="%s", '
+        'uri="sip:5550199@sip.example.com", response="%s"\r\n' % (nonce, resp))
+s.sendto(msg("INVITE", 2, auth, body=sdp), ("127.0.0.1", base))
+recv("180")
+s.sendto(msg("CANCEL", 2), ("127.0.0.1", base))
+d = recv("487")
+tag = ";tag=" + d.split("To:")[1].split("tag=")[1].split("\r\n")[0] if "tag=" in d.split("To:")[1] else ""
+s.sendto(msg("ACK", 2, to_tag=tag), ("127.0.0.1", base))
+rtp = 0
+t = time.time()
+while time.time() < t + 2:
+    try:
+        r.recv(2048)
+        rtp += 1
+    except socket.timeout:
+        pass
+c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+c.settimeout(2)
+c.sendto(b'{"op": "status"}', ("127.0.0.1", ctl))
+st = json.loads(c.recv(65536))
+c.sendto(b"[1]", ("127.0.0.1", ctl))
+bad = json.loads(c.recv(65536))
+c.sendto(b'{"op": "status"}', ("127.0.0.1", ctl))
+alive = json.loads(c.recv(65536))
+out = [v for v in st["calls"].values() if v["dest"] == "5550199"]
+print("state", out and out[0]["state"], "rtp", rtp, "bad", bad.get("ok"), "alive", alive.get("ok"))
+P
 fail=0
 check() { # file, pattern, what
     grep -q "$2" "$D/$1" || { echo "FAIL: $3"; fail=1; }
@@ -69,6 +124,8 @@ check peer "in2: refused 487" "the site ends the cancelled call: 487"
 check st2 '"in2": {"state": "cancelled"' "status: the call cancelled"
 check st3 '"dialed": "5550123"' "status: the number the MS dialed"
 check bad '"ok": false' "an unknown request refused"
+check sitecancel "state cancelled rtp 0 bad False alive True" \
+    "the site's cancel: ended, no RTP; a request not an object refused, the peer up"
 python3 - "$D/st1" <<'P' || { echo "FAIL: the echo: the site's audio counted and sent back"; fail=1; }
 import json, sys
 c = json.loads(open(sys.argv[1]).read())["calls"]["in1"]
