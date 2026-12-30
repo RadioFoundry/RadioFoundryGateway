@@ -13,7 +13,9 @@
 //!   granted as a network call; a private call to a radio registered here as an implicit setup. A call that comes
 //!   on the MQTT network too (the same source and destination) plays once: whichever came first.
 //! - Private calls: a setup for an ID not at the site is answered (accepted) for the master, at once with no MQTT
-//!   network; with one, after SETUP_WAIT_MS unless a site there answered first (its not-found doesn't count).
+//!   network; with one, only when nothing there takes it: on a not-found (the router's, at once, for an ID it can't
+//!   place), or when no answer came just before the caller's setup_s ends. A site the router took it to answers
+//!   within its C_AHOY tries (ahoy_tries times ahoy_every_s) however its MS answers, so the call stays its.
 //! - Talkgroups (activate): the master carries a talkgroup to a login dynamically, once it is keyed there. So when a
 //!   radio registers to a talkgroup in wide_tg that isn't on the login yet, the site keys it: voice headers and a
 //!   terminator, no voice, from a radio registered to it (radio_src: the master takes a radio's call, not the
@@ -38,8 +40,9 @@ pub const BM_STATICS: usize = 64;
 const STATICS_HOLD_MS: i64 = 25_000;
 /// A slot with nothing up or down for this long is free.
 const SLOT_QUIET_MS: i64 = 1000;
-/// With an MQTT network too: how long a private call's setup waits for a site there before the master is called.
-const SETUP_WAIT_MS: i64 = 1500;
+/// With an MQTT network too: a setup no site there answered goes to the master this long before the caller's setup_s
+/// ends (half of setup_s at most), so the master's accept beats the site's own timer.
+const SETUP_MARGIN_MS: i64 = 1000;
 /// The master's own dynamic timer (BrandMeister's default): a talkgroup heard down within it is on the login.
 const DYNAMIC_MS: i64 = 900_000;
 /// The master answers a TG 4000 key-up with a private call from 4000 to its source ("unlinked") within this.
@@ -587,8 +590,14 @@ pub unsafe fn bm_setup_out(u: *mut Unit, e: &Event) {
     if denied(u, NET_BM, false, e.dst) {
         return; // the site's rules keep calls to it off the master
     }
-    // the MQTT network asked first, unless the rules keep the call off it
-    let due = (*u).now_ms + if b.mqtt && !denied(u, NET_MQTT, false, e.dst) { SETUP_WAIT_MS } else { 0 };
+    // the MQTT network asked first, unless the rules keep the call off it: a call a site there takes isn't the master's
+    let wait = if b.mqtt && !denied(u, NET_MQTT, false, e.dst) {
+        let setup = i64::from((*(*u).site).cfg().setup_ms);
+        setup - SETUP_MARGIN_MS.min(setup / 2)
+    } else {
+        0
+    };
+    let due = (*u).now_ms + wait;
     let flags = e.flags & t3::SETUP_F_DATA;
     let w = Wait { used: true, stream: e.stream, src: e.src, dst: e.dst, svc: e.svc, flags, due_ms: due };
     match b.waits.iter().position(|w| !w.used) {
