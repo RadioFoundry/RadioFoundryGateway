@@ -759,9 +759,13 @@ static void publish_node(void)
     static char trunk[1024], buf[4096];
     rdof_t3unit_trunk_json(T.u, trunk, sizeof trunk);
     const rdofradio_t3_cfg_t *t = &T.c->t;
+    /* the trunk path: on this network, or on another with its sets as this one's rules leave them (apply_rules: only
+       when this one carries calls and they fit); a path kept off the networks isn't */
+    const int pn = t->path >= 0 && t->path < 64 ? T.c->site.path[t->path].pol.net : -1;
+    const bool listed = pn >= 0 && (pn == t->net || T.c->site.trunk_net == t->net);
     rdof_mn_info_t in = {.node = T.node, .name = T.c->site.name, .firmware = "rdofradio " RDOF_VERSION,
                          .transport = t->tls ? "mqtt/tls" : "mqtt", .bundle = 1,
-                         .trunk_paths = t->path >= 0 && t->path < 64 ? 1ull << t->path : 0, .trunk = trunk};
+                         .trunk_paths = listed ? 1ull << t->path : 0, .trunk = trunk};
     if (rdof_mn_info_json(&T.c->site, t->net, &in, buf, sizeof buf))
         rdofmq_publish(T.mq, T.info, buf, -1, 1, true);
 }

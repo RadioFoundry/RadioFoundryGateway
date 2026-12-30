@@ -1719,7 +1719,12 @@ part unchanged.
 
 ### 5.6 The trunk part of `info` and `status`
 
-`info` (retained, schema 1 extended): the trunk path has `"trunk": true`; a `trunk` object:
+`info` (retained, schema 1 extended): the trunk path has `"trunk": true`, and is listed in `paths` even when its own
+traffic goes to another network (BrandMeister, HBlink): the router places the site's registrations on it, and
+refuses every setup for a node with none. Listed that way, its `tg`, `ptt` and `pc` are what the MQTT network's
+`rules` leave it (worked out at load). It isn't listed when that network doesn't carry calls (`"calls": true`), or
+when those sets take too many ranges (setup says so; the site runs as before); a path kept off the networks
+(`"net": false`) isn't listed. A `trunk` object:
 
 ```json
 "trunk": {"system": {"model": "small", "net": 5, "site": 3, "par": "ab", "area_bits": 5},

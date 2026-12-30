@@ -824,7 +824,7 @@ static void test_info(void)
               (strstr(out4, "\"name\":\"s1\",\"rx\":438.5,\"tx\":438.5,") || !printf("  %s\n", out4)));
     }
     CHECK(strstr(out, "\"kind\":\"box\"") && strstr(out, "\"schema\":1"));
-    CHECK(rdof_jnode(&jd, rdof_jget(&jd, root, "paths_rev"))->num == rdof_mn_paths_rev(&s, net));
+    CHECK(rdof_jnode(&jd, rdof_jget(&jd, root, "paths_rev"))->num == rdof_mn_paths_rev(&s, net, in.trunk_paths));
     /* paths_rev: CRC-16/CCITT-FALSE; the router's node vectors (§6's example list gives 2754) */
     CHECK(rdof_mn_crc16((const uint8_t *)"123456789", 9) == 0x29B1);
     CHECK(rdof_mn_crc16(NULL, 0) == 65535);
@@ -1239,6 +1239,58 @@ static void test_records(void)
     static char sb2[8192];
     rdof_jdoc_t jd2 = {nd2, 512, 0, sb2, sizeof sb2, 0, {0}};
     CHECK(rdof_jparse(&jd2, info, strlen(info)) >= 0);
+    /* a site that logs into BrandMeister too: its path's traffic goes there, yet the path is listed for the router */
+    static const char T3BM[] =
+        "{\"version\":3,\"name\":\"t3\",\"id\":9990100,\"callsign\":\"N0CALL\",\"defaults\":{\"cc\":1},"
+        "\"devices\":[{\"kind\":\"sdr\",\"driver\":\"iio\",\"match\":{\"uri\":\"local:\"}}],"
+        "\"frequencies\":[{\"name\":\"out\",\"freq\":438.75},{\"name\":\"in\",\"freq\":438.25,\"tx\":false}],"
+        "\"apps\":[{\"name\":\"site\",\"type\":\"tier3\",\"system\":{\"model\":\"huge\",\"net\":1,\"site\":2},"
+        "\"carriers\":[{\"out\":\"out\",\"in\":\"in\",\"chan\":9,\"tscc\":true}]}],"
+        "\"networks\":[{\"type\":\"brandmeister\",\"host\":\"localhost\",\"password\":\"x\","
+        "\"peer_ids\":{\"site\":3100001}},"
+        "{\"type\":\"mqtt\",\"host\":\"localhost\",\"calls\":true,\"format\":\"v3\"}],"
+        "\"rules\":[{\"name\":\"bm-only\",\"pc\":\"3100001-3100009\",\"nets\":[\"brandmeister\"]},"
+        "{\"name\":\"mqtt-only\",\"pc\":\"3100020-3100029\",\"nets\":[\"mqtt\"]}]}";
+    static rdof_site_t s2;
+    const bool ok2 = rdof_site_parse(T3BM, sizeof T3BM - 1, &s2, err, sizeof err);
+    CHECK(ok2 || !printf("  %s\n", err));
+    if (!ok2)
+        return;
+    const int net2 = rdof_site_net(&s2, "mqtt"), k2 = s2.app[0].path[0];
+    CHECK(net2 >= 0 && k2 >= 0 && s2.path[k2].pol.net != net2);
+    const rdof_mn_info_t in2 = {.node = "t3", .trunk_paths = 1ull << k2, .trunk = tj};
+    CHECK(rdof_mn_info_json(&s2, net2, &in2, info, sizeof info) > 0);
+    CHECK((strstr(info, "\"app\":\"tier3\",\"trunk\":true") && strstr(info, "\"tx_ok\":true")) ||
+          !printf("  %s\n", info));
+    CHECK(rdof_mn_paths_rev(&s2, net2, in2.trunk_paths) != 0xFFFF && rdof_mn_paths_rev(&s2, net2, 0) == 0xFFFF);
+    /* its sets as the MQTT network's rules leave them: IDs kept on BrandMeister aren't offered to the router, IDs
+       kept off BrandMeister are; the path itself keeps BrandMeister's fold */
+    CHECK(s2.trunk_net == net2 && rdof_idset_has(&s2.path[k2].pol.pc, 3100005) &&
+          !rdof_idset_has(&s2.path[k2].pol.pc, 3100025));
+    /* a view too big for a set: the site still loads (its own network's traffic as before), the path not offered on
+       MQTT, and setup says so */
+    static char big[2048];
+    snprintf(big, sizeof big, "%.*s", (int)(strstr(T3BM, "\"carriers\"") - T3BM), T3BM);
+    snprintf(big + strlen(big), sizeof big - strlen(big), "%s",
+             "\"wide_tg\":\"1-100,201-300,401-500,601-700,801-900,1001-1100,1201-1300,1401-1500\","
+             "\"carriers\":[{\"out\":\"out\",\"in\":\"in\",\"chan\":9,\"tscc\":true}]}],"
+             "\"networks\":[{\"type\":\"brandmeister\",\"host\":\"localhost\",\"password\":\"x\","
+             "\"peer_ids\":{\"site\":3100001}},"
+             "{\"type\":\"mqtt\",\"host\":\"localhost\",\"calls\":true,\"format\":\"v3\"}],"
+             "\"rules\":[{\"name\":\"bm-only\",\"tg\":\"10,210,410,610,810,1010\",\"nets\":[\"brandmeister\"]}]}");
+    static rdof_site_t s3;
+    CHECK((rdof_site_parse(big, strlen(big), &s3, err, sizeof err) && s3.trunk_net == -1 &&
+           strstr(s3.setup, "not offered on the MQTT network")) ||
+          !printf("  %s\n  %s\n  %s\n", big, err, s3.setup));
+    /* an MQTT network that only reports (no calls): not offered there */
+    static char rep[2048];
+    snprintf(rep, sizeof rep, "%s", T3BM);
+    static const char cut[] = ",\"calls\":true,\"format\":\"v3\""; /* format needs calls */
+    char *cl = strstr(rep, cut);
+    memmove(cl, cl + strlen(cut), strlen(cl + strlen(cut)) + 1);
+    static rdof_site_t s4;
+    CHECK((rdof_site_parse(rep, strlen(rep), &s4, err, sizeof err) && s4.trunk_net == -1) || !printf("  %s\n", err));
+    CHECK(strstr(info, "\"pc\":\"*,!3100001-3100009\"") || !printf("  %s\n", info));
 }
 
 /* ── provisioning ── */
