@@ -1999,7 +1999,9 @@ up (setups waiting when the MQTT network drops go up then). With one (and rules 
 call a site there takes stays its: the master gets the call on a `reject not_found` (the router's early refusal, at
 once) or when nothing answered 1 s before the caller's `setup_s` ends (half of it at most). A site the router took
 the call to answers within its C_AHOY tries (`ahoy_tries` × `ahoy_every_s`, 3 s by default), accept or `no_answer`,
-so `setup_s` stays longer than that. Every answer on `dl` comes from the router, so a router that floods setups
+so `setup_s` stays longer than that. It can hold the request longer, with no answer meanwhile, when the called MS is
+in power save or its composite TSCC is lent to a call: past `setup_s` the caller's site gives up on it (5.4), and
+with a master the master takes the call. Every answer on `dl` comes from the router, so a router that floods setups
 instead (where each gateway that hasn't heard the radio answers `not_found` at once) sends the call to the master
 too while a site there may still accept it: with the master, keep the router's flood policy `drop`. Homebrew has no
 call setup, so the master's side is OACSU: the called radio isn't asked first.

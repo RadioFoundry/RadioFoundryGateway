@@ -15,7 +15,8 @@
 //! - Private calls: a setup for an ID not at the site is answered (accepted) for the master, at once with no MQTT
 //!   network or while it's down; with one, only when nothing there takes it: on a not-found (the router's, at once,
 //!   for an ID it can't place), or when no answer came just before the caller's setup_s ends. A site the router took
-//!   it to answers within its C_AHOY tries (ahoy_tries times ahoy_every_s) however its MS answers: the call is its.
+//!   it to answers within its C_AHOY tries (ahoy_tries times ahoy_every_s) however its MS answers: the call is its
+//!   (one held for a power-saving MS or a lent composite TSCC past setup_s is the master's, as the site gives up on it).
 //!   A router that floods setups instead lets any gateway's not-found through, which this can't tell from its own.
 //! - Talkgroups (activate): the master carries a talkgroup to a login dynamically, once it is keyed there. So when a
 //!   radio registers to a talkgroup in wide_tg that isn't on the login yet, the site keys it: voice headers and a
