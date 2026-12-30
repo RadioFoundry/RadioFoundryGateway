@@ -671,7 +671,6 @@
  "encrypted": "加密",
  "lost": "丢失",
  " UTC": " UTC",
- "● live": "● 进行中",
  "clock not set": "时钟未设置",
  ")...": "）……",
  " - ": " - ",
@@ -693,5 +692,6 @@
  "sending": "发送中",
  ")": "）",
  "; ": "；",
- "(setup access point on)": "（设置接入点已开启）"
+ "(setup access point on)": "（设置接入点已开启）",
+ "Trunked site ": "集群站点 "
 }
