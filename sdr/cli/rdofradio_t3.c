@@ -1663,6 +1663,7 @@ static struct {
     uint32_t in, out, bad;
     uint64_t off; /* bit i: ms[i] switched off ("ID off"): it misses what goes out meanwhile */
     int ncar; /* the carriers they're on: 1, and those the SDR sends; every carrier when all are splits */
+    int64_t last_k; /* the last slot they sent in: once each, as carrier 1 goes down and up (sleep_carrier1) */
 } AM;
 static int nsdr; /* the carriers after carrier 1 the SDR sends (CX[0..nsdr-1]: carriers 2 to nsdr + 1) */
 static bool all_split; /* every carrier on a split TX half, carrier 1's too: the SDR receives only */
@@ -1910,11 +1911,13 @@ static void air_inbox(int i)
 static void hat_air_in(int64_t k, const rdof_burst_t *b);
 static bool sim_air_hear(int c, int64_t k, const rdof_burst_t *b);
 static bool hat_sim_alone(int c);
+static bool carrier1_asleep(void);
 
 static void air_in(int64_t k)
 {
-    if (!AM.n)
+    if (!AM.n || k <= AM.last_k)
         return;
+    AM.last_k = k;
     if (rdof_t3unit_mc(T.u)->changes != air_cfg_changes)
         air_keys();
     const int64_t now = wall_ms();
@@ -1939,7 +1942,11 @@ static void air_in(int64_t k)
             continue;
         b.slot = (tx.ch & 1) + 1;
         /* a simulated RX half (a carrier on two radios) or modem hears it, or straight in */
-        if (!hat_sim_alone(c) && !sim_air_hear(c, k, &b))
+        if (hat_sim_alone(c) || sim_air_hear(c, k, &b))
+            ;
+        else if (c == 0 && carrier1_asleep())
+            rdof_t3unit_rx_wake(T.u, 0, &b); /* carrier 1 down: its modem can't number the slot */
+        else
             rdof_t3unit_rx(T.u, c, k, &b, -60);
         if (c == 0)
             hat_air_in(k, &b);
@@ -2020,7 +2027,11 @@ static struct {
     bool keyed;       /* the key-up held */
     double key_by;    /* hold the key-up by then, on the grid or not */
     bool paused;      /* a bench job has the modem: no source, no key held */
+    bool asleep;      /* unkeyed while the TSCC hibernates (tier3.md 3.12): the controller runs on the wall clock */
+    int64_t sleep_k;  /* meanwhile, the last trunk slot run */
 } A = {.chan = -1};
+
+static bool carrier1_asleep(void) { return A.asleep; }
 
 /* carriers 2 to 4 when the SDR sends them: each its own modem, summed into the transmit stream (rdofradio_t3_mix) */
 #define MIX_N 2048 /* samples a pull */
@@ -3267,7 +3278,7 @@ void rdofradio_t3_sdr_pause(bool pause)
     } else { /* keyed again at once, snapped to the grid as at the start (key_carrier1) */
         const rdof_sdrmodem_source_t src = {source_slot, NULL};
         rdof_sdrmodem_set_source(M, &src);
-        A.keyed = false;
+        A.keyed = A.asleep = false;
         A.key_by = DEV.now();
     }
     tsay("carrier 1: %s", pause ? "a bench job has the modem: paused" : "the modem is back: on again");
@@ -3730,7 +3741,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
     rdof_sdrmodem_set_source(m, &src);
     /* keyed once the slot grid has a map (the modem snaps to it at key-up; a held key-up is only steered), else
      * after GRID_WAIT_S on its own count */
-    A.keyed = false;
+    A.keyed = A.asleep = false;
     A.key_by = DEV.now() + (rdofradio_utc_enabled() ? GRID_WAIT_S : 0);
     return true;
 }
@@ -3738,7 +3749,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
 /* the main loop's, before the modem's pull; carrier 2's modem with it, so both snap to the grid at one key-up */
 static bool key_carrier1(void)
 {
-    if (A.keyed || !M || A.paused)
+    if (A.keyed || !M || A.paused || A.asleep)
         return true;
     int64_t i0, t0;
     double rate;
@@ -3799,6 +3810,8 @@ void rdofradio_t3_heard(int c, const rdof_sdr_burst_t *b, double cfo_hz)
         pthread_mutex_lock(&T.mu);
         if (in && A.s.placed)
             rdof_t3unit_rx(T.u, 0, k + A.s.d, &b->b, 0);
+        else if (A.asleep && b->b.family == RDOF_FAMILY_MS)
+            rdof_t3unit_rx_wake(T.u, 0, &b->b); /* the controller says so when it wakes */
         pthread_mutex_unlock(&T.mu);
     }
     for (int i = 0; i < nsdr; i++) {
@@ -3832,6 +3845,36 @@ void rdofradio_t3_heard(int c, const rdof_sdr_burst_t *b, double cfo_hz)
     }
 }
 
+/* Carrier 1 down while the TSCC hibernates and its other slot is idle, up again when the controller has something
+ * for it. Down, no slot source runs the controller: it goes on the wall clock (the slot the modem would ask for
+ * next). Keyed again, the modem snaps to the grid as at the start (key_carrier1), or off it starts its slots anew
+ * (trunk_k). T.mu held. */
+static void sleep_carrier1(void)
+{
+    if (!M || A.paused || !A.keyed)
+        return;
+    const int64_t now = wall_ms(), to = now / 30 + 2;
+    if (A.asleep) {
+        static const uint8_t none[RDOF_BURST_BYTES];
+        if (A.sleep_k < to - 64) /* the host stalled: on from now */
+            A.sleep_k = to - 1;
+        while (A.sleep_k < to) {
+            const int64_t k = ++A.sleep_k;
+            rdof_t3unit_set_now(T.u, now);
+            rdof_t3unit_run(T.u, k, now);
+            air_in(k);
+            air_out(0, k, none, false); /* the air MSs hear nothing */
+        }
+    }
+    const bool off = rdof_t3unit_carrier_off(T.u, 0);
+    if (off == A.asleep)
+        return;
+    A.asleep = off;
+    A.sleep_k = A.s.last_k + A.s.d; /* the last slot the modem asked for */
+    rdof_sdrmodem_hold_key(M, !off);
+    tsay("carrier 1: %s", off ? "unkeyed, the TSCC hibernates" : "keyed, the TSCC awake");
+}
+
 void rdofradio_t3_poll(void)
 {
     if (!T.on)
@@ -3841,6 +3884,7 @@ void rdofradio_t3_poll(void)
         A.keyed = true;
     }
     pthread_mutex_lock(&T.mu);
+    sleep_carrier1();
     poll_locked(wall_ms());
     if (H.on)
         hat_poll(DEV.now());
