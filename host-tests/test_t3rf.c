@@ -772,6 +772,17 @@ static void net_burst(rdof_t3rf_t *t, int ch, int p)
     rdof_t3rf_net(t, ch, &f);
 }
 
+/* A voice burst at position p that isn't silence (speech: the outbound may drop it only past the cap). */
+static void net_voiced(rdof_t3rf_t *t, int ch, int p)
+{
+    rdof_frame_t f;
+    memset(&f, 0, sizeof f);
+    f.dt = p ? RDOF_DT_VOICE : RDOF_DT_VOICE_SYNC, f.n = p;
+    rdof_silence_burst(p, CC, true, NULL, f.burst);
+    f.burst[0] ^= 0x5A;
+    rdof_t3rf_net(t, ch, &f);
+}
+
 /* What the channel airs next, n bursts: 0-5 the voice position, 9 the header, -1 anything else. */
 static void net_pull(rdof_t3rf_t *t, int ch, int64_t *k, int n, int *got)
 {
@@ -871,6 +882,274 @@ static void test_gw(void)
     rdof_t3rf_close(&t, ch);
 }
 
+/* A gateway's stream that runs slow (a line whose clock is behind, a vocoder late): each underrun airs silence and
+   the late burst keeps its voice; however far behind it falls, every burst plays in the next place on the air, the
+   superframe stays whole and the stream never starts over (on air, a header then a gap every few seconds broke an
+   MS's sync and it left the call). */
+static void test_gw_slow(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    net_burst(&t, ch, -1);
+    int n = 0, last = -2, headers = 0, broken = 0;
+    for (int i = 0; i < 4; i++, n++)
+        net_burst(&t, ch, n % 6);
+    for (int i = 0; i < 400; i++) {
+        net_pull(&t, ch, &k, 1, got);
+        headers += got[0] == 9;
+        if (got[0] >= 0 && got[0] <= 5) {
+            broken += last >= 0 && got[0] != (last + 1) % 6;
+            last = got[0];
+        }
+        if (i % 8 != 7) /* one burst in eight never comes in time */
+            net_burst(&t, ch, n++ % 6);
+    }
+    CHECK(headers == 1 && broken == 0 && t.ch[ch].net_dropped == 0,
+          "a slow line: one header, the superframe whole: %d headers, %d breaks, %u dropped", headers, broken,
+          (unsigned)t.ch[ch].net_dropped);
+    rdof_t3rf_close(&t, ch);
+}
+
+/* A gateway's stream that runs fast (a line whose clock is ahead, frames that come at once): the delay stays bounded,
+   the queue never fills (a refused burst would make the line start over), the superframe stays whole. */
+static void test_gw_fast(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    net_burst(&t, ch, -1);
+    int n = 0, last = -2, headers = 0, broken = 0, deepest = 0;
+    unsigned refused = 0;
+    for (int i = 0; i < 400; i++) {
+        for (int j = 0; j < (i % 4 == 0 ? 3 : 1); j++) { /* now and then three frames at once */
+            const unsigned before = t.ch[ch].net_dropped + t.ch[ch].overflows;
+            net_voiced(&t, ch, n++ % 6);
+            refused += t.ch[ch].net_dropped + t.ch[ch].overflows - before;
+        }
+        deepest = t.ch[ch].qn > deepest ? t.ch[ch].qn : deepest;
+        net_pull(&t, ch, &k, 1, got);
+        headers += got[0] == 9;
+        if (got[0] >= 0 && got[0] <= 5) {
+            broken += last >= 0 && got[0] != (last + 1) % 6;
+            last = got[0];
+        }
+    }
+    CHECK(headers == 1 && broken == 0 && refused == 0 && deepest <= 21,
+          "a fast line: one header, the superframe whole, none refused, short of full: %d headers, %d breaks, "
+          "%u refused, %d deep", headers, broken, refused, deepest);
+    rdof_t3rf_close(&t, ch);
+}
+
+/* A line a little fast (one burst in a hundred extra), all speech (no AMBE silence: a phone line's quiet is noise):
+   its delay comes back to the prebuffer, never up to the cap, and the bursts dropped for it go one at a time. */
+static void test_gw_drift(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    net_burst(&t, ch, -1);
+    int n = 0, last = -2, broken = 0, deepest = 0, run = 0, longest = 0;
+    for (int i = 0; i < 3000; i++) {
+        for (int j = 0; j < (i % 100 == 99 ? 2 : 1); j++) {
+            const unsigned before = t.ch[ch].net_trimmed;
+            net_voiced(&t, ch, n++ % 6);
+            run = t.ch[ch].net_trimmed != before ? run + 1 : 0;
+            longest = run > longest ? run : longest;
+        }
+        deepest = t.ch[ch].qn > deepest ? t.ch[ch].qn : deepest;
+        net_pull(&t, ch, &k, 1, got);
+        if (got[0] >= 0 && got[0] <= 5) {
+            broken += last >= 0 && got[0] != (last + 1) % 6;
+            last = got[0];
+        }
+    }
+    CHECK(t.ch[ch].qn <= 5 && deepest <= 6 && longest <= 1 && broken == 0,
+          "a fast line's delay comes back: %d deep at the end, %d at most, %d dropped in a row, %d breaks",
+          t.ch[ch].qn, deepest, longest, broken);
+    rdof_t3rf_close(&t, ch);
+}
+
+/* A talkspurt that starts while the last one's tail still plays (VOX): the tail plays out first and none of the new
+   one's speech is dropped for it. */
+static void test_gw_tail(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    net_burst(&t, ch, -1);
+    int n = 0;
+    for (int i = 0; i < 11; i++)
+        net_voiced(&t, ch, n++ % 6);
+    net_pull(&t, ch, &k, 1, got); /* the header */
+    rdof_t3rf_net_end(&t, ch);
+    const int tail = t.ch[ch].qn;
+    const unsigned trimmed = t.ch[ch].net_trimmed;
+    net_burst(&t, ch, -1);
+    n = 0;
+    int gaps = 0, headers = 0;
+    for (int i = 0; i < 40; i++) {
+        net_voiced(&t, ch, n++ % 6);
+        net_pull(&t, ch, &k, 1, got);
+        gaps += i < tail && got[0] == -1; /* the tail's bursts and its terminator, no idle between */
+        headers += got[0] == 9;
+    }
+    CHECK(t.ch[ch].net_trimmed == trimmed && headers == 1 && gaps == 1 && t.ch[ch].net_tail == 0,
+          "a talkspurt on the last one's tail: %d queued ahead, %u of the new one's dropped, %d new headers, %d "
+          "not voice in the tail (its terminator), %d still counted ahead", tail, t.ch[ch].net_trimmed - trimmed,
+          headers, gaps, t.ch[ch].net_tail);
+    rdof_t3rf_close(&t, ch);
+}
+
+/* Talkspurts back to back on a line three times as fast as the air: the queue never fills, so none of the line's
+   bursts is refused (a refusal makes the line start over). */
+static void test_gw_spurts(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    for (int s = 0; s < 6; s++) {
+        net_burst(&t, ch, -1);
+        for (int i = 0; i < (s % 2 ? 5 : 60); i++) { /* a short one ends while the last one's tail still plays */
+            for (int j = 0; j < 3; j++)
+                net_voiced(&t, ch, (i + j) % 6);
+            net_pull(&t, ch, &k, 1, got);
+        }
+        rdof_t3rf_net_end(&t, ch);
+    }
+    CHECK(t.ch[ch].overflows == 0 && t.ch[ch].net_dropped == 0 && t.ch[ch].qn < 24,
+          "back to back on a fast line: %u overflows, %u refused, %d deep", t.ch[ch].overflows, t.ch[ch].net_dropped,
+          t.ch[ch].qn);
+    rdof_t3rf_close(&t, ch);
+}
+
+/* Short talkspurts (VOX, 1.2 s each) after frames that came at once: the delay they left drains across the
+   talkspurts, though none lasts a window. */
+static void test_gw_short(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    int deep = 0;
+    for (int s = 0; s < 20; s++) {
+        net_burst(&t, ch, -1);
+        for (int i = 0; i < 20; i++) {
+            for (int j = 0; j < (s == 0 && i == 5 ? 9 : 1); j++) /* 8 extra at once, once */
+                net_voiced(&t, ch, i % 6);
+            net_pull(&t, ch, &k, 1, got);
+        }
+        rdof_t3rf_net_end(&t, ch);
+        net_pull(&t, ch, &k, 1, got); /* a short pause before the next: the header's and terminator's air time */
+        net_pull(&t, ch, &k, 1, got);
+        if (s == 19)
+            deep = t.ch[ch].qn;
+    }
+    CHECK(deep <= 6, "short talkspurts: the delay drains across them: %d deep after 20", deep);
+    rdof_t3rf_close(&t, ch);
+}
+
+/* A line that runs dry after a clump: the excess the clump left is spent, so nothing more is dropped once the queue
+   has emptied (each drop would be one more silence on the air). */
+static void test_gw_dry(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    net_burst(&t, ch, -1);
+    int n = 0;
+    for (int i = 0; i < 160; i++) {
+        for (int j = 0; j < (i == 55 ? 9 : 1); j++) /* in the second window: the third sees only the depth it left */
+            net_voiced(&t, ch, n++ % 6);
+        net_pull(&t, ch, &k, 1, got);
+    }
+    const int excess = t.ch[ch].net_excess;
+    while (t.ch[ch].qn > 4) /* the line stalls a moment: the queue down to the prebuffer, excess still to drop */
+        net_pull(&t, ch, &k, 1, got);
+    int low = 0; /* drops at the prebuffer: each one an underrun to come */
+    for (int i = 0; i < 40; i++) {
+        const unsigned before = t.ch[ch].net_trimmed;
+        net_voiced(&t, ch, n++ % 6);
+        low += t.ch[ch].net_trimmed != before;
+        net_pull(&t, ch, &k, 1, got);
+    }
+    for (int i = 0; i < 20; i++) /* then stalls: the queue empties */
+        net_pull(&t, ch, &k, 1, got);
+    const unsigned trimmed = t.ch[ch].net_trimmed;
+    for (int i = 0; i < 40; i++) {
+        net_voiced(&t, ch, n++ % 6);
+        net_pull(&t, ch, &k, 1, got);
+    }
+    CHECK(excess > 0 && low == 0 && t.ch[ch].net_trimmed == trimmed,
+          "a line late then dry after a clump: %d to drop before, %d dropped at the prebuffer, %u after it ran dry",
+          excess, low, t.ch[ch].net_trimmed - trimmed);
+    rdof_t3rf_close(&t, ch);
+}
+
+/* A talkspurt behind a tail at the cap: the tail's terminator and the new header don't count against it, and the new
+   one never loses two bursts in a row. */
+static void test_gw_full_tail(void)
+{
+    static rdof_t3rf_t t;
+    const int ch = 1;
+    int64_t k = 9001;
+    int got[1];
+    rdof_t3rf_init(&t, &IO, 1, CC, true);
+    rdof_t3rf_open(&t, ch, 16776896, 3100123, false, 0);
+    rdof_t3rf_gw(&t, ch, true);
+    net_burst(&t, ch, -1);
+    int n = 0;
+    for (int i = 0; i < 10; i++) {
+        for (int j = 0; j < 3; j++)
+            net_voiced(&t, ch, n++ % 6);
+        net_pull(&t, ch, &k, 1, got);
+    }
+    rdof_t3rf_net_end(&t, ch);
+    const int tail = t.ch[ch].qn;
+    net_burst(&t, ch, -1);
+    const unsigned trimmed = t.ch[ch].net_trimmed;
+    n = 0;
+    int run = 0, longest = 0;
+    for (int i = 0; i < 30; i++) {
+        const unsigned before = t.ch[ch].net_trimmed;
+        net_voiced(&t, ch, n++ % 6);
+        run = t.ch[ch].net_trimmed != before ? run + 1 : 0;
+        longest = run > longest ? run : longest;
+        net_pull(&t, ch, &k, 1, got);
+    }
+    CHECK(tail >= 16 && longest <= 1 && t.ch[ch].overflows == 0,
+          "a talkspurt behind a full tail: %d queued ahead, %u of the new one's dropped, %d in a row, %u overflows",
+          tail, t.ch[ch].net_trimmed - trimmed, longest, t.ch[ch].overflows);
+    rdof_t3rf_close(&t, ch);
+}
+
 int main(void)
 {
     test_layouts();
@@ -884,6 +1163,14 @@ int main(void)
     test_rc();
     test_net_gaps();
     test_gw();
+    test_gw_slow();
+    test_gw_fast();
+    test_gw_drift();
+    test_gw_tail();
+    test_gw_spurts();
+    test_gw_short();
+    test_gw_dry();
+    test_gw_full_tail();
     test_split(true);
     test_split(false);
     printf("%s\n", fails ? "trunkrf: FAILED" : "trunkrf: ok");
