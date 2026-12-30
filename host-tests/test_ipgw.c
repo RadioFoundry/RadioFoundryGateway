@@ -1025,7 +1025,8 @@ static size_t sap3(uint8_t daid, uint8_t spid, uint8_t dpid, const uint16_t *ext
     return n + strlen(payload);
 }
 
-/* The well-known gateway id, and the source check: a radio sends off-net traffic to 9999999 or the board's own id */
+/* The well-known gateway ids, and the source check: a radio sends off-net traffic to IPI (or 9999999, as radios were
+   told before) or the board's own id */
 static void t_any_gateway(void)
 {
     fake_t f;
@@ -1039,19 +1040,26 @@ static void t_any_gateway(void)
     int len = unpack(&f.out, &h, back);
     CHECK(len == 32 && h.dst_id == 2 && h.src_id == RDOF_IPGW_ANY_GATEWAY && rd32(back + 16) == IP(12, 0, 0, 2),
           "to 9999999: reply from 9999999 (%u)", h.src_id);
+    n = datagram(IP(12, 0, 0, 3), 6003, IP(203, 0, 113, 6), 7000, "ipi", d);
+    radio_sends(g, 3, RDOF_IPGW_IPI, false, d, n, 1.6);
+    CHECK(f.sent == 2 && f.last_ip == IP(203, 0, 113, 6), "to IPI: NAT");
+    rdof_ipgw_from_net(g, f.last_flow, IP(203, 0, 113, 6), 7000, (const uint8_t *)"back", 4, 1.7);
+    len = unpack(&f.out, &h, back);
+    CHECK(len == 32 && h.dst_id == 3 && h.src_id == 0xFFFEC3u && rd32(back + 16) == IP(12, 0, 0, 3),
+          "to IPI: reply from IPI (%u)", h.src_id);
     n = datagram(IP(12, 0, 0, 2), 6002, IP(203, 0, 113, 6), 7000, "own id", d);
     radio_sends(g, 2, 9990, false, d, n, 2.0);
     rdof_ipgw_from_net(g, f.last_flow, IP(203, 0, 113, 6), 7000, (const uint8_t *)"back", 4, 2.5);
     len = unpack(&f.out, &h, back);
-    CHECK(f.sent == 2 && len == 32 && h.src_id == 9990, "to the board's id: reply from it");
+    CHECK(f.sent == 3 && len == 32 && h.src_id == 9990, "to the board's id: reply from it");
 
     /* a source in the radio net that isn't the sender's own: dropped; one off it (a host behind the radio): NATed */
     n = datagram(IP(12, 0, 0, 5), 6000, IP(203, 0, 113, 5), 7000, "not mine", d);
     radio_sends(g, 2, 9990, false, d, n, 3.0);
-    CHECK(g->n.bad_src == 1 && f.sent == 2, "another radio's source: %u", g->n.bad_src);
+    CHECK(g->n.bad_src == 1 && f.sent == 3, "another radio's source: %u", g->n.bad_src);
     n = datagram(IP(10, 0, 39, 21), 6000, IP(203, 0, 113, 5), 7001, "host", d);
     radio_sends(g, 2, 9990, false, d, n, 3.5);
-    CHECK(g->n.bad_src == 1 && f.sent == 3 && f.last_port == 7001, "an off-net source");
+    CHECK(g->n.bad_src == 1 && f.sent == 4 && f.last_port == 7001, "an off-net source");
     free(g);
 }
 
@@ -1332,6 +1340,25 @@ static void t_icmp(void)
 #endif /* RDOF_FEATURE_DATA_BLOCKS */
 
 #if RDOF_FEATURE_DATA_BLOCKS
+/* A gateway with no id of its own (the bench API's, id 0): what it starts comes from IPI. */
+static void t_no_id(void)
+{
+    fake_t f;
+    rdof_ipgw_t *g = gw(&f, 9990, "\"routes\": [{\"all\": true, \"to\": \"192.0.2.9\", \"payload\": \"ip\", "
+                         "\"listen\": 7100}]");
+    g->cfg.id = 0;
+    g->home = (rdof_ipgw_where_t){.source = -1, .slot = 2, .freq = 461137500, .cc = 2};
+    uint8_t d[2048], got[2048];
+    rdof_data_header_t h;
+    size_t m = rdof_ipgw_udp_datagram(IP(192, 0, 2, 9), 5000, IP(12, 0, 0, 77), 4001, 3, (const uint8_t *)"hi", 2, d,
+                                      sizeof d);
+    rdof_ipgw_from_listen(g, 0, IP(192, 0, 2, 9), 41000, d, m, 1.0);
+    int len = unpack(&f.out, &h, got);
+    CHECK(f.dmr == 1 && len == (int)m && h.dst_id == 77 && h.src_id == RDOF_IPGW_IPI, "inbound from IPI: dmr %d src %u",
+          f.dmr, h.src_id);
+    free(g);
+}
+
 /* A listen route: the network starts the flow, to a radio heard or not. */
 static void t_listen(void)
 {
@@ -1566,6 +1593,7 @@ void test_ipgw(void)
     t_limits();
     t_ip_payload();
     t_listen();
+    t_no_id();
     t_routed();
     t_radios();
     t_any_gateway();

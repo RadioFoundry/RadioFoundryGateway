@@ -55,9 +55,11 @@ extern "C" {
 #define RDOF_SAP_UDP_COMPRESSED 3 /* UDP/IPv4 with the compressed header (ETSI TS 102 361-3 7.2.3, table 7.14) */
 #define RDOF_IPGW_ICMP_ID_BASE 0x5D00 /* NAT'd echo requests go out with this identifier plus their flow's index */
 #define RDOF_IPGW_GROUP_NET 0xE1000000u /* 225.0.0.0: a talkgroup's address, the id in the low 24 bits */
-/* The id every gateway answers, besides its own: a radio's ipGatewayId set to it reaches the Internet through any
- * gateway that hears it. (NAT takes off-net traffic whatever the DMR destination; replies come from the id the
- * radio sent to.) */
+/* IPI, the system's IP gateway (ETSI TS 102 361-4 A.4): the id a radio sends off-net traffic to by default, on Tier II
+ * as on Tier III, so it reaches the Internet through any gateway that hears it. NAT takes off-net traffic whatever the
+ * DMR destination (9999999, the id radios were told to use before, included); replies come from the id the radio
+ * sent to, and what a gateway with no id of its own starts comes from IPI. */
+#define RDOF_IPGW_IPI 0xFFFEC3u
 #define RDOF_IPGW_ANY_GATEWAY 9999999u
 
 /* An IPv4 network, host byte order. */
