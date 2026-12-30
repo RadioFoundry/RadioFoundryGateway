@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #if defined(__linux__) || defined(__APPLE__)
@@ -61,6 +62,10 @@ void rdofradio_utc_setup(const rdof_slot_timing_t *t, double rate, bool own_time
     U.own = own_time;
     U.timing = *t;
     U.on = t->utc && rate > 0;
+#ifdef RDOF_SIM
+    if (getenv("RDOF_SIM_NO_GRID")) /* tests: no UTC map, so a site keys on the SDR's own clock */
+        U.on = false;
+#endif
     U.rate = rate;
     U.clock = clock ? *clock : (rdofradio_utc_clock_t){host_utc_ns, host_synced, NULL};
     rdof_slot_gate_init(&U.gate, t);
