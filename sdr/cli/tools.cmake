@@ -220,6 +220,11 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_airms COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_airms.sh
                  $<TARGET_FILE_DIR:rdofradio>)
         set_tests_properties(rdofradio_e2e_t3_airms PROPERTIES TIMEOUT 90)
+        # no RF: a hibernating TSCC: carrier 1 unkeys while it sleeps, an air MS wakes it with BS_Dwn_Act for a call;
+        # on the UTC grid and off it
+        add_test(NAME rdofradio_e2e_t3_hibernate COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hibernate.sh
+                 $<TARGET_FILE_DIR:rdofradio>)
+        set_tests_properties(rdofradio_e2e_t3_hibernate PROPERTIES TIMEOUT 60)
         # no RF: emergency pre-emption on a one-carrier site: the RC cease, the talker stops, the emergency call on TS2
         add_test(NAME rdofradio_e2e_t3_preempt COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_preempt.sh
                  $<TARGET_FILE_DIR:rdofradio>)
@@ -272,6 +277,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
                 add_test(NAME rdofradio_e2e_t3_hat_alone COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_alone.sh
                          $<TARGET_FILE_DIR:rdofradio>)
                 set_tests_properties(rdofradio_e2e_t3_hat_alone PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+                # a hibernating TSCC on the modem: it unkeys asleep, an air MS wakes it, placed anew; the CW ID held
+                add_test(NAME rdofradio_e2e_t3_hat_hibernate COMMAND sh
+                         ${RDOF_CLI}/../../host-tests/e2e_t3_hat_hibernate.sh $<TARGET_FILE_DIR:rdofradio>)
+                set_tests_properties(rdofradio_e2e_t3_hat_hibernate PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
                 # the CW ID: the site paused for each, the modem's CW from idle, the site back on the air
                 add_test(NAME rdofradio_e2e_t3_hat_cwid COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_cwid.sh
                          $<TARGET_FILE_DIR:rdofradio>)

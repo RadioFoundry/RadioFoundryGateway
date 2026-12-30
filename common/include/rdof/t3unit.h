@@ -139,6 +139,22 @@ int rdof_t3unit_at(const rdof_t3unit_t *u, int64_t k);
 int64_t rdof_t3unit_slc(const rdof_t3unit_t *u, int c, int64_t k);
 /* A burst heard on carrier c's inbound under slot k. */
 void rdof_t3unit_rx(rdof_t3unit_t *u, int c, int64_t k, const rdof_burst_t *b, int rssi);
+/* Whether carrier c may be unkeyed now: nothing to send on it in the newest slot run (a TSCC's carrier: the TSCC
+ * hibernates, tier3.md 3.12, and its other slot is idle). While it is down, run the controller on the wall clock
+ * (rdof_t3unit_run) and key the carrier again when this turns false. */
+bool rdof_t3unit_carrier_off(rdof_t3unit_t *u, int c);
+/* Carrier c keying again after it was off, nothing on the air yet (a modem placing its slots anew): the TSCC sends
+ * only Alohas until rdof_t3unit_carrier_keyed. */
+void rdof_t3unit_carrier_keying(rdof_t3unit_t *u, int c);
+/* Carrier c keyed again from slot k after it was off: a TSCC the site woke itself sends its lead of Alohas (360 ms)
+ * from there, however long the front end took to key. Call it before asking for slot k. */
+void rdof_t3unit_carrier_keyed(rdof_t3unit_t *u, int c, int64_t k);
+/* Carrier c off the air, or back (dark false), while its TSCC is awake: a pause or a front end placing its slots. A
+ * TSCC doesn't go to sleep while its carrier is dark, so its Hibernating_Flag notices are heard first. */
+void rdof_t3unit_carrier_dark(rdof_t3unit_t *u, int c, bool dark);
+/* A burst heard on carrier c's inbound while its slot can't be numbered (the carrier down): a good CSBK of the
+ * site's color code wakes a hibernating TSCC. True: it woke. */
+bool rdof_t3unit_rx_wake(rdof_t3unit_t *u, int c, const rdof_burst_t *b);
 /* The site sends packet data (tier3.md 3.16): a data header and its n - 1 blocks (control as MMDVM's DMR_DATA, as the
  * IP gateway builds them; up to RDOF_T3UNIT_DATA_BURSTS) from src (the site's data ID or TSI) to an MS or, group, a
  * talkgroup. The controller asks for a channel (an MS's availability check first) and the packet goes once it is open.

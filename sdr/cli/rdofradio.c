@@ -8944,7 +8944,8 @@ static bool hat_cw_done(double t0)
 static void hat_cwid(double now)
 {
     const rdofradio_t3_cfg_t *t = &t3cfg.t;
-    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s - t->cwid_early_s || !rdofradio_t3_hat_quiet())
+    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s - t->cwid_early_s || !rdofradio_t3_hat_quiet()
+        || !rdofradio_t3_hat_id_wanted())
         return;
     hat_last_id = now;
     rdofradio_t3_hat_pause(true, "the CW ID");
@@ -8952,7 +8953,7 @@ static void hat_cwid(double now)
     bool ok = rdof_modem_dmr_start(&R.client, false) && mm_unkey();
     const double sent = now_s();
     if (ok && rdof_modem_send_cwid_unacked(&R.client, t->cwid) && hat_cw_done(sent))
-        say("tier3: CW ID %s\n", t->cwid), hat_cw_retry = false;
+        say("tier3: CW ID %s\n", t->cwid), hat_cw_retry = false, rdofradio_t3_hat_id_sent();
     else if (retry) /* the second in a row: the usual period on, so a modem that never sends doesn't pause the site */
         say("tier3: CW ID: %s\n", R.client.error), hat_cw_retry = false;
     else {

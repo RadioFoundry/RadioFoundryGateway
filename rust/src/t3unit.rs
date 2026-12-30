@@ -23,10 +23,10 @@ use crate::plan::RdofIdset;
 use crate::t3cfg::{rdof_t3cfg_check, rdof_t3cfg_site};
 use crate::t3pdnet::{NetData, PdNet, HELD, RESULT_DELIVERED, RESULT_NO_RESPONSE, RESULT_UNCONFIRMED};
 use crate::t3rf::{
-    rdof_t3rf_block_burst, rdof_t3rf_burst_block, rdof_t3rf_channel, rdof_t3rf_close, rdof_t3rf_control,
-    rdof_t3rf_data, rdof_t3rf_duplex, rdof_t3rf_gw, rdof_t3rf_init, rdof_t3rf_net, rdof_t3rf_net_end, rdof_t3rf_open,
-    rdof_t3rf_rc, rdof_t3rf_room, rdof_t3rf_rx, rdof_t3rf_slot, rdof_t3rf_split_pump, rdof_t3rf_tick, T3rf,
-    T3rfIo, T3rfSplit, WARMUP,
+    rdof_t3rf_block_burst, rdof_t3rf_burst_block, rdof_t3rf_carrier_busy, rdof_t3rf_channel, rdof_t3rf_close,
+    rdof_t3rf_control, rdof_t3rf_data, rdof_t3rf_duplex, rdof_t3rf_gw, rdof_t3rf_init, rdof_t3rf_net,
+    rdof_t3rf_net_end, rdof_t3rf_open, rdof_t3rf_rc, rdof_t3rf_room, rdof_t3rf_rx, rdof_t3rf_slot,
+    rdof_t3rf_split_pump, rdof_t3rf_tick, T3rf, T3rfIo, T3rfSplit, PDU_OK, WARMUP,
 };
 use crate::t3site::{
     self as t3, Cfg, Event, IdSet, MsPolicy, Neighbor, Policy, Record, Setup, Site, SlotOut, Status, TgPolicy, REV_CALL,
@@ -2716,10 +2716,24 @@ pub unsafe extern "C" fn rdof_t3unit_slot(
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_split_pump(u: *mut Unit, o: *mut T3rfSplit, s: *mut c_void, k_now: i64, now: f64) {
+    if !(*o).keyed && (*(*u).site).hibernation().0 {
+        // down for the TSCC's sleep: woken, only Alohas into the lookahead until the half is on the air again (as a
+        // modem or an SDR from its wake); a half down while the TSCC is awake (aligning, not ready) holds nothing back
+        rdof_t3unit_carrier_keying(u, (*o).carrier);
+    }
     if (*u).k_next <= k_now + 4 {
         rdof_t3unit_run(u, k_now + 4, (*u).now_ms);
     }
+    rev_at(u, k_now + 1, false); // its carrier's state at the next slot: a hibernating TSCC's may unkey
+    let keyups = (*o).keyups;
     rdof_t3rf_split_pump(rf(u), o, s, k_now, 0, now);
+    if (*o).keyups != keyups {
+        // keyed afresh: a woken TSCC's lead from the first slot it sends (scheduled, two inside the half's guard)
+        let first = if (*o).scheduled { k_now + 3 } else { k_now + 1 };
+        rdof_t3unit_carrier_keyed(u, (*o).carrier, first);
+    }
+    // the TSCC's half dark while it isn't keyed (not ready, aligning, or the TSCC asleep): no sleep before it airs
+    rdof_t3unit_carrier_dark(u, (*o).carrier, !(*o).keyed);
     drain(u);
 }
 
@@ -2729,6 +2743,65 @@ unsafe fn rev_at(u: *mut Unit, k: i64, inbound: bool) {
     let o = held(u, k);
     let rev = if o.is_null() { 0 } else { (*o).rev };
     (*rf(u)).rev = rev == REV_CALL || inbound && rev == REV_GRANT;
+    (*rf(u)).asleep = !o.is_null() && (*o).asleep != 0;
+}
+
+/// Whether carrier c may be unkeyed now: nothing to send on it in the newest slot the controller ran (a TSCC's
+/// carrier: the TSCC hibernates, tier3.md 3.12, and its other slot is idle). Its front end keys it again when not.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_off(u: *mut Unit, c: c_int) -> bool {
+    if (*u).k_next <= 0 {
+        return false;
+    }
+    rev_at(u, (*u).k_next - 1, false);
+    !rdof_t3rf_carrier_busy(&*rf(u), c)
+}
+
+/// Carrier c keying again after it was off (rdof_t3unit_carrier_off), nothing on the air yet: the TSCC sends only
+/// Alohas until rdof_t3unit_carrier_keyed.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_keying(u: *mut Unit, c: c_int) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_keying();
+    }
+}
+
+/// Carrier c keyed again from slot k after it was off (rdof_t3unit_carrier_off): a TSCC that the site woke itself
+/// sends its lead of Alohas from there.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_keyed(u: *mut Unit, c: c_int, k: i64) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_keyed(k);
+    }
+}
+
+/// Carrier c off the air, or back (dark false), while its TSCC is awake: a pause or a front end placing its slots. A
+/// TSCC doesn't go to sleep while its carrier is dark, so its Hibernating_Flag notices are heard first.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_dark(u: *mut Unit, c: c_int, dark: bool) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_dark(dark);
+    }
+}
+
+/// A burst heard on carrier c's inbound while its front end can't number its slot (the carrier down): a good CSBK
+/// of ours wakes a hibernating TSCC (a BS_Dwn_Act, 361-4 6.1.1.2, or a random access, 6.2). Nothing else is taken
+/// from it; the MS sends again once it hears the TSCC. True: it woke the TSCC.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_rx_wake(u: *mut Unit, c: c_int, b: *const RdofBurst) -> bool {
+    if c != 0 || !(*u).rf_tscc || b.is_null() {
+        return false;
+    }
+    let (mut dt, mut cc, mut blk) = (0, 0, [0u8; 24]);
+    if rdof_t3rf_burst_block(&(*b).burst, &mut dt, &mut cc, &mut blk) != PDU_OK
+        || cc != (*rf(u)).cc
+        || dt != c_int::from(crate::t3pdu::DT_CSBK)
+    {
+        return false;
+    }
+    let woke = (*(*u).site).wake_heard();
+    drain(u);
+    woke
 }
 
 /// Carrier c's CACH short LC from slot k (k % 4 == 0) as the controller set it, or -1: what an MS on that carrier

@@ -509,8 +509,36 @@ the TSCC sends Gen_Site_Params with the Hibernating_Flag twice, then goes quiet:
 CACH. An MS that heard the flag doesn't hunt for want of C_ALOHA; with something to do it sends BS_Dwn_Act (361-2
 7.1.2.1, table 7.5a; BS address 0: 361-4 doesn't say what a TSCC's is, so the site takes any) on the TSCC's
 inbound. Any good inbound block wakes the TSCC, and so does anything the site has to send (a call from the
-network, a status). The radio layer still keys carrier A while the TSCC is quiet (idle bursts): keying the
-transmitter down and back on the TSCC's slot grid is later work.
+network, a status). Woken by the site itself, the TSCC sends only C_ALOHA for 12 slots (6 blocks, 360 ms) before
+anything else, so MSs frame-sync to the outbound that just appeared (T_SyncWu, 361-1 F.1; as a repeater's key-up
+lead, docs/spec/repeater.md R3.3); woken by an MS, it needs none, as the MS waits for C_ALOHA before its access.
+
+The TSCC doesn't go to sleep while its carrier is off the air (`rdof_t3unit_carrier_dark`: a bench job or CW ID has
+the front end, a modem is set up again, or its slots aren't placed yet): its notices would go unheard, and MSs that
+see the TSCC go quiet without the flag hunt (6.3.3.1 c) and can't wake it. Back on the air, it stays awake
+T_BS_Inactive again, so MSs that lost it meanwhile find it, and then sends the notices.
+
+Each slot's output says whether the TSCC sleeps (`rdof_t3_slot_out_t.asleep`). Carrier A unkeys while it does and
+the carrier's other slot is idle (`rdof_t3unit_carrier_off`), and keys again when the controller has something for
+it:
+
+- **SDR.** The modem lets its key go; the controller and the air MSs run on the wall clock meanwhile. Unkeyed, the modem can't
+  number an inbound slot past its 1 s tail (repeater.md R2.6), so a burst heard then goes to
+  `rdof_t3unit_rx_wake`: a good CSBK of the site's color code wakes the TSCC, and nothing else is taken from it (the
+  MS sends its access again once it hears C_ALOHA). Keyed again, the modem snaps to the slot grid as at the start.
+  Off the grid (no UTC map), the controller runs on from the modem's count at the wall clock's rate and the next
+  key-up carries on from it. With carriers 2 to 4 on the SDR, carrier 1 stays keyed: they hold their keys and count
+  their slots with it, and keyed again alone it would count anew.
+- **Split TX half.** `DMR_START 0` while the carrier sleeps, `DMR_START 1` on wake, as for a payload carrier; the
+  RX half numbers its slots from UTC, keyed or not. The half is dark while it isn't keyed (not yet aligned, or
+  down), and a lead starts at the first slot it sends after its guard.
+- **MMDVM modem.** The site stops writing and sends `DMR_START 0` (polled, the modem would hold its key on its own
+  idle fill); it keeps polling, so the modem stays in DMR and reports what it hears, which goes to the wake check.
+  Awake, a write keys it and the site places its slots anew, up to 2 s alone; the TSCC sends only Alohas meanwhile
+  (`rdof_t3unit_carrier_keying`), and its lead starts once the slots are placed (`rdof_t3unit_carrier_keyed`).
+  [tier3-hat.md](tier3-hat.md) 3.10.
+
+Limits and trade-offs, roaming among them: [tier3-hibernate.md](tier3-hibernate.md).
 
 Not built, and why:
 
@@ -524,7 +552,7 @@ Not built, and why:
 - TSCCAS (6.1.1.3): its content is USBD polling, which belongs to the data services (with LIP). C_ALOHA's TSCCAS
   flag stays 0.
 - A withdraw that drops the carrier: `withdraw` stops the TSCC's PDUs and short LC but keys idle bursts (each TX
-  path, SDR, modem and split half, takes the TSCC carrier as always on). An MS hunting then dwells on a carrier with
+  path, SDR, modem and split half, takes the TSCC carrier as on unless the TSCC hibernates). An MS hunting then dwells on a carrier with
   no TSCC, as on air on 2026-11-14 (it moved on after a dwell), where a failed site would leave nothing.
 - A CW ID (`cwid`, a site on an MMDVM modem): the carrier stops for each ID, at a time with no call on the site
   ([tier3-hat.md](tier3-hat.md) 3.9). A site on the SDR sends none.
@@ -2504,7 +2532,8 @@ In the network services' own repository (with the router, the Python library and
   T_Awake (2 s) after a PDU to it; mass re-registration: registers at a random time in the Reg_Window, ignores
   repeats inside it, a Reg_Window 0 cancels; counts the C_BCASTs it hears by type.
 - C_MOVE: an idle MS it applies to moves to that channel's LCN 0 (one in its list); a TSCC that said it
-  hibernates: no hunting, and BS_Dwn_Act when it has something to do.
+  hibernates: no hunting, and BS_Dwn_Act every 600 ms when it has something to do; after 5 with no C_ALOHA back
+  (out of range, or gone) it hunts as for any TSCC gone quiet.
 - full-duplex calls (`RDOF_T3MS_DO_DUPLEX`): follows a PV_GRANT_DX to it, transmits in offset timing
   (`rdof_t3ms_tx_t.offset`), both parties talk (the called MS 2 s), the caller disconnects; `set_no_duplex` answers
   the radio check C_NACKU(MS_Duplex_Not_Supported). `RDOF_T3MS_F_BROADCAST` makes a group call a broadcast call;

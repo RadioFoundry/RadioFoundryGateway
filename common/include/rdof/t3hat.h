@@ -176,6 +176,8 @@ void rdof_t3hatsim_left_keyed(rdof_t3hatsim_t *s, double now);
 void rdof_t3hatsim_dead(rdof_t3hatsim_t *s);
 /* The next n SEND_CWIDs lost on the way: no reply, no CW. */
 void rdof_t3hatsim_cw_lost(rdof_t3hatsim_t *s, uint32_t n);
+/* Tests: the timeslot (1 or 2) it tags what it hears with while unkeyed (1 by default). */
+void rdof_t3hatsim_idle_tag(rdof_t3hatsim_t *s, int slot);
 /* Started over: off the air at once, no bursts taken until it is set up again. */
 void rdof_t3hatsim_restart(rdof_t3hatsim_t *s);
 /* Its clock to now. */
