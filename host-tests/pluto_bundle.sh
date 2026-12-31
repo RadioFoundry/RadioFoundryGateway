@@ -36,9 +36,11 @@ fresh() {
     : > $R/mnt/jffs2/rdof/flags
     : > $R/ran
 }
-# image $1 in place $2 (flash or sd) with sequence number $3
+# image $1 in place $2 (flash, sd or ram) with sequence number $3
+place() { case $1 in flash) P=$R/mnt/jffs2/rdof ;; ram) P=$R/tmp/rdof/ram ;; *) P=$R/sd/rdof ;; esac; }
 have() {
-    case $2 in flash) P=$R/mnt/jffs2/rdof ;; *) P=$R/sd/rdof ;; esac
+    place $2
+    mkdir -p $P
     cp $W/$1.xz $P/rdofradio.xz
     echo $3 > $P/seq
 }
@@ -47,9 +49,9 @@ ota() { act $1 "cp $W/$2.xz $R/tmp/rdof/rdofradio.ota"; }
 stop() { act $1 "touch $R/mnt/jffs2/rdof/disabled"; }
 # run.sh until a program stops it: $1 KB of room in the flash (1000), $2 the SD card's partition (a directory)
 run() { RDOF_RUN_ROOT=$R RDOF_RUN_SD=${2:-$R/sd} RDOF_RUN_PAUSE=0 RDOF_RUN_ROOM_KB=${1:-1000} sh $B/run.sh; }
-ran() { [ "$(tr '\n' ' ' < $R/ran)" = "$2 " ] || no "$1: ran $(tr '\n' ' ' < $R/ran), not $2"; }
+ran() { [ "$(tr '\n' ' ' < $R/ran)" = "${2:+$2 }" ] || no "$1: ran $(tr '\n' ' ' < $R/ran), not $2"; }
 is() { # place $2 holds program $3 with sequence number $4
-    case $2 in flash) P=$R/mnt/jffs2/rdof ;; *) P=$R/sd/rdof ;; esac
+    place $2
     if [ -z "$3" ]; then
         [ -f $P/rdofradio.xz ] && no "$1: $2 still holds a program"
         return 0
@@ -90,6 +92,27 @@ grep -q "put back" $R/tmp/rdof/log || no "rollsd: not in the log"
 # in the flash, while the SD card's ran: the SD card's goes in the flash
 fresh rollflash; have A flash 1; have B sd 2; ota 1 C; act 2 "RC=1"; stop 3; run; ran rollflash "B C B"
 is rollflash flash B 3; is rollflash sd B 2
+# RAM (install.sh --ram): the newest runs, wherever it is
+fresh ramnew; have A flash 1; have B ram 2; stop 1; run; ran ramnew B
+grep -q "from RAM" $R/tmp/rdof/log || no "ramnew: not in the log"
+fresh ramold; have A flash 3; have B sd 1; have C ram 2; stop 1; run; ran ramold A
+fresh ramsd; have A flash 1; have B sd 3; have C ram 2; stop 1; run; ran ramsd B
+# RAM gone (a reboot) with nothing in the flash: run.sh stops
+fresh ramboot; run 1000 $R/nosd; ran ramboot ""
+# an update that fits nowhere, while RAM's runs: in RAM; the flash keeps its own
+fresh ramota; have A flash 1; have B ram 2; ota 1 C; stop 2; run 0 $R/nosd; ran ramota "B C"
+is ramota ram C 3; is ramota flash A 1
+grep -q "until the next reboot" $R/tmp/rdof/log || no "ramota: not in the log"
+# one that fits the flash goes there, numbered past RAM's, and runs
+fresh ramfits; have A flash 1; have B ram 2; ota 1 C; stop 2; run 1000 $R/nosd; ran ramfits "B C"
+is ramfits flash C 3; is ramfits ram B 2
+# the update in RAM ends in error at once: the one before goes back there
+fresh ramroll; have A flash 1; have B ram 2; ota 1 C; act 2 "RC=1"; stop 3; run 0 $R/nosd; ran ramroll "B C B"
+is ramroll ram B 3
+# an update that fits nowhere while the flash's runs: not in RAM (that's install.sh --ram's choice)
+fresh noram; have A flash 1; ota 1 C; stop 2; run 0 $R/nosd; ran noram "A A"; is noram ram ""
+grep -q "install.sh --ram" $R/tmp/rdof/log || no "noram: not in the log"
+
 # install.sh's partition plan: the Pluto's card (labeled 128 MB, says 3.76 GiB; boot partition 242 + 244238 sectors)
 mbr() { # entry 1: FAT32 LBA at $1, $2 sectors
     printf '\200\003\066\000\014\067\050\017' > $W/mbr

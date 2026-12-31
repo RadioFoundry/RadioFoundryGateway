@@ -48,7 +48,7 @@ time.
 |---|---|---|
 | Firmware | `CONFIG_RDOF_WEB_LANGS` | `all` |
 | Host tools | CMake `RDOF_WEB_LANGS` | `all` |
-| PlutoSDR (`tools/pluto/build.sh`) | `RDOF_PLUTO_LANGS` | `none`: its flash is nearly full |
+| PlutoSDR (`tools/pluto/build.sh`) | `RDOF_PLUTO_LANGS` | `none` in the flash build, for room; `all` in the full one |
 
 The value is `all`, `none` or codes (`"zh es"`). An image with no pack has the English page as it is, with no picker,
 and builds without Python.

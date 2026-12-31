@@ -1,10 +1,10 @@
 name: Release
 
 # A tag v1.2.3: the rdofradio packages (amd64, arm64, armhf), each installed and run on every release it's for, the
-# PlutoSDR bundle (tools/pluto) and the W12 firmware (a full image for USB at 0x0, an app image for /api/ota), on the
-# GitHub release, and the apt repository at apt.radiofoundry.org (tools/deb/README.md) with this release's and the
-# two before it. A pull request that changes the packaging: the packages built and tested, the bundle and the firmware
-# built; nothing published.
+# PlutoSDR bundles (tools/pluto: the flash build and the full one) and the W12 firmware (a full image for USB at 0x0,
+# an app image for /api/ota), on the GitHub release, and the apt repository at apt.radiofoundry.org
+# (tools/deb/README.md) with this release's and the two before it. A pull request that changes the packaging: the
+# packages built and tested, the bundles and the firmware built; nothing published.
 #
 # Secrets: APT_SIGNING_KEY (the repository's private key, ASCII armored), CLOUDFLARE_API_TOKEN (Cloudflare Pages:
 # Edit) and CLOUDFLARE_ACCOUNT_ID. Without them a release still gets its packages; the repository isn't published.
@@ -42,17 +42,21 @@ jobs:
           path: build/deb/out/*.deb
 
   pluto:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [flash, full]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - name: Build (it fails on a program too big for the Pluto's flash)
-        run: tools/pluto/build.sh
+      - name: Build (it fails on a program too big for the Pluto's flash, or the full one for its SD card partition)
+        run: tools/pluto/build.sh ${{ matrix.kind }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: pluto
-          path: build/pluto/rdof-pluto-bundle-*.tar.gz
+          name: pluto-${{ matrix.kind }}
+          path: build/pluto/rdof-pluto*-bundle-*.tar.gz
 
   firmware:
     runs-on: ubuntu-24.04
@@ -97,7 +101,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
-      contents: write   # the GitHub release, its packages, the Pluto bundle and the W12 firmware
+      contents: write   # the GitHub release, its packages, the Pluto bundles and the W12 firmware
     env:
       GH_TOKEN: ${{ github.token }}
       HAVE_KEY: ${{ secrets.APT_SIGNING_KEY != '' }}
@@ -111,7 +115,8 @@ jobs:
           path: debs
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: pluto
+          pattern: pluto-*
+          merge-multiple: true
           path: pluto
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

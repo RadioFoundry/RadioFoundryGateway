@@ -1931,12 +1931,10 @@ Closing the connection stops the plan after the capture in progress; the receive
 The build: `RDOF_MEAS` (CMake; `full` by default) picks the analyses. `full` has them all (Rust feature `meas_full`).
 `basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). `full`
 also has the specialized ops, which a test bench needs and a user's gateway doesn't: the `p25` signal mode (section
-14.6), `fsk4`'s `air` on a modem and the `site` op (section 14.13). The
-analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pluto's image takes `RDOF_PLUTO_MEAS`
-(`tools/pluto/build.sh`, `off` by default): `basic` adds 12 KB of xz and `full` 19 KB. With the simulators out
-(2026-11-30), a `basic` image fits the 605 KiB the Pluto's flash holds, with 2 KB to spare; a `full` one is 5 KB past
-it (a full image there left 68 KB free, and the next write failed), so it runs from RAM. The host test is
-`measure_e2e` (`host-tests/test_measure.py`).
+14.6), `fsk4`'s `air` on a modem and the `site` op (section 14.13). The analyses are in `rust/src/meas.rs` (C API
+`sdr/include/rdof/sdr/meas.h`). The Pluto's flash build has no bench at all (`RDOF_PLUTO_BENCH`); its full build
+(`tools/pluto/build.sh full`, run from the SD card or RAM) has the `full` measure op. The host test is `measure_e2e`
+(`host-tests/test_measure.py`).
 
 ### 14.13 Site: a test site in place of the settings
 

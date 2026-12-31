@@ -1620,18 +1620,28 @@ PlutoSDR's firmware has libiio and libad9361, so a build for its ARM runs on a s
 (on ADI's firmware) with nothing installed. `ip:192.168.2.1` or `usb:` reach a Pluto from a host. Setting one up
 step by step: [plutosdr.md](plutosdr.md).
 
-**Build:** `tools/pluto/build.sh` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older than the
-firmware's, against ADI's v0.38 sysroot. It writes `build/pluto/rdof-pluto.tar.gz` (`rdofradio`, `rdofsdr`,
-`rdofchz`; they need only libiio, libad9361 and libc) and `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` (the
-installer, below; each GitHub release has it too). It fails when `rdofradio.xz` is over 605 KiB, the most the
-installer puts in the Pluto's settings flash: `run.sh` wants 80 KB left after the program, since jffs2 refuses writes
-once less than an erase block (64 KB) is free past them (2026-11-29: an image that left 68 KB failed half-installed).
-A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make room, the Pluto build leaves out the
-no-RF test simulators (`--sim-sdr`, `--sim-ext`, `--mmdvm sim-hat`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them),
-the trunked site on an MMDVM modem with no SDR (CMake `RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE=ON` keeps it) and the
-bench's measure op (`RDOF_PLUTO_MEAS`). A site on a modem with the Pluto's receiver hearing its carrier runs. It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
-(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off. The page is in English only:
-`RDOF_PLUTO_LANGS="zh"` adds a language ([translating.md](translating.md)).
+**Build:** `tools/pluto/build.sh [flash|full]` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older
+than the firmware's, against ADI's v0.38 sysroot. The programs need only libiio, libad9361 and libc. Two builds, each
+with its installer (below); each GitHub release has both bundles:
+
+| Build | Writes | What's in it | `rdofradio.xz` |
+|---|---|---|---|
+| `flash` (the default) | `build/pluto/rdof-pluto.tar.gz` (`rdofradio`, `rdofsdr`, `rdofchz`), `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` | the repeater, the transceiver and the trunked site, the web page in English, MQTT | 531 KB, at most 605 KiB |
+| `full` | `build/pluto/full/rdof-pluto-full.tar.gz`, `build/pluto/rdof-pluto-full-bundle-VERSION.tar.gz` | that, and the bench (`--bench`), the full measure op, the simulators, the trunked site on an MMDVM modem alone and every web language | 762 KB, at most 1.8 MB |
+
+- **flash:** fails when `rdofradio.xz` is over 605 KiB, the most the installer puts in the Pluto's settings flash:
+  `run.sh` wants 80 KB left after the program, since jffs2 refuses writes once less than an erase block (64 KB) is
+  free past them (an image that left 68 KB failed half-installed).
+- **full:** runs from the SD card's RDOF partition or from RAM (`install.sh --ram`). Its limit leaves room on the
+  smallest partition (4 MiB) for an update beside the program it replaces.
+- What the flash build leaves out, each its own switch: the bench's line protocol (CMake `RDOF_BENCH`,
+  `RDOF_PLUTO_BENCH`; `--bench` is then ignored, so an old `flags` still starts), most of the difference; the
+  simulators for tests (`--sim-sdr`, `--sim-ext`, `--sim-air`, `--air-ms`, `--mmdvm sim-hat`: `RDOF_SIM`,
+  `RDOF_PLUTO_SIM`); the trunked site on an MMDVM modem with no SDR (`RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE`); the
+  measure op (`RDOF_PLUTO_MEAS`); the page's languages (`RDOF_PLUTO_LANGS`, [translating.md](translating.md)). A
+  site on a modem with the Pluto's receiver hearing its carrier runs. Both keep the web page (`RDOF_PLUTO_WEB`) and
+  the trunked site (`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
+- Leaving the bench out took the flash build from 671 KB to 531 KB of xz; LTO for the C made it 1 KB bigger.
 
 **Run** from `/tmp` (RAM):
 
@@ -1678,17 +1688,19 @@ starts `rdofradio` again 5 s after it exits.
   puts the old one back if the new one ends in error within 30 s.
 - **The SD card:** a program too big for the flash goes in `rdof/` on the card's `RDOF` partition. `install.sh` makes
   it once, after the boot partition, which isn't touched (it reads a write back first, to catch a fake card).
-  `run.sh` mounts it read-only and runs the newer of the two places' programs, by a sequence number beside each
+  `run.sh` mounts it read-only and runs the newest of the places' programs, by a sequence number beside each
   (`host-tests/pluto_bundle.sh`). The tested Pluto+'s card fails the check: labeled 128 MB, it says 3.76 GiB, and past
   121 MiB keeps writes only at the front of each MiB (2026-11-15). There a program too big for the flash runs from RAM
   until a genuine card goes in. Bulk reads of that card while rdofradio ran rebooted the Pluto twice.
+- **RAM:** `install.sh --ram` puts the program in `/tmp/rdof/ram`: it runs until the next reboot, which starts the
+  one installed in the flash or on the SD card (the newest by sequence number). The settings and `run.sh` still go
+  in the flash. An update from the page while it runs from RAM goes in RAM when it fits neither the flash nor a card.
+  The way to run the full build on a Pluto with no SD card.
 - **Size:** the flash (`mtd2`, jffs2, 896 KB) holds the program and the settings, about 690 KB of program at most.
-  The bundle's program is xz (`xz -9e --check=crc32`, `lc=2,lp=2` for ARM code; no BCJ filter, which busybox's
-  `unxz` can't decode), with its Rust at opt-level "z": 616 KB with the web page, Tier III, BrandMeister and the
-  bench's `iq` and multi-carrier transmit (2026-11-23). `gzip -9` gave 746 KB for an older build without
-  BrandMeister. Keep about 70 KB of the flash free: near 60 KB jffs2 refuses small writes (settings,
-  `netclock.state`). A bundle from before xz installed `rdofradio.gz`; `install.sh` replaces it, and `run.sh` runs
-  either.
+  The bundle's program is xz (`xz -9e --check=crc32`, `lc=3,lp=1,pb=1` for Thumb-2; no BCJ filter, which busybox's
+  `unxz` can't decode), with its Rust at opt-level "z": the flash build 531 KB, the full one 762 KB. Keep about 70 KB
+  of the flash free: near 60 KB jffs2 refuses small writes (settings, `netclock.state`). A bundle from before xz
+  installed `rdofradio.gz`; `install.sh` replaces it, and `run.sh` runs either.
 - The Pluto makes a new ssh host key at every boot, so the script doesn't check it.
 - At `--tx-gain 0` (the default) the start's calibration pulse isn't heard, so the outbound slot timing isn't
   measured.

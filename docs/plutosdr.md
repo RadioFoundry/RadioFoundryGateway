@@ -14,14 +14,22 @@ A Pluto on a PC's USB, driven from the PC, is the host tools' job instead: [linu
 
 ## 1. Get the bundle
 
-Each release has the installer, `rdof-pluto-bundle-VERSION.tar.gz`: download it from
-<https://github.com/RadioFoundry/RadioFoundryGateway/releases/latest> and go on with section 3. To try it from RAM
-first (section 2), the bundle's `rdofradio.xz` is the program: `xz -d` it.
+Each release has two installers. Download one from
+<https://github.com/RadioFoundry/RadioFoundryGateway/releases/latest> and go on with section 3:
 
-Or build it, on an x86_64 machine with Docker:
+| Bundle | Fits | Has |
+|---|---|---|
+| `rdof-pluto-bundle-VERSION.tar.gz` | the Pluto's own flash: any Pluto | the repeater, the transceiver and the Tier III site, with the web page (in English) and MQTT |
+| `rdof-pluto-full-bundle-VERSION.tar.gz` | an SD card, or RAM until the next reboot | all of that, and the SDR bench (`--bench`), the test simulators, the Tier III site on an MMDVM modem alone and the web page's other languages |
+
+Most people want the first. To try it from RAM first (section 2), the bundle's `rdofradio.xz` is the program: `xz -d`
+it.
+
+Or build them, on an x86_64 machine with Docker:
 
 ```sh
-tools/pluto/build.sh
+tools/pluto/build.sh          # the flash build
+tools/pluto/build.sh full     # the full build
 ```
 
 It builds in a Debian 9 container against ADI's v0.38 sysroot, and writes:
@@ -30,9 +38,10 @@ It builds in a Debian 9 container against ADI's v0.38 sysroot, and writes:
 |---|---|
 | `build/pluto/rdof-pluto.tar.gz` | `rdofradio`, `rdofsdr`, `rdofchz`, to try from `/tmp` |
 | `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` | the installer: `rdofradio.xz`, `install.sh`, `run.sh`, the example settings and flags, the FPGA bitstreams |
+| `build/pluto/full/rdof-pluto-full.tar.gz`, `build/pluto/rdof-pluto-full-bundle-VERSION.tar.gz` | the same, from the full build |
 
 The programs need only libiio, libad9361 and libc. MQTT is linked in, without TLS. The Rust modules and the trunked
-site are in.
+site are in both.
 
 ## 2. Try it from RAM
 
@@ -58,13 +67,19 @@ Then open `http://192.168.2.1:8080/`. **It transmits whenever it hears a call: u
 
 ## 3. Install
 
-The bundle puts `rdofradio` in the Pluto's flash and starts it at every boot. From a computer the Pluto is plugged
-into, with the bundle from a release (or `build/pluto/` after a build):
+The bundle puts `rdofradio` on the Pluto and starts it at every boot. From a computer the Pluto is plugged into, with
+the bundle from a release (or `build/pluto/` after a build):
 
 ```sh
 tar -xzf rdof-pluto-bundle-VERSION.tar.gz && cd rdof-pluto-bundle-VERSION
 ./install.sh --config my.json      # or --example: config.example.json, a repeater with the parrot
 ```
+
+- **The flash bundle** goes in the Pluto's flash.
+- **The full bundle** is too big for the flash: it goes on the SD card, on a partition `install.sh` makes once after
+  the boot partition ([the bundle's README](../tools/pluto/bundle/README.md)). With no SD card, `./install.sh --ram`
+  runs it from RAM until the next reboot, which starts the one installed before.
+- `--ram` works with either bundle: a way to try a version without replacing the one installed.
 
 - `my.json` is a settings file with an `iio` device ([settings.md](settings.md); start from `config.example.json` or
   `config/examples/standalone-pluto-duplex.json`). `install.sh` checks it on the Pluto before it installs anything.
@@ -105,7 +120,8 @@ runs anyway.
 - `run.sh` checks the new one runs, puts it in flash in place of the old, and puts the old one back if the new one
   fails within 30 s.
 - A program too big for the flash goes on the SD card, on a partition `install.sh` makes once after the boot
-  partition: [the bundle's README](../tools/pluto/bundle/README.md).
+  partition: [the bundle's README](../tools/pluto/bundle/README.md). Running from RAM (`install.sh --ram`), an
+  update that fits neither stays in RAM until the next reboot.
 - `./install.sh` with no options upgrades too: it keeps the settings and flags, and also updates `run.sh` and
   `VERSION`. An update from the page doesn't.
 - `./install.sh --uninstall` removes it.

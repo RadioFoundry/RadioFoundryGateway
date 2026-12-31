@@ -9,12 +9,14 @@
 # The program is kept in flash as rdofradio.xz (xz, the bundle's: about 15 % smaller than gzip) or rdofradio.gz (an
 # install from before the bundle used xz, or an update sent gzipped or as an ELF). A program too big for the flash
 # goes on the SD card instead, in rdof/ on its RDOF partition (install.sh makes it after the boot partition, which is
-# never touched): mounted read-only at /tmp/rdof/sd, read-write only while an image is written. Each place has a
-# sequence number (seq beside the image): the newest image runs, the other is the fallback when it won't unpack.
+# never touched): mounted read-only at /tmp/rdof/sd, read-write only while an image is written. install.sh --ram puts
+# one in /tmp/rdof/ram instead, which a reboot clears. Each place has a sequence number (seq beside the image): the
+# newest image runs, the others are the fallbacks when it won't unpack.
 # The web page's update (POST /api/ota) leaves the new program in /tmp/rdof/rdofradio.ota (xz, gzip, or an ELF) and
-# rdofradio stops: it's checked, put in the flash if it fits there, else on the SD card, and started. The flash has
-# no room for two (about 900 KB in all), so the one it replaces stays in RAM until the next boot: a new one that ends
-# in error within 30 s of its first start is put back where the new one went.
+# rdofradio stops: it's checked, put in the flash if it fits there, else on the SD card, else in RAM when the one
+# running came from RAM, and started. The flash has no room for two (about 900 KB in all), so the one it replaces
+# stays in RAM until the next boot: a new one that ends in error within 30 s of its first start is put back where the
+# new one went.
 # RDOF_RUN_ROOT, RDOF_RUN_SD, RDOF_RUN_ROOM_KB and RDOF_RUN_PAUSE are for the host test (host-tests/pluto_bundle.sh).
 #
 # A radio on the Pluto's USB (an OTG adapter puts the port in host mode): the stock kernel has no cdc_acm, so a USB
@@ -41,6 +43,7 @@ fi
 D=${RDOF_RUN_ROOT:-}/mnt/jffs2/rdof
 T=${RDOF_RUN_ROOT:-}/tmp/rdof
 S=${RDOF_RUN_SD:-$T/sd}
+M=$T/ram
 say() { echo "== $* $(date)" >> $T/log; }
 up() { cut -d. -f1 /proc/uptime 2> /dev/null || date +%s; }
 magic() { head -c 2 "$1" | od -An -tx1 | tr -d ' \n'; }
@@ -75,12 +78,21 @@ sd_ok() { [ -n "${RDOF_RUN_SD:-}" ] && [ -d $S ] || grep -q " $S " /proc/mounts 
 img_in() { for E in xz gz; do [ -f $1/rdofradio.$E ] && { echo $1/rdofradio.$E; return 0; }; done; return 1; }
 seq_of() { N=$(tr -cd 0-9 2> /dev/null < $1/seq); echo ${N:-0}; }
 places() {
-    if sd_ok && img_in $S/rdof > /dev/null && [ $(seq_of $S/rdof) -gt $(seq_of $D) ]; then echo $S/rdof $D
-    elif sd_ok; then echo $D $S/rdof
-    else echo $D
-    fi
+    L=$D
+    sd_ok && L="$L $S/rdof"
+    img_in $M > /dev/null && L="$L $M"
+    while [ -n "$L" ]; do # the highest number first; a tie keeps the order above
+        B= BN=-1
+        for P in $L; do N=$(seq_of $P); [ $N -gt $BN ] && B=$P BN=$N; done
+        echo $B
+        L=$(for P in $L; do [ $P != $B ] && echo $P; done)
+    done
 }
-newest_seq() { A=$(seq_of $D); B=0; sd_ok && B=$(seq_of $S/rdof); [ $A -gt $B ] && echo $A || echo $B; }
+newest_seq() {
+    N=0
+    for P in $D $(sd_ok && echo $S/rdof) $M; do [ $(seq_of $P) -gt $N ] && N=$(seq_of $P); done
+    echo $N
+}
 # room for image $1 in the flash, the image there freed, with 80 KB left: jffs2 writes nothing more once less than
 # an erase block (64 KB) is free past what it writes (2026-11-29: at 68 KB free, run.sh's 9 KB failed half-written,
 # and busybox cp left it cut short), and run.sh, VERSION and the settings are written after the program
@@ -94,7 +106,7 @@ fits() {
 put() {
     E=${1##*.}
     [ $2 = $D ] && rm -f $D/rdofradio.gz $D/rdofradio.xz
-    if [ $2 != $D ]; then sd_rw || return 1; fi
+    if [ $2 = $S/rdof ]; then sd_rw || return 1; fi
     mkdir -p $2
     if cp "$1" $2/rdofradio.tmp && sync && mv $2/rdofradio.tmp $2/rdofradio.$E; then
         rm -f $2/rdofradio.$([ $E = xz ] && echo gz || echo xz)
@@ -104,13 +116,14 @@ put() {
         rm -f $2/rdofradio.tmp $2/rdofradio.$E
         R=1
     fi
-    if [ $2 = $D ]; then sync; else sd_ro; fi
+    if [ $2 = $D ]; then sync; elif [ $2 = $S/rdof ]; then sd_ro; fi
     return $R
 }
 
 # no image in place $1
 drop() {
     if [ $1 = $D ]; then rm -f $D/rdofradio.gz $D/rdofradio.xz; sync
+    elif [ $1 = $M ]; then rm -f $M/rdofradio.gz $M/rdofradio.xz
     elif sd_rw; then rm -f $1/rdofradio.gz $1/rdofradio.xz; sd_ro
     fi
 }
@@ -141,13 +154,16 @@ take_update() {
             F=$(ls $T/flash.xz $T/flash.gz 2> /dev/null | head -n 1)
             [ -n "$F" ] && ! img_in $D > /dev/null && put $F $D $(seq_of $D)
             sd_ok && put $N $S/rdof $Q && W=$S/rdof
+            # neither, while the one running came from RAM (install.sh --ram): in RAM too
+            [ -z "$W" ] && [ "${P%/*}" = $M ] && put $N $M $Q && W=$M
         fi
         rm -f $T/flash.gz $T/flash.xz
         if [ -n "$W" ]; then
             echo $W > $T/fresh
-            say "updated: in $W"
+            say "updated: in $W$([ $W = $M ] && echo " (RAM: until the next reboot)")"
         else
-            say "update failed: no room in $D and no SD card partition (RDOF); the program as it was"
+            say "update failed: no room in $D and no SD card partition (RDOF); the program as it was." \
+                "install.sh --ram runs it from RAM"
         fi
     fi
     rm -f $T/new.gz $T/new.xz $T/new
@@ -170,6 +186,7 @@ while [ ! -f $D/disabled ]; do
     [ -n "$F" ] && chmod 755 $T/rdofradio && echo $F > $T/from || exit 1
     [ -f $T/log ] && [ "$(wc -c < $T/log)" -gt 1000000 ] && mv $T/log $T/log.1
     say start
+    [ "${F%/*}" = $M ] && say "from RAM ($M): a reboot starts the one in the flash or on the SD card"
     t0=$(up)
     $T/rdofradio --iio local: --allow-tx --config $D/config.json --last-exit $T/last_exit --ota $T/rdofradio.ota \
         $(cat $D/flags) >> $T/log 2>&1

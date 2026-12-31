@@ -11,13 +11,17 @@
 # runs without it.
 # A program too big for the flash (the trunked site's) goes on the SD card: install.sh makes a partition for it,
 # labeled RDOF, once, in the free space after the boot partition (the MBR gets a second entry; the boot partition and
-# its files aren't touched; the MBR as it was is kept in /mnt/jffs2/rdof/sd-mbr.orig). run.sh runs the newer of the
-# two places' programs (run.sh's top).
+# its files aren't touched; the MBR as it was is kept in /mnt/jffs2/rdof/sd-mbr.orig). run.sh runs the newest of the
+# places' programs (run.sh's top).
+# Two bundles: rdof-pluto-bundle (fits the flash) and rdof-pluto-full-bundle (everything: the SD card, or RAM).
+# --ram puts the program in RAM, /tmp/rdof/ram, and leaves the flash's and the SD card's as they are: it runs until
+# the next reboot, which starts the one installed before (no SD card needed; the settings and flags stay in flash).
 #
 # From a computer the Pluto is plugged into (asks for the Pluto's root password, "analog" as it comes):
 #   ./install.sh [--host root@192.168.2.1] --config my.json     first install, with your settings
 #   ./install.sh --example                                         first install, with config.example.json
 #   ./install.sh                                                   upgrade: keeps the settings and flags there
+#   ./install.sh --ram [--config my.json]                         run this bundle's program from RAM until a reboot
 #   ./install.sh --uninstall
 # On the Pluto itself: the same, with --here.
 #
@@ -30,6 +34,7 @@ HERE=0
 CONFIG=
 EXAMPLE=0
 UNINSTALL=0
+RAM=0
 SDTEST=
 ARGS=
 while [ $# -gt 0 ]; do
@@ -39,6 +44,7 @@ while [ $# -gt 0 ]; do
     --config) CONFIG=$2; shift ;;
     --example) EXAMPLE=1; ARGS="$ARGS --example" ;;
     --uninstall) UNINSTALL=1; ARGS="$ARGS --uninstall" ;;
+    --ram) RAM=1; ARGS="$ARGS --ram" ;;
     --sd-test) SDTEST="$2 $3"; shift 2 ;; # the host test: the plan for MBR file $2 on a disk of $3 sectors
     *) echo "install.sh: unknown $1 (see the top of the file)" >&2; exit 2 ;;
     esac
@@ -115,6 +121,7 @@ stop() {
 
 if [ $UNINSTALL = 1 ]; then
     stop
+    rm -rf /tmp/rdof/ram
     # the program on the SD card goes too; its partition stays
     RDOF_RUN_LIB=1 . ./run.sh
     if sd_mount && sd_rw; then rm -rf $S/rdof; sd_ro; fi
@@ -242,17 +249,19 @@ start() {
 # and putting the program in place
 stop
 RDOF_RUN_LIB=1 . ./run.sh
-sdpart
+[ $RAM = 1 ] || sdpart
 mkdir -p $D /tmp/rdof
-# the program: in the flash if it fits, else on the SD card's RDOF partition; the newer runs (run.sh). No room in
-# either: the one there starts again
+# the program: in RAM with --ram, else in the flash if it fits, else on the SD card's RDOF partition; the newest runs
+# (run.sh). No room in either: the one there starts again
 sd_mount || true
 Q=$(($(newest_seq) + 1))
-if fits rdofradio.xz; then TO=$D
+if [ $RAM = 1 ]; then TO=$M
+elif fits rdofradio.xz; then TO=$D
 elif sd_ok; then TO=$S/rdof
 else
     echo "no room for the program in $D ($(df -k $D | awk 'NR == 2 {print $4}') KB free), and no SD card" \
-        "partition (RDOF): nothing changed" >&2
+        "partition (RDOF): nothing changed. Install the flash bundle (rdof-pluto-bundle), add an SD card, or run" \
+        "this one from RAM until the next reboot (--ram)" >&2
     [ -x $D/run.sh ] && [ -f $D/config.json ] && start
     exit 1
 fi
@@ -262,7 +271,8 @@ if ! put rdofradio.xz $TO $Q; then
     exit 1
 fi
 echo "the program: in $TO"
-cp run.sh VERSION $D/
+cp run.sh $D/
+[ $RAM = 1 ] || cp VERSION $D/ # VERSION: the program a boot starts
 chmod 755 $D/run.sh
 [ -n "$NEW" ] && cp "$NEW" $D/config.json
 [ -f $D/flags ] || cp flags.example $D/flags
@@ -277,5 +287,12 @@ if ! { [ -f $A ] && grep -qF "$LINE" $A; }; then
 fi
 sync
 start
-echo "installed $(cat $D/VERSION): settings $D/config.json, flags $D/flags, log /tmp/rdof/log;"
+if [ $RAM = 1 ]; then
+    if img_in $D > /dev/null || { sd_ok && img_in $S/rdof > /dev/null; }; then
+        echo "in RAM until the next reboot, which starts $(cat $D/VERSION 2> /dev/null || echo "the one installed before")"
+    else
+        echo "in RAM until the next reboot; nothing is installed to start after it (install a bundle without --ram)"
+    fi
+fi
+echo "installed $(cat VERSION): settings $D/config.json, flags $D/flags, log /tmp/rdof/log;"
 echo "the web page at$(ip -4 -o addr show 2> /dev/null | awk '$2 != "lo" {sub("/.*", "", $4); printf "%s http://%s:8080/", s, $4; s = ","}')"
