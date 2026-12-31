@@ -936,8 +936,8 @@ static esp_err_t pll_ring_end(pll_ring_t *r)
  * lr2021_iq_transmit would drop it once ready past its time. */
 #define TX_PREP_US 5500
 #define TX_LATE_US 3200
-/* a continuous source's: its run took 3.5-3.7 ms to a filled FIFO and its turn came up to 2 ms past TX_PREP_US, so
- * one built under 3.6 ms before its time was late, a long one's first 2-4 tries 21 ms apart (R3.68) */
+/* a continuous source's: its long run took 3.5-3.7 ms to a filled FIFO and its turn came up to 2 ms past TX_PREP_US,
+ * so one built under 3.6 ms before its time was late, its first 2-4 tries 21 ms apart (R3.68) */
 #define TX_PREP_SLOW_US 7000
 #define TX_LATE_SLOW_US 3900
 #define TX_HOLD_US 300000 /* the anchor held this long after a run */
@@ -1702,7 +1702,7 @@ static bool tx_service(void)
     const rdof_fe_tx_source_t *src = tx.src;
     const bool cont = src && src->continuous && src->continuous(src->ctx);
     const int64_t look = cont ? TX_LOOK_SLOW : TX_LOOK;
-    const int64_t prep = cont ? TX_PREP_SLOW_US : TX_PREP_US, late = cont ? TX_LATE_SLOW_US : TX_LATE_US;
+    const int64_t prep = cont ? TX_PREP_SLOW_US : TX_PREP_US;
     const bool near = cont && tx.key >= 0 && tx_at_us(tx.key) - now <= prep + 2000;
     for (int64_t was = -1; !near && tx.src && tx.pos < n48 + look && tx.pos != was &&
                            esp_timer_get_time() - now < TX_PULL_US;) {
@@ -1750,6 +1750,7 @@ static bool tx_service(void)
         k1 = g; /* keyed again soon: one run */
     }
     const bool longer = k1 - k0 >= TX_MAX_RUN; /* still keyed: one long transmission (tx_run_long) */
+    const int64_t late = cont && longer ? TX_LATE_SLOW_US : TX_LATE_US; /* a short run fills its FIFO sooner */
     bool ran = false;
     int64_t t_go = t_key, k_go = k0;
     if (longer && t_key - esp_timer_get_time() < late) {
