@@ -27,8 +27,7 @@ The 4FSK receiver (`fsk4` `rx`) keeps real time with each receive filter at 2400
 FSK4_HEADER_S, no gap, the job's end on time. `RDOF_PERF_FSK4_TX=<another board>` with `RDOF_PERF_TX` has that
 board send 4FSK during the job (at RDOF_PERF_TX_DBM): the keying's `t_on` and first sync must then sit within
 FSK4_LATE_S of the key-up and its record come within a second of the carrier's end. RDOF_PERF_FSK4_SQUELCH_DB (10)
-is the receiver's squelch over its floor. Not yet seen on air: the receiving W12 reports no carrier, from another W12
-or the Pluto, while it decodes their DMR.
+is the receiver's squelch over its floor.
 """
 
 import json
@@ -277,8 +276,8 @@ def test_dmr_voice_on_time():
 @pytest.mark.parametrize("repeat,gap_s", [(1, 0), (6, 0.2), (30, 0)])
 def test_signal_keyups_on_time(repeat, gap_s):
     # a bench signal's key-ups, a burst's length each: one alone, several apart, and one long key-up (the bursts back
-    # to back). A short one's span must be staged before its run is built (they were all dropped late); a long one's
-    # start may be skipped under 5 ms (about 30 ms was) and its first attempt may come late, sent again at once. The
+    # to back). A short one's span must be staged before its run is built (they were all dropped late), and a long
+    # one must go out whole on its first try (its start lost 20-60 ms to late tries, or about 30 ms skipped). The
     # receiver goes off for each, so only the timing is checked here, from the LR2021's log lines
     import re
 
@@ -308,10 +307,8 @@ def test_signal_keyups_on_time(repeat, gap_s):
             longs, skipped = longs + int(t.group(1)), skipped + int(t.group(2))
     print(f"\nsignal {repeat} x {gap_s} s: {runs} runs, {late} late, {failed} failed, {longs} long, {skipped} skipped")
     assert failed == 0, sent
-    if repeat > 1 and gap_s == 0:
-        assert longs >= 1 and skipped < 240, mine  # under 5 ms
-    else:
-        assert late == 0 and runs == repeat, sent
+    assert late == 0 and runs == (1 if gap_s == 0 else repeat), sent
+    assert skipped == 0 and longs == (1 if repeat > 1 and gap_s == 0 else 0), mine
 
 
 FSK4_TX = os.environ.get("RDOF_PERF_FSK4_TX")
