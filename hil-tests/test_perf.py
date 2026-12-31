@@ -358,7 +358,7 @@ def test_fsk4_rx_real_time(filt, baud):
         return
     started = next((t for t, d in tx_seen if "started" in d), None)
     tx_done = next((t for t, d in tx_seen if "done" in d), None)
-    keyings = [(t, d["keying"]) for t, d in seen if "keying" in d]
+    keyings = [(t, d["rec"]["keying"]) for t, d in seen if "keying" in d.get("rec", {})]  # records come as {"rec": ...}
     print("  tx:", [d for _, d in tx_seen if "tx" not in d][-2:])
     assert started and tx_done, tx_seen[-1:]
     assert keyings, f"no keying record: {last}"
