@@ -4074,7 +4074,7 @@ static void clock_poll(int64_t now_ms)
     if (now_ms < next && next - now_ms <= 1000) /* or the clock stepped back */
         return;
     next = now_ms + 1000;
-    const bool ok = rdofradio_utc_wall_synced();
+    const bool ok = rdofradio_utc_wall_synced() && rdofradio_utc_zone_ok();
     const bool grid = !H.on && M && A.s.placed && A.s.on_grid && rdofradio_utc_state(NULL, NULL) == RDOF_GATE_ALIGNED &&
                       rdofradio_utc_clock_settled() && llabs(M->grid_err_ns) <= GRID_NS;
     const int off = utc_offset_min((time_t)(now_ms / 1000));
@@ -4085,6 +4085,8 @@ static void clock_poll(int64_t now_ms)
     if (ok)
         tsay("Local_Time: UTC%c%02d:%02d, %s", off < 0 ? '-' : '+', abs(off) / 60, abs(off) % 60,
              grid ? "each at its slot's UTC time" : "from the synced host clock");
+    else if (!rdofradio_utc_zone_ok())
+        tsay("Local_Time: none: time_zone isn't known here");
     else
         tsay("Local_Time: none until the host clock is synced to UTC");
 }

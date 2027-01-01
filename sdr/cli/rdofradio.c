@@ -1702,8 +1702,30 @@ static bool set_os_clock, clock_on;
 
 /* time_zone (config-v3 §2): the local time's zone (a Tier III site's Local_Time, tier3.md 3.2), else the OS's. Set
  * once, before any thread starts. */
+static bool zone_known(const char *z)
+{
+    if (*z == ':')
+        z++;
+    if (*z == '<') /* POSIX, a quoted name: "<+0530>-5:30" */
+        return strchr(z, '>') != NULL;
+    const size_t n = strspn(z, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+    if (n >= 3 && (z[n] == '+' || z[n] == '-' || (z[n] >= '0' && z[n] <= '9'))) /* POSIX: "CST6CDT,..." */
+        return true;
+    if (!strcmp(z, "UTC") || !strcmp(z, "GMT"))
+        return true;
+    char path[320];
+    const char *dir = getenv("TZDIR");
+    snprintf(path, sizeof path, "%s%s%s", *z == '/' ? "" : dir && *dir ? dir : "/usr/share/zoneinfo",
+             *z == '/' ? "" : "/", z);
+    return access(path, R_OK) == 0;
+}
+
 static void time_zone_start(void)
 {
+    static bool done;
+    if (done)
+        return;
+    done = true;
     /* the TZ it was started with, kept across its own restarts (execvp: the bench site and back) */
     const char *os = getenv("RDOF_TZ_OS");
     if (!os) {
@@ -1726,6 +1748,11 @@ static void time_zone_start(void)
     if (localtime_r(&t, &l))
         strftime(now, sizeof now, "%Z, UTC%z", &l);
     fprintf(stderr, "time zone: %s (%s now)\n", rcfg.time_zone[0] ? rcfg.time_zone : "the OS's", now);
+    if (rcfg.time_zone[0] && !zone_known(rcfg.time_zone)) { /* the C library takes it as UTC: not a local time */
+        fprintf(stderr, "WARNING: time_zone \"%s\" isn't known here (no zone file; a POSIX TZ string such as "
+                        "\"CST6CDT,M3.2.0,M11.1.0\" always is): no Local_Time\n", rcfg.time_zone);
+        rdofradio_utc_zone_unknown();
+    }
 }
 
 #ifdef RDOF_NETCLOCK
@@ -9928,6 +9955,7 @@ static int run(int argc, char **argv)
             snprintf(why, sizeof why, "%s: %s", config_path, err);
             return hold(argc, argv, why);
         }
+        time_zone_start(); /* before any thread, and before the Tier III paths that return below */
 #ifdef RDOF_HOST_WEB
         rdof_hostweb_hosts(rcfg.web_hosts);
 #endif

@@ -85,6 +85,10 @@ bool rdofradio_utc_clock_settled(void) { return !clock_ready || clock_ready(); }
 static bool (*wall_good)(double max_err_us);
 void rdofradio_utc_wall_hook(bool (*good)(double max_err_us)) { wall_good = good; }
 
+static bool zone_bad;
+void rdofradio_utc_zone_unknown(void) { zone_bad = true; }
+bool rdofradio_utc_zone_ok(void) { return !zone_bad; }
+
 bool rdofradio_utc_wall_synced(void)
 {
 #ifdef RDOF_SIM
