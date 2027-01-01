@@ -1323,6 +1323,8 @@ pub struct Sim {
     took_t: [[f64; 8]; 2], // when each timeslot's last bursts were fetched
     pub cws: u32,         // CW IDs sent
     cw_until: f64,        // transmitting a CW ID until then
+    pub cw_lost: u32,     // the next SEND_CWIDs lost on the way: no reply, no CW
+    pub idle_tag: c_int,  // the timeslot it tags what it hears with while unkeyed (1; unmeasured, tier3-hat.md 2.3)
 }
 
 const ACK: u8 = 0x70;
@@ -1381,6 +1383,8 @@ impl Sim {
             took_t: [[f64::NEG_INFINITY; 8]; 2],
             cws: 0,
             cw_until: f64::NEG_INFINITY,
+            cw_lost: 0,
+            idle_tag: 1,
         }
     }
 
@@ -1571,14 +1575,14 @@ impl Sim {
                 let ts = if p.first().copied().unwrap_or(1) == 2 { 1 } else { 0 };
                 self.abort[ts] = true;
             }
+            0x0A if self.cw_lost > 0 => self.cw_lost -= 1,
             0x0A if self.dmr || self.keyed || t < self.cw_until => {
                 self.naks += 1;
                 self.reply(NAK, &[cmd, 2]); // CW only from idle, unkeyed
             }
             0x0A => {
                 self.cws += 1;
-                self.cw_until = t + SIM_CW_S;
-                self.reply(ACK, &[cmd]);
+                self.cw_until = t + SIM_CW_S; // taken: no reply (only a refusal has one)
             }
             _ => self.reply(ACK, &[cmd]),
         }
@@ -1740,7 +1744,7 @@ impl Sim {
                 i += 1;
                 continue;
             }
-            let mut slot = 1;
+            let mut slot = i64::from(self.idle_tag);
             if self.keyed {
                 let m = floor((r.t - SIM_TAG_S - self.t0) / self.slot_len()) as i64;
                 if m >= 0 {
@@ -2019,6 +2023,17 @@ pub unsafe extern "C" fn rdof_t3hatsim_left_keyed(s: *mut Sim, now: f64) {
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3hatsim_dead(s: *mut Sim) {
     (*s).set_dead(true);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_cw_lost(s: *mut Sim, n: u32) {
+    (*s).cw_lost = n;
+}
+
+/// Tests: the timeslot (1 or 2) it tags what it hears with while unkeyed.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3hatsim_idle_tag(s: *mut Sim, slot: c_int) {
+    (*s).idle_tag = if slot == 2 { 2 } else { 1 };
 }
 
 #[no_mangle]

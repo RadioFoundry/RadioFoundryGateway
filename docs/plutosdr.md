@@ -14,14 +14,32 @@ A Pluto on a PC's USB, driven from the PC, is the host tools' job instead: [linu
 
 ## 1. Get the bundle
 
-Each release has the installer, `rdof-pluto-bundle-VERSION.tar.gz`: download it from
-<https://github.com/RadioFoundry/RadioFoundryGateway/releases/latest> and go on with section 3. To try it from RAM
-first (section 2), the bundle's `rdofradio.xz` is the program: `xz -d` it.
+Each release has two installers, from the same source with different build switches. Download one from
+<https://github.com/RadioFoundry/RadioFoundryGateway/releases/latest> and go on with section 3:
 
-Or build it, on an x86_64 machine with Docker:
+| Bundle | Build | Program (`rdofradio.xz`) | Runs from |
+|---|---|---|---|
+| `rdof-pluto-bundle-VERSION.tar.gz` | SPI flash (`spi-flash`) | about 530 KB | the Pluto's own flash, the SD card or RAM: any Pluto |
+| `rdof-pluto-full-bundle-VERSION.tar.gz` | full (`full`) | about 760 KB | the SD card or RAM: too big for the flash |
+
+Both have the repeater, the transceiver, the Tier III site, the FPGA channelizer, the web page, MQTT and the Rust
+modules. The full build adds:
+
+- The SDR bench's line protocol (`--bench`, [bench-api.md](spec/bench-api.md)). In the SPI flash build `--bench`'s
+  port answers every request with an error saying the build has no bench, so the same `flags` file starts either one.
+- The bench's `full` measure op (the SPI flash build has none).
+- The test simulators (`--sim-air`, `--air-ms`).
+- The Tier III site on an MMDVM modem alone (`RDOF_T3_ALONE`).
+- The web page's other languages (the SPI flash build has English only).
+
+Most people want the SPI flash bundle. The full one is for the SDR bench, testing, or a page in another language.
+To try either from RAM by hand (section 2), the bundle's `rdofradio.xz` is the program: `xz -d` it.
+
+Or build them, on an x86_64 machine with Docker:
 
 ```sh
-tools/pluto/build.sh
+tools/pluto/build.sh          # the SPI flash build (spi-flash)
+tools/pluto/build.sh full     # the full build
 ```
 
 It builds in a Debian 9 container against ADI's v0.38 sysroot, and writes:
@@ -30,9 +48,10 @@ It builds in a Debian 9 container against ADI's v0.38 sysroot, and writes:
 |---|---|
 | `build/pluto/rdof-pluto.tar.gz` | `rdofradio`, `rdofsdr`, `rdofchz`, to try from `/tmp` |
 | `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` | the installer: `rdofradio.xz`, `install.sh`, `run.sh`, the example settings and flags, the FPGA bitstreams |
+| `build/pluto/full/rdof-pluto-full.tar.gz`, `build/pluto/rdof-pluto-full-bundle-VERSION.tar.gz` | the same, from the full build |
 
 The programs need only libiio, libad9361 and libc. MQTT is linked in, without TLS. The Rust modules and the trunked
-site are in.
+site are in both.
 
 ## 2. Try it from RAM
 
@@ -58,13 +77,38 @@ Then open `http://192.168.2.1:8080/`. **It transmits whenever it hears a call: u
 
 ## 3. Install
 
-The bundle puts `rdofradio` in the Pluto's flash and starts it at every boot. From a computer the Pluto is plugged
-into, with the bundle from a release (or `build/pluto/` after a build):
+The bundle puts `rdofradio` on the Pluto and starts it at every boot. Run `install.sh` from a computer the Pluto is
+plugged into, with a bundle from a release (or `build/pluto/` after a build). Both bundles take the same options.
+
+**The SPI flash bundle**, in the Pluto's flash:
 
 ```sh
 tar -xzf rdof-pluto-bundle-VERSION.tar.gz && cd rdof-pluto-bundle-VERSION
 ./install.sh --config my.json      # or --example: config.example.json, a repeater with the parrot
 ```
+
+**The full bundle on an SD card**, the same way. It's too big for the flash, so `install.sh` puts it on the SD card,
+on a partition it makes once in the free space after the boot partition
+([the bundle's README](../tools/pluto/bundle/README.md)):
+
+```sh
+tar -xzf rdof-pluto-full-bundle-VERSION.tar.gz && cd rdof-pluto-full-bundle-VERSION
+./install.sh --config my.json
+```
+
+**The full bundle from RAM**, with no SD card:
+
+```sh
+tar -xzf rdof-pluto-full-bundle-VERSION.tar.gz && cd rdof-pluto-full-bundle-VERSION
+./install.sh --ram --config my.json    # the first time; later, ./install.sh --ram keeps the settings
+```
+
+- The program goes in `/tmp/rdof/ram` and starts at once. It runs until the next reboot.
+- The settings, the flags and `run.sh` go in the flash as for any install, so a reboot starts the program installed
+  in the flash or on the SD card, with the same settings. With none installed, nothing starts until the next install.
+- The program in the flash or on the SD card isn't touched. Run `./install.sh --ram` again after each reboot.
+- An update from the page while it runs from RAM goes in RAM too (section 5).
+- `--ram` works with the SPI flash bundle too: a way to try a version without replacing the one installed.
 
 - `my.json` is a settings file with an `iio` device ([settings.md](settings.md); start from `config.example.json` or
   `config/examples/standalone-pluto-duplex.json`). `install.sh` checks it on the Pluto before it installs anything.
@@ -106,6 +150,8 @@ runs anyway.
   fails within 30 s.
 - A program too big for the flash goes on the SD card, on a partition `install.sh` makes once after the boot
   partition: [the bundle's README](../tools/pluto/bundle/README.md).
+- Running from RAM (`install.sh --ram`), an update goes in RAM too, until the next reboot; the programs in the flash
+  and on the SD card aren't touched.
 - `./install.sh` with no options upgrades too: it keeps the settings and flags, and also updates `run.sh` and
   `VERSION`. An update from the page doesn't.
 - `./install.sh --uninstall` removes it.

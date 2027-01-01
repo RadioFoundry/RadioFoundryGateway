@@ -100,6 +100,13 @@ pub mod t3fetch;
 pub mod t3hat;
 #[cfg(all(feature = "t3", not(feature = "t3_no_alone")))]
 pub mod t3soft;
+// phone calls' line side (tier3.md 3.23): G.711, the SIP user agent, the network vocoder's client
+#[cfg(feature = "t3")]
+pub mod g711;
+#[cfg(feature = "t3")]
+pub mod sip;
+#[cfg(feature = "t3")]
+pub mod vocoder;
 #[cfg(feature = "t3")]
 pub mod t3auth;
 #[cfg(feature = "t3")]
@@ -142,6 +149,8 @@ mod t3tgtests;
 mod t3sutests;
 #[cfg(all(test, feature = "t3"))]
 mod t3intests;
+#[cfg(all(test, feature = "t3"))]
+mod t3phtests;
 
 // The Tier III site around the controller (the tier3 feature; docs/spec/fw/tier3.md 9). Their C headers are the
 // contract: rdof/t3rf.h, rdof/t3cfg.h, rdof/t3unit.h, rdof/t3sim.h, rdof/sdr/t3split.h.

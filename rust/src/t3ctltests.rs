@@ -257,8 +257,56 @@ fn preemption_off_and_emergency_calls_kept() {
     assert_eq!(air.ms[0].ceased(), 0);
 }
 
-/// An emergency request on a talkgroup whose call is open makes it an emergency call: the grants carry Emergency
-/// and the emergency call timer replaces the normal one.
+/// 6.6.2.3.1.6 b: a P_MAINT DISCON from any party clears the call: each MS sends them when its call timer runs out
+/// (6.6.2.3.2.9 c), a talkgroup call's listeners too, with the CallTimer_Parms broadcast or without it.
+#[test]
+fn any_partys_discon_clears_the_call() {
+    for bcast in [true, false] {
+        let mut s = site_with(|c| {
+            if !bcast {
+                c.call_timers_ms = 0;
+            }
+        });
+        let mut log = Log::default();
+        let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[TG], &[1]), ms(1003, &[TG], &[1])], T0);
+        register_all(&mut air, &mut log);
+        let now = air.now();
+        air.ms[0].act(t3ms::DO_GROUP, TG, 2000, 0, now);
+        assert!(air.until(8000, &mut log.f(), |a| a.ms[2].state() == t3ms::PAYLOAD));
+        air.run(2000, &mut log.f());
+        assert!(log.of(EV_CH_CLOSE).is_empty());
+        let ch = air.ms[2].status().ch as usize;
+        let m = Maint { kind: MAINT_DISCON, target: TSI, source: 1003 }; // a listener's
+        air.site.rx_pdu(ch, DT_CSBK, &m.encode());
+        air.run(1000, &mut log.f());
+        let why: Vec<u8> = log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect();
+        assert_eq!(why, [CLOSE_DISCON], "broadcast {bcast}");
+    }
+}
+
+/// An upgraded call ends no later than the emergency call timer from the upgrade: a late entrant on a plain
+/// Late_Entry grant fixes T_EMERG_TIMER from it, and its P_MAINT DISCON would end the call for all.
+#[test]
+fn an_upgraded_call_ends_by_the_emergency_timer() {
+    let mut s = site_with(|c| {
+        c.call_ms = 60_000;
+        c.emergency_call_ms = 8000;
+        c.hang_ms = 30_000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1]), ms(1002, &[10], &[1])], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 3000, 0, now);
+    air.ms[1].act(t3ms::DO_GROUP, TG, 500, t3ms::F_EMERGENCY, now + 1000);
+    // (60 s call timer, 30 s hang: only the emergency timer from the upgrade, at 9 s, ends it by 12 s)
+    air.run(12_000, &mut log.f());
+    let close = log.of(EV_CH_CLOSE);
+    assert_eq!(close.len(), 1, "the call ends on the emergency timer");
+    assert!(matches!(close[0].why, CLOSE_TIMER | CLOSE_DISCON), "on the call timer: {}", close[0].why);
+    assert!(air.ms.iter().all(|m| m.state() == t3ms::IDLE));
+}
+
 #[test]
 fn emergency_upgrades_an_open_group_call() {
     let mut s = site_with(|c| {
@@ -278,8 +326,12 @@ fn emergency_upgrades_an_open_group_call() {
     // from the grant's svc)
     assert_eq!(log.of(EV_CH_OPEN)[0].svc, 0, "a normal call at first");
     assert!(grants.iter().any(|e| e.src == 1002 && e.svc == 0x80));
+    // the call keeps the timer it started with (4 s): A's, which the site broadcast, ends with it; B got the time
+    // left (rounded up) before its grant (6.6.2.4.2), so the call's end clears it
     let close = log.of(EV_CH_CLOSE);
-    assert_eq!((close.len(), close[0].why), (1, CLOSE_HANG), "the normal call timer (4 s) no longer applies");
+    assert_eq!(close.len(), 1);
+    assert!(matches!(close[0].why, CLOSE_TIMER | CLOSE_DISCON), "on the call timer: {}", close[0].why);
+    assert!(air.ms.iter().all(|m| m.state() == t3ms::IDLE));
 }
 
 /// An emergency past a full queue when pre-emption is on.
@@ -567,7 +619,8 @@ fn call_timer_parms_broadcast() {
             }
         }
     }
-    assert_eq!(got, Some((Some(300), Some(180))), "emergency 300 s, MS-MS 180 s (the defaults)");
+    // the defaults: emergency 300 s, packet 300 s, MS-MS 300 s, line 10 min; none left to the MS
+    assert_eq!(got, Some([Some(300), Some(300), Some(300), Some(600)]));
     assert!(air.ms[0].bcasts(BC_CALL_TIMERS) >= 2);
 }
 
@@ -822,7 +875,7 @@ fn power_save_group_call_waits_for_the_wake_frame() {
         let r = air.site.record(1002).expect("a record");
         assert_eq!((r.ps_rq, r.ps_off), (rq, off), "the record holds the grant");
         let mut s2 = site_with(|c| c.power_save = 3);
-        assert!(s2.load_record(&r));
+        assert!(s2.load_record(&r, 0));
         assert_eq!(s2.power_save_of(1002), (rq, off), "and a site that loads it");
     }
 }
@@ -884,6 +937,7 @@ fn one_carrier_busy<'a>(log: &mut Log, s: &'a mut Site, talk_ms: u32) -> Air<'a,
     air.ms[0].act(t3ms::DO_GROUP, 9, talk_ms, 0, now);
     assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "A on TS2");
     assert_eq!(air.ms[0].status().ch, 1, "TS2: the dedicated payload channel first");
+    assert!(air.until(1000, &mut log.f(), |a| a.site.status().ch[1].r#use == USE_CALL), "A talks");
     air
 }
 
@@ -915,6 +969,31 @@ fn composite_tscc_individual_call() {
     let now = air.now();
     air.ms[3].act(t3ms::DO_PRIVATE, 1005, 1000, 0, now);
     assert!(air.until(8000, &mut log.f(), |a| a.ms[3].state() == t3ms::PAYLOAD), "the TSCC answers again");
+}
+
+/// A call timer clears TS2 while A, on a longer timer of its own, talks on deaf to the P_CLEARs: TS2 isn't about
+/// to be free, so C's call takes the TSCC's slot rather than queueing behind it. Then C's call is cleared over C
+/// too, and the lent slot comes back as the TSCC within CLEAR_CAP_TSCC_MS, though C still talks.
+#[test]
+fn a_clear_held_by_a_talker_frees_nothing_soon() {
+    let mut s = site_with(|c| {
+        c.composite = 1;
+        c.call_ms = 8000;
+        c.call_timers_ms = 0; // the MSs keep their own (longer) timers
+    });
+    let mut log = Log::default();
+    let mut air = one_carrier_busy(&mut log, &mut s, 30_000);
+    assert!(air.until(9000, &mut log.f(), |a| a.site.status().ch[1].r#use == USE_CLEAR), "A's call timer");
+    let now = air.now();
+    air.ms[2].act(t3ms::DO_GROUP, 10, 30_000, 0, now);
+    assert!(air.until(4000, &mut log.f(), |a| a.ms[2].state() == t3ms::PAYLOAD), "C's call not held up");
+    assert_eq!(air.ms[2].status().ch, 0, "on the TSCC's slot");
+    assert!(air.until(9000, &mut log.f(), |a| a.site.status().ch[0].r#use == USE_CLEAR), "C's call timer");
+    let cleared = air.now();
+    assert!(air.until(5000, &mut log.f(), |a| !a.site.tscc_payload()), "the TSCC back");
+    let back = air.now() - cleared;
+    assert!((2900..3500).contains(&back), "after {back} ms");
+    assert!(air.ms[2].state() == t3ms::PAYLOAD, "C talks on");
 }
 
 /// 5.3.2 a): random access waits while the TSCC's slot carries a call. E asks for a group call while C's group call
@@ -1024,6 +1103,32 @@ fn composite_tscc_emergency_before_preemption() {
     assert_eq!(air.ms[0].ceased(), 0, "A not pre-empted");
 }
 
+/// A BrandMeister emergency with TS2 busy and composite_brandmeister off: it may not take the TSCC's slot, so A's call
+/// on TS2 is pre-empted for it (the composite slot being free doesn't count for it), and it goes on TS2.
+#[test]
+fn composite_tscc_brandmeister_emergency_preempts() {
+    let mut s = site_with(|c| {
+        c.composite = 1;
+        c.preempt = 1;
+        c.net_queue_ms = 10_000;
+    });
+    let mut p = Policy::default_open();
+    p.wide_tg = IdSet::of(&[(9, 10)]);
+    p.static_tg = IdSet::of(&[(10, 10)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = one_carrier_busy(&mut log, &mut s, 20_000);
+    let now = air.now();
+    air.site.net_group_in(77, 5555, 10, F_FROM_BM | F_EMERGENCY, now);
+    let opened = air.until(3000, &mut log.f(), |a| a.site.status().ch[1].dst == 10);
+    assert!(opened, "the emergency on TS2 at once");
+    let close = log.of(EV_CH_CLOSE);
+    assert!(close.iter().any(|e| e.ch == 1 && e.why == CLOSE_PREEMPT && e.dst == 9), "A's call pre-empted");
+    let open = *log.of(EV_CH_OPEN).iter().find(|e| e.stream == 77).expect("opened");
+    assert_eq!(open.ch, 1, "on TS2, not the TSCC's slot");
+}
+
 /// A sleeping member and the composite slot: B (TG 10, registered with it) sleeps 1:4. With TS2 busy, C's call on TG
 /// 10 takes the TSCC's slot, and once the slot is lent the TSCC sends nothing, so no Late_Entry grant (6.6.2.4) can
 /// reach B later. So the composite grant, like any group call's, waits for B's wake frame (6.4.7.1; C_WACKD to C
@@ -1109,6 +1214,169 @@ fn asynchronous_tscc_hibernates_and_wakes() {
     assert_eq!(air.ms[1].state(), t3ms::PAYLOAD, "the talkgroup's other member follows");
     assert!(air.until(10_000, &mut log.f(), |a| a.ms[0].status().calls_done == 1));
     assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0), "and back to sleep");
+}
+
+/// Hibernating until the site itself has something to send (a network call): every slot says asleep, then the TSCC
+/// wakes and sends only Alohas for the key-up lead before the grant.
+#[test]
+fn hibernating_tscc_wakes_itself_with_a_lead() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut p = Policy::default_open();
+    p.static_tg = IdSet::of(&[(TG, TG)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    for _ in 0..20 {
+        air.step(&mut log.f());
+        assert_eq!(air.last.asleep, 1, "each slot says so");
+    }
+    let now = air.now();
+    air.site.net_group_in(77, 3_100_001, TG, 0, now);
+    let mut alohas = 0;
+    let mut woke = false;
+    for _ in 0..200 {
+        air.step(&mut log.f());
+        let o = air.last;
+        if o.asleep != 0 {
+            assert!(!woke, "asleep again before the call");
+            continue;
+        }
+        woke = true;
+        if o.tscc_dt == 0 {
+            continue; // TS2
+        }
+        if o.tscc_dt == DT_CSBK && opcode(&o.tscc_pdu) == OP_ALOHA {
+            alohas += 1;
+            continue;
+        }
+        break;
+    }
+    assert!(woke, "awake for the network call");
+    assert!(alohas >= 6, "6 Alohas (360 ms) before anything else: {alohas}");
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "the member hears the grant");
+}
+
+/// A front end slow to key after the wake (a modem placing its slots anew): only Alohas while it keys, then the lead
+/// from the first slot on the air, then the grant.
+#[test]
+fn hibernating_tscc_holds_while_its_carrier_keys() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut p = Policy::default_open();
+    p.static_tg = IdSet::of(&[(TG, TG)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    let now = air.now();
+    air.site.net_group_in(77, 3_100_001, TG, 0, now);
+    air.site.carrier_keying();
+    let only_alohas = |o: &SlotOut| o.tscc_dt == 0 || o.tscc_dt == DT_CSBK && opcode(&o.tscc_pdu) == OP_ALOHA;
+    for _ in 0..60 {
+        air.step(&mut log.f()); // 1.8 s keying: the grant waits
+        assert!(only_alohas(&air.last), "only Alohas while the carrier keys");
+    }
+    let k = air.k;
+    air.site.carrier_keyed(k);
+    let mut alohas = 0;
+    loop {
+        air.step(&mut log.f());
+        if !only_alohas(&air.last) {
+            break;
+        }
+        alohas += u32::from(air.last.tscc_dt != 0);
+        assert!(air.k < k + 100, "the grant after the lead");
+    }
+    assert!(alohas >= 6, "the lead from the first slot on the air: {alohas}");
+}
+
+/// The TSCC's carrier off the air (a pause, a front end placing its slots): the TSCC doesn't sleep, as its notices
+/// would go unheard; back on the air it stays awake T_BS_Inactive again, then sends them and sleeps.
+#[test]
+fn hibernating_tscc_waits_out_a_dark_carrier() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    air.site.carrier_dark(true);
+    assert!(!air.until(8_000, &mut log.f(), |a| a.site.hibernation().0), "no sleep while dark");
+    air.site.carrier_dark(false);
+    let back = air.now();
+    assert!(air.until(6_000, &mut log.f(), |a| a.site.hibernation().0), "asleep once back");
+    assert!(air.now() - back >= 3_000, "awake T_BS_Inactive once back: {} ms", air.now() - back);
+}
+
+/// Woken by the site while its carrier stayed keyed (another slot's call held it), the lead goes out at once; a later
+/// key-up of that carrier (a front end placed anew) holds nothing back.
+#[test]
+fn hibernating_tscc_keyed_through_a_wake_takes_one_lead() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut p = Policy::default_open();
+    p.static_tg = IdSet::of(&[(TG, TG)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    let now = air.now();
+    air.site.net_group_in(77, 3_100_001, TG, 0, now);
+    let only_alohas = |o: &SlotOut| o.tscc_dt == 0 || o.tscc_dt == DT_CSBK && opcode(&o.tscc_pdu) == OP_ALOHA;
+    assert!(air.until(2_000, &mut log.f(), |a| !only_alohas(&a.last)), "the grant after the lead");
+    air.run(500, &mut log.f());
+    air.site.net_end_in(77);
+    air.run(1_500, &mut log.f()); // the call cleared, the TSCC still awake
+    assert!(!air.site.hibernation().0);
+    let k = air.k;
+    air.site.carrier_keyed(k); // keyed anew, no carrier_keying before it
+    let net = air.now();
+    air.site.net_group_in(78, 3_100_002, TG, 0, net);
+    let mut alohas = 0;
+    loop {
+        air.step(&mut log.f());
+        if air.last.tscc_dt == DT_CSBK && !only_alohas(&air.last) {
+            break;
+        }
+        alohas += u32::from(air.last.tscc_dt != 0);
+        assert!(air.k < k + 100, "the second call's grant");
+    }
+    assert!(alohas < 6, "no second lead: {alohas} Alohas first");
+}
+
+/// An MS whose BS_Dwn_Acts go unheard (out of range) gives up after a few and hunts, as for any TSCC gone quiet.
+#[test]
+fn ms_hunts_after_unanswered_wakes() {
+    let mut s = site_with(|c| {
+        carriers(c, 2);
+        c.hibernate_ms = 3000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    air.run(1000, &mut log.f()); // long enough quiet that it wakes the TSCC before its access
+    air.lose_in = (OP_BS_DWN_ACT, 1000);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+    assert!(air.until(15_000, &mut log.f(), |a| a.ms[0].ch() != 0), "hunts to the next carrier");
+    assert_eq!(air.ms[0].activations().0, 5, "after its 5 tries");
+    assert_eq!(air.site.hibernation(), (true, 0), "never woken");
 }
 
 // ── full-duplex MS to MS calls (6.6.9) ──

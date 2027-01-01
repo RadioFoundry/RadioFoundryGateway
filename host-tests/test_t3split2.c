@@ -5,13 +5,16 @@
  * takes the CACH with each scheduled burst (RDOF_OPS_CACH), so the controller's AT and short LC go out slot by slot:
  * every slot of carrier A is scheduled while the site runs, each CACH's AT, TC and short LC are the controller's, and
  * the MSs register and call from what the two halves air. Carrier B's half has no CACH op: its bursts go as before,
- * idle slots left to the half. */
+ * idle slots left to the half. Run again with services.hibernate_s: carrier A's half unkeys while the TSCC sleeps
+ * and keys again when an MS wakes it for a call. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "fake_radio.h"
+#include "rdof/ipgw.h"
+#include "rdof/pdu.h"
 #include "rdof/sdr/t3split.h"
 #include "rdof/split.h"
 #include "rdof/splitops.h"
@@ -55,6 +58,8 @@ static struct {
     int64_t group_k;
     uint32_t rows[4];
     int nrows;
+    bool lead_on, lead_done; /* counting carrier A's Alohas from the first CSBK aired after the site woke itself */
+    uint32_t lead_alohas, lead_next;
 } S;
 
 static void to_radio(void *ctx, const uint8_t *d, size_t n) { fake_write(&S.f[(intptr_t)ctx], d, n); }
@@ -112,6 +117,15 @@ static bool outbound(void *ctx, int c, int64_t k, uint8_t burst[RDOF_BURST_BYTES
         return false;
     memcpy(burst, b, RDOF_BURST_BYTES);
     S.aired[c]++;
+    int dt, cc;
+    uint8_t pdu[10];
+    if (c == 0 && S.lead_on && !S.lead_done && rdof_t3rf_burst_pdu(b, &dt, &cc, pdu) == RDOF_T3RF_PDU_OK &&
+        dt == RDOF_DT_CSBK) {
+        if ((pdu[0] & 0x3F) == 25) /* C_ALOHA */
+            S.lead_alohas++;
+        else
+            S.lead_done = true, S.lead_next = pdu[0] & 0x3Fu;
+    }
     if (c == 0) {
         if (cach)
             check_cach(k, cach);
@@ -170,7 +184,10 @@ static rdof_t3ms_status_t ms_status(int i)
     return st;
 }
 
-int main(void)
+static void hibernating(void);
+
+/* hibernate_ms 0: the TSCC always on; else hibernating() runs once the MSs are registered */
+static void site(uint32_t hibernate_ms)
 {
     memset(&S, 0, sizeof S);
     S.clock = 1000.0;
@@ -188,6 +205,7 @@ int main(void)
     cfg.ncarriers = 2;
     cfg.carriers[0] = (rdof_t3_carrier_t){.tx_hz = TX_A, .rx_hz = RX_A, .chan = 1, .tscc = 1, .enabled = 1};
     cfg.carriers[1] = (rdof_t3_carrier_t){.tx_hz = TX_B, .rx_hz = RX_B, .chan = 2, .tscc = 0, .enabled = 1};
+    cfg.hibernate_ms = hibernate_ms;
     S.u = calloc(1, rdof_t3unit_size());
     void *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
     const rdof_t3unit_io_t io = {no_publish, no_subscribe, say, NULL, rand32, NULL};
@@ -218,6 +236,8 @@ int main(void)
     pump();
     for (int i = 0; i < 300 && (S.ts[0].state != RDOF_T3SPLIT_UP || S.ts[1].state != RDOF_T3SPLIT_UP); i++)
         run(0.01);
+    if (hibernate_ms) /* the halves up, not yet on UTC: unkeyed longer than T_BS_Inactive, the TSCC mustn't sleep */
+        run(2.0);
     for (int c = 0; c < 2; c++) {
         CHECK(S.ts[c].state == RDOF_T3SPLIT_UP, "split %d up: state %d %s", c, S.ts[c].state, S.ts[c].error);
         CHECK(S.f[c].freq == rx[c] && S.f[c].tx_freq == tx[c], "half %d on its carrier: %u / %u", c,
@@ -246,12 +266,18 @@ int main(void)
     const int64_t k0 = S.k_done;
     run(4.0);
     const uint32_t slots = (uint32_t)(S.k_done - k0);
-    CHECK(S.aired[0] - a0 >= slots - 1, "carrier A: every slot aired (%u of %u)", S.aired[0] - a0, slots);
-    CHECK(S.cach - cach0 >= slots - 1 && S.cach_none == 0 && S.cach_bad == 0,
-          "carrier A: a readable CACH with each (%u of %u, %u without, %u unreadable)", S.cach - cach0, slots,
-          S.cach_none, S.cach_bad);
+    if (!hibernate_ms) { /* else the TSCC sleeps once they're registered */
+        CHECK(S.aired[0] - a0 >= slots - 1, "carrier A: every slot aired (%u of %u)", S.aired[0] - a0, slots);
+        CHECK(S.cach - cach0 >= slots - 1 && S.cach_none == 0 && S.cach_bad == 0,
+              "carrier A: a readable CACH with each (%u of %u, %u without, %u unreadable)", S.cach - cach0, slots,
+              S.cach_none, S.cach_bad);
+    }
     for (int i = 0; i < NMS; i++)
         CHECK(ms_status(i).registered, "MS %d registered from the halves' air", i);
+    if (hibernate_ms) {
+        hibernating();
+        goto done;
+    }
 
     /* tg 9's call on carrier A's payload slot, tg 10's on carrier B */
     rdof_t3ms_do(S.ms[0], RDOF_T3MS_DO_GROUP, 9, 4000, 0, utc_ms());
@@ -285,13 +311,59 @@ int main(void)
           S.ts[1].o.cach_bursts);
     CHECK(S.f[0].sched_late == 0 && S.f[1].sched_late == 0, "none late (%u, %u)", S.f[0].sched_late,
           S.f[1].sched_late);
-
+done:
     for (int c = 0; c < 2; c++)
         rdof_t3split_free(&S.ts[c]);
     for (int i = 0; i < NMS; i++)
         free(S.ms[i]);
     free(mem);
     free(S.u);
+}
+
+/* tier3.md 3.12: idle, the TSCC sleeps and its half unkeys (DMR_START 0); an MS's BS_Dwn_Act, heard by the RX half
+ * on UTC slots as ever, wakes it: the half keys again and the call goes on carrier A's payload slot. Asleep again,
+ * the site's own packet to an MS wakes it: 6 Alohas aired before anything else, from the half's first slot sent. */
+static void hibernating(void)
+{
+    const uint32_t keyups = S.ts[0].o.keyups;
+    run(3.0);
+    CHECK(!S.ts[0].o.keyed && !S.ts[1].o.keyed, "asleep: both carriers unkeyed (%d, %d)", S.ts[0].o.keyed,
+          S.ts[1].o.keyed);
+    const uint32_t aired = S.aired[0];
+    run(2.0);
+    CHECK(S.aired[0] == aired, "asleep: nothing aired on carrier A (%u)", S.aired[0] - aired);
+    rdof_t3ms_do(S.ms[0], RDOF_T3MS_DO_GROUP, 9, 2000, 0, utc_ms());
+    run(3.0);
+    const rdof_t3ms_status_t a1 = ms_status(1);
+    CHECK(S.ts[0].o.keyed && S.ts[0].o.keyups == keyups + 1, "woken: carrier A keyed again (%d, %u key-ups)",
+          S.ts[0].o.keyed, S.ts[0].o.keyups - keyups);
+    CHECK(a1.state == RDOF_T3MS_PAYLOAD && a1.heard_src == S.id[0], "tg 9's call goes on (state %d, %u)", a1.state,
+          (unsigned)a1.heard_src);
+    run(10.0);
+    CHECK(ms_status(0).calls_done == 1 && !S.ts[0].o.keyed, "the call done, asleep again (%u, keyed %d)",
+          ms_status(0).calls_done, S.ts[0].o.keyed);
+
+    rdof_ipgw_dmr_t pkt;
+    static const uint8_t data[] = "wake";
+    CHECK(rdof_ipgw_build_dmr(9999, S.id[2], 4, data, sizeof data - 1, 1, 0xDFF57D75DF5DULL, &pkt), "packet built");
+    S.lead_on = true;
+    CHECK(rdof_t3unit_data_tx(S.u, 9999, S.id[2], false, false, pkt.nbursts, pkt.control, &pkt.bursts[0][0]),
+          "the site's packet taken");
+    /* the half slow to key (not ready a while): the lead still from its first slot on the air */
+    rdof_split_t *sp = (rdof_split_t *)rdof_t3split_split(&S.ts[0]);
+    sp->ready = false;
+    run(0.5);
+    sp->ready = true;
+    run(3.0);
+    CHECK(S.ts[0].o.keyups == keyups + 2 && S.lead_done && S.lead_alohas >= 6,
+          "woken by its packet: keyed again (%u key-ups), %u Alohas aired before CSBKO %u", S.ts[0].o.keyups - keyups,
+          S.lead_alohas, S.lead_next);
+}
+
+int main(void)
+{
+    site(0);
+    site(1000);
     if (fails)
         printf("rdof_t3split2_tests: %d failed\n", fails);
     else

@@ -114,6 +114,8 @@ void rdof_voice_regen_burst(rdof_voice_regen_t *v, uint8_t control, const uint8_
             memcpy(lc + 3, lc + 6, 3);
             memcpy(lc + 6, t, 3);
         }
+        if (v->own_lc)
+            decoded = false; /* zeros decode as an LC to ID 0: the radios' late entry to TG 0 */
         if (decoded)
             rdof_embedded_lc_encode(lc, v->sending);
         else

@@ -1923,7 +1923,13 @@ void rdof_mn_down_tick(rdof_mn_down_t *d, double now)
 
 /* ── the node ────────────────────────────────────────────────────────────── */
 
-static bool path_on(const rdof_site_t *s, int k, int net) { return s->path[k].pol.net == net; }
+/* also: a trunked site's path, listed though its own traffic takes another network (BrandMeister, HBlink): the router
+ * places the site's registrations on it. Only info lists it: rdof_mn_path_can_send and rdof_mn_sub_tgs are the Tier II
+ * gateway's, and the trunked site does its own setups and subscriptions. */
+static bool path_on(const rdof_site_t *s, int k, int net, uint64_t also)
+{
+    return s->path[k].pol.net == net || (k < 64 && (also >> k & 1));
+}
 
 uint16_t rdof_mn_crc16(const uint8_t *data, size_t len)
 {
@@ -1936,12 +1942,12 @@ uint16_t rdof_mn_crc16(const uint8_t *data, size_t len)
     return crc;
 }
 
-uint16_t rdof_mn_paths_rev(const rdof_site_t *s, int net)
+uint16_t rdof_mn_paths_rev(const rdof_site_t *s, int net, uint64_t also)
 {
     uint8_t buf[RDOF_SITE_MAX_PATHS * (RDOF_SITE_NAME + 6)];
     size_t n = 0;
     for (int k = 0; k < s->npath; k++) {
-        if (!path_on(s, k, net))
+        if (!path_on(s, k, net, also))
             continue;
         buf[n++] = (uint8_t)k;
         const size_t l = strlen(s->path[k].name);
@@ -1985,12 +1991,12 @@ size_t rdof_mn_info_json(const rdof_site_t *s, int net, const rdof_mn_info_t *in
         rdof_json_str(&j, "source", in->location_source ? in->location_source : "config");
         rdof_json_close(&j);
     }
-    rdof_json_int(&j, "paths_rev", rdof_mn_paths_rev(s, net));
+    rdof_json_int(&j, "paths_rev", rdof_mn_paths_rev(s, net, in->trunk_paths));
     rdof_json_raw(&j, "paths", "["); /* an array by hand: its items follow, then "]" */
     {
         bool first = true;
         for (int k = 0; k < s->npath; k++) {
-            if (!path_on(s, k, net))
+            if (!path_on(s, k, net, in->trunk_paths))
                 continue;
             const rdof_path_t *p = &s->path[k];
             const rdof_freq_t *rx = &s->freq[p->freq];
@@ -2019,11 +2025,14 @@ size_t rdof_mn_info_json(const rdof_site_t *s, int net, const rdof_mn_info_t *in
             else
                 rdof_json_raw(&q, "ts", "null");
             rdof_json_bool(&q, "tx_ok", tx_ok);
-            rdof_idset_format(&p->pol.tg, t, sizeof t);
+            /* listed through also: the sets as this network's rules leave them (site.c) */
+            const bool view = p->pol.net != net && s->trunk_net == net && p->app >= 0 &&
+                              s->app[p->app].type == RDOF_APP_TIER3;
+            rdof_idset_format(view ? &s->trunk_tg : &p->pol.tg, t, sizeof t);
             rdof_json_str(&q, "tg", t);
-            rdof_idset_format(&p->pol.ptt, t, sizeof t);
+            rdof_idset_format(view ? &s->trunk_ptt : &p->pol.ptt, t, sizeof t);
             rdof_json_str(&q, "ptt", t);
-            rdof_idset_format(&p->pol.pc, t, sizeof t);
+            rdof_idset_format(view ? &s->trunk_pc : &p->pol.pc, t, sizeof t);
             rdof_json_str(&q, "pc", t);
             rdof_json_close(&q);
             if (!rdof_json_done(&q)) {

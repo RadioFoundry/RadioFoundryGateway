@@ -18,15 +18,16 @@ The board at rest must also leave REST_CPU_MAX of core 0 unused. During a job th
 takes what core 0 has left, so `cpu` then reads near 1: real time and the poll's latency are the measure there.
 Each job prints its `cpu_s` split (rx), the cores' load and the worst poll, so a regression shows where it went.
 
-`RDOF_PERF_TX=<MHz>` adds an FM transmission there at RDOF_PERF_TX_DBM (0) dBm and a DMR voice call whose bursts
-must all go out on time (lease the frequency first; nothing else here transmits). The
+`RDOF_PERF_TX=<MHz>` adds an FM transmission there at RDOF_PERF_TX_DBM (0) dBm, a DMR voice call whose bursts
+must all go out on time, and a bench signal's key-ups, short and long, all whole and on time (lease the frequency
+first; nothing else here transmits). The
 frequencies received are RDOF_PERF_FREQ (446.075) and 25 kHz above it.
 
 The 4FSK receiver (`fsk4` `rx`) keeps real time with each receive filter at 2400 and 4800 baud: its header within
 FSK4_HEADER_S, no gap, the job's end on time. `RDOF_PERF_FSK4_TX=<another board>` with `RDOF_PERF_TX` has that
 board send 4FSK during the job (at RDOF_PERF_TX_DBM): the keying's `t_on` and first sync must then sit within
 FSK4_LATE_S of the key-up and its record come within a second of the carrier's end. RDOF_PERF_FSK4_SQUELCH_DB (10)
-is the receiver's squelch over its floor. Not yet seen on air: W12-1 at full power went unheard by W12-3 (2026-12-03).
+is the receiver's squelch over its floor.
 """
 
 import json
@@ -271,6 +272,45 @@ def test_dmr_voice_on_time():
     assert late == 0 and failed == 0 and runs + early == bursts, lines[-1]
 
 
+@pytest.mark.skipif(not TX_FREQ, reason="RDOF_PERF_TX (a leased frequency, MHz) not set")
+@pytest.mark.parametrize("repeat,gap_s", [(1, 0), (6, 0.2), (30, 0)])
+def test_signal_keyups_on_time(repeat, gap_s):
+    # a bench signal's key-ups, a burst's length each: one alone, several apart, and one long key-up (the bursts back
+    # to back). A short one's span must be staged before its run is built (they were all dropped late), and a long
+    # one must go out whole on its first try (its start lost 20-60 ms to late tries, or about 30 ms skipped). The
+    # receiver goes off for each, so only the timing is checked here, from the LR2021's log lines
+    import re
+
+    def log_lines():  # (ms since boot, line)
+        with urllib.request.urlopen(f"http://{BOARD}/api/log", timeout=20) as r:
+            text = r.read().decode(errors="replace")
+        return [(int(m.group(1)), ln) for ln in text.splitlines() if (m := re.match(r"\w \((\d+)\)", ln))]
+
+    before = max((t for t, _ in log_lines()), default=-1)
+    body = os.urandom(27).hex()  # 132 symbols with the sync: a DMR burst's length
+    _, _, last, _ = job({"op": "tx", "mode": "fsk4", "freq": float(TX_FREQ), "hex": FSK4_SYNC + body, "shape": "rrc",
+                         "dev_hz": 1944, "clip_hz": 4064, "repeat": repeat, "gap_s": gap_s, "max_s": 10,
+                         "power_dbm": float(os.environ.get("RDOF_PERF_TX_DBM", "0"))}, timeout=30)
+    assert "done" in last, last
+    time.sleep(1)  # the line comes when the transmission's anchor lets go
+    mine = [ln for t, ln in log_lines() if t > before]
+    sent = [ln for ln in mine if "lr2021: TX at" in ln]
+    if not sent:
+        pytest.skip("no LR2021 transmit line in /api/log (not a W12?)")
+    runs = late = failed = longs = skipped = 0
+    for ln in sent:
+        t = re.search(r"(\d+) runs \(\d+ polar\), (\d+) late, \d+ early.*?(\d+) failed", ln)
+        assert t, ln
+        runs, late, failed = runs + int(t.group(1)), late + int(t.group(2)), failed + int(t.group(3))
+    for ln in mine:
+        if t := re.search(r"(\d+) long key-ups.*; \d+ started late, (\d+) samples skipped for them", ln):
+            longs, skipped = longs + int(t.group(1)), skipped + int(t.group(2))
+    print(f"\nsignal {repeat} x {gap_s} s: {runs} runs, {late} late, {failed} failed, {longs} long, {skipped} skipped")
+    assert failed == 0, sent
+    assert late == 0 and runs == (1 if gap_s == 0 else repeat), sent
+    assert skipped == 0 and longs == (1 if repeat > 1 and gap_s == 0 else 0), mine
+
+
 FSK4_TX = os.environ.get("RDOF_PERF_FSK4_TX")
 # the request to the stream's header (2026-12-03, a W12: 1.0 s with none and iad; rrc 3.1 s and nxdn 7.4 s while
 # their receivers built whole pulse tables)
@@ -318,7 +358,7 @@ def test_fsk4_rx_real_time(filt, baud):
         return
     started = next((t for t, d in tx_seen if "started" in d), None)
     tx_done = next((t for t, d in tx_seen if "done" in d), None)
-    keyings = [(t, d["keying"]) for t, d in seen if "keying" in d]
+    keyings = [(t, d["rec"]["keying"]) for t, d in seen if "keying" in d.get("rec", {})]  # records come as {"rec": ...}
     print("  tx:", [d for _, d in tx_seen if "tx" not in d][-2:])
     assert started and tx_done, tx_seen[-1:]
     assert keyings, f"no keying record: {last}"

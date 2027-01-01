@@ -167,8 +167,13 @@
 #ifdef RDOF_TIER3
 #include "rdofradio_t3.h"
 #endif
+/* RDOF_BENCH 0 (a Pluto's SPI flash build): --bench's port answers with an error (bench_none), and the bench's library
+ * is left out at the link */
+#ifndef RDOF_BENCH
+#define RDOF_BENCH 1
+#endif
 /* the bench's site op: a specialized one, in the tier3 build with the full measure op */
-#if defined(RDOF_TIER3) && RDOF_MEAS_FULL
+#if defined(RDOF_TIER3) && RDOF_MEAS_FULL && RDOF_BENCH
 #define RDOF_BENCH_SITE 1
 #else
 #define RDOF_BENCH_SITE 0
@@ -1284,6 +1289,17 @@ static void on_tx(void *ctx, const char *action, const rdof_tx_call_info_t *c, d
     mq_tx_event(action, c, d);
 #ifdef RDOF_HOST_WEB
     rdof_hostweb_net_call(R.full ? "repeater" : "roamer", rcfg.name, action, c, d); /* last heard: NET */
+#endif
+}
+void rdofradio_net_heard(const char *action, const rdof_tx_call_info_t *c, double d, int carrier)
+{
+#ifdef RDOF_HOST_WEB
+    char name[sizeof rcfg.name + 8];
+    if (carrier > 0)
+        snprintf(name, sizeof name, "%s c%d", rcfg.name, carrier);
+    rdof_hostweb_net_call(R.full ? "repeater" : "roamer", carrier > 0 ? name : rcfg.name, action, c, d);
+#else
+    (void)action, (void)c, (void)d, (void)carrier;
 #endif
 }
 static void on_key(void *ctx, bool keyed)
@@ -3619,7 +3635,7 @@ static bool owner_pending(double now)
 {
     if (!RP.pending || RP.busy)
         return false;
-    const int wanted = rdof_bl_modem_wanted(BL.bl);
+    const int wanted = RDOF_BENCH ? rdof_bl_modem_wanted(BL.bl) : 0;
     if (wanted > 0) /* the grace counts from the hold's end */
         RP.done_at = now;
     if (now - RP.done_at < OWNER_GRACE_S || wanted < 0) /* not known: asked again next turn */
@@ -4659,7 +4675,7 @@ static void bench_feed(const rdof_cf_t *in, int n, bool fresh, bool filler)
 static void bench_burst_of(const rdof_sdr_rx_t *rx, int c, int ch, int64_t pos0, double base_hz,
                            const rdof_sdr_burst_t *b)
 {
-    if (!BL.bl || !rdof_bl_wants_bursts(BL.bl))
+    if (!RDOF_BENCH || !BL.bl || !rdof_bl_wants_bursts(BL.bl))
         return;
     rdof_bl_burst_t o = {0};
     o.ch = ch;
@@ -4959,6 +4975,13 @@ static bool bl_site(void *ctx, const char *action, const char *req, size_t len, 
         snprintf(out, cap, "%s", why);
         return false;
     }
+#ifndef RDOF_SIM
+    if (st.air_ms > 0) { /* the air MSs are a simulator: the start would refuse them (air_start), over and over */
+        *code = "unsupported";
+        snprintf(out, cap, "air_ms: this rdofradio is built without the simulators (RDOF_SIM)");
+        return false;
+    }
+#endif
     site_path(SITE.path, sizeof SITE.path);
     char tmp[310];
     snprintf(tmp, sizeof tmp, "%s.new", SITE.path);
@@ -5081,10 +5104,73 @@ static int site_after(int argc, char **argv, int rc)
     return 1;
 }
 
+#if !RDOF_BENCH
+#include <netdb.h>
+#include <sys/socket.h>
+
+/* Built without the bench: the port still answers, with the reason, so a client sees more than a refused connection */
+static const char bench_none[] = "{\"error\": \"this rdofradio is built without the bench (a Pluto's SPI flash build): "
+                                 "run the full build\", \"code\": \"unsupported\"}\n";
+
+static void *bench_none_thread(void *arg)
+{
+    const int ls = (int)(intptr_t)arg;
+    for (;;) {
+        const int c = accept(ls, NULL, NULL);
+        if (c < 0) {
+            if (errno == EINTR || errno == ECONNABORTED)
+                continue;
+            return NULL;
+        }
+        (void)!write(c, bench_none, sizeof bench_none - 1);
+        /* read the request to its end before the close: unread data would reset the connection, losing the line */
+        shutdown(c, SHUT_WR);
+        const struct timeval tv = {.tv_sec = 1};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        char b[256];
+        while (read(c, b, sizeof b) > 0) {
+        }
+        close(c);
+    }
+}
+
+static void bench_none_start(void)
+{
+    char port[8];
+    snprintf(port, sizeof port, "%d", bench_port);
+    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE}, *ai = NULL;
+    int ls = -1;
+    if (getaddrinfo(bench_addr, port, &hints, &ai) == 0 && ai) {
+        ls = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        const int one = 1;
+        if (ls >= 0)
+            setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        if (ls >= 0 && (bind(ls, ai->ai_addr, ai->ai_addrlen) || listen(ls, 4)))
+            close(ls), ls = -1;
+    }
+    if (ai)
+        freeaddrinfo(ai);
+    pthread_t th;
+    if (ls < 0 || pthread_create(&th, NULL, bench_none_thread, (void *)(intptr_t)ls)) {
+        fprintf(stderr, "bench: %s:%d: %s\n", bench_addr, bench_port, strerror(errno));
+        if (ls >= 0)
+            close(ls);
+        return;
+    }
+    pthread_detach(th);
+}
+#endif
+
 static void bench_start(void)
 {
     if (bench_port < 0)
         return;
+#if !RDOF_BENCH
+    fprintf(stderr, "bench: this rdofradio is built without the bench (RDOF_BENCH): %s:%d answers each request "
+                    "with an error\n", bench_addr, bench_port);
+    bench_none_start();
+    return;
+#endif
     /* --fpga-chz has no wideband I/Q to keep: a short ring of filler, which counts the samples. An MMDVM modem with
      * no SDR keeps none: its jobs transmit, nothing receives for the bench */
     /* two ports with --fpga-chz: a tune can switch to them, the histories kept for then */
@@ -5216,7 +5302,7 @@ static void bench_start(void)
 
 static void bench_stop(void)
 {
-    if (!BL.bl)
+    if (!RDOF_BENCH || !BL.bl)
         return;
     rdof_bnet_stop(BL.net);
     rdof_bl_free(BL.bl);
@@ -6264,7 +6350,12 @@ static void web_mmdvm(rdof_hostweb_modem_t *m)
 {
     snprintf(m->name, sizeof m->name, "%s", R.full ? "repeater" : "transceiver");
     snprintf(m->kind, sizeof m->kind, "%s", rdof_radio_kind_name(R.radio.kind));
-    snprintf(m->role, sizeof m->role, "%s", R.full ? "receives and transmits (full duplex)" : "half duplex");
+    const char *role = R.full ? "receives and transmits (full duplex)" : "half duplex";
+#ifdef RDOF_TIER3
+    if (hat_on)
+        role = "the trunked site's carrier (full duplex)";
+#endif
+    snprintf(m->role, sizeof m->role, "%s", role);
     snprintf(m->port, sizeof m->port, "%s", P.path ? P.path : "");
     snprintf(m->version, sizeof m->version, "%s", R.client.version);
     snprintf(m->state, sizeof m->state, "%s", R.keyed ? "keyed" : "idle");
@@ -6404,6 +6495,14 @@ static void web_publish(double rx, double tx, int cc)
     w.hblink_tx = NET.peer.tx, w.hblink_rx = NET.peer.rx;
     if (net_on)
         rdof_hb_peer_login_status(&NET.peer, w.brandmeister, sizeof w.brandmeister);
+#ifdef RDOF_TIER3
+    if (hat_on) /* the modem is the site's carrier, and the BrandMeister login the site's */
+        w.role = RDOF_HOSTWEB_SITE;
+    bool bm_up;
+    unsigned bm_tx, bm_rx;
+    if (!net_on && rdofradio_t3_bm(w.brandmeister, sizeof w.brandmeister, &bm_up, &bm_tx, &bm_rx))
+        w.links = true, w.has_hblink = true, w.hblink = bm_up, w.hblink_tx = bm_tx, w.hblink_rx = bm_rx;
+#endif
     for (int i = 0; i < nchn && w.nchan < 16; i++) {
         const chan_t *m = &CHN[i];
         const int r = R.rx.rssi[m->c];
@@ -8890,39 +8989,54 @@ static bool hat_modem_up(void)
 /* tier3-hat.md 3.9: the site's CW ID, every cwid_every_s (from cwid_early_s before) at the first time with no call on
  * the site and no bench job. The site pauses as for a job, the modem goes idle for the CW, then it is set up on the
  * site's carrier again. */
-#define HAT_CW_START_S 2.0 /* for the modem to key for the CW */
+#define HAT_CW_START_S 3.0 /* for the modem to key for the CW, from the send */
 #define HAT_CW_MAX_S 60.0  /* 40 characters at the slowest speed in use, with room */
+#define HAT_CW_RETRY_S 30.0 /* an ID that didn't go out: tried again this much later, once a period */
 static double hat_last_id = -INFINITY;
+static bool hat_cw_retry; /* the ID now due is that retry */
 
-static bool hat_cw_done(void)
+static bool hat_cw_done(double t0)
 {
-    const double t0 = now_s();
     bool on = false;
     while (!stop && !P.gone && now_s() - t0 < HAT_CW_MAX_S) {
         rdof_mmdvm_status_t st = {0};
         if (rdof_modem_status(&R.client, &st)) {
             on = on || st.transmitting;
-            if (!st.transmitting && (on || now_s() - t0 >= HAT_CW_START_S))
+            if (!st.transmitting && on)
                 return true;
+            if (!on && now_s() - t0 >= HAT_CW_START_S)
+                break; /* lost on the way, or refused late: the modem answers only to refuse */
         }
         p_sleep(NULL, 50);
     }
-    snprintf(R.client.error, sizeof R.client.error, "still sending the CW ID after %.0f s", HAT_CW_MAX_S);
+    if (on)
+        snprintf(R.client.error, sizeof R.client.error, "still sending the CW ID after %.0f s", HAT_CW_MAX_S);
+    else
+        snprintf(R.client.error, sizeof R.client.error, "the modem didn't key for it");
     return false;
 }
 
 static void hat_cwid(double now)
 {
     const rdofradio_t3_cfg_t *t = &t3cfg.t;
-    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s - t->cwid_early_s || !rdofradio_t3_hat_quiet())
+    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s - t->cwid_early_s || !rdofradio_t3_hat_quiet()
+        || !rdofradio_t3_hat_id_wanted())
         return;
     hat_last_id = now;
     rdofradio_t3_hat_pause(true, "the CW ID");
-    if (rdof_modem_dmr_start(&R.client, false) && mm_unkey() && rdof_modem_send_cwid(&R.client, t->cwid) &&
-        hat_cw_done())
-        say("tier3: CW ID %s\n", t->cwid);
-    else
-        say("tier3: CW ID: %s\n", R.client.error);
+    const bool retry = hat_cw_retry;
+    bool ok = rdof_modem_dmr_start(&R.client, false) && mm_unkey();
+    const double sent = now_s();
+    if (ok && rdof_modem_send_cwid_unacked(&R.client, t->cwid) && hat_cw_done(sent))
+        say("tier3: CW ID %s\n", t->cwid), hat_cw_retry = false, rdofradio_t3_hat_id_sent();
+    else if (retry) /* the second in a row: the usual period on, so a modem that never sends doesn't pause the site */
+        say("tier3: CW ID: %s\n", R.client.error), hat_cw_retry = false;
+    else {
+        const double wait = t->cwid_every_s - t->cwid_early_s;
+        hat_last_id = now - wait + fmin(HAT_CW_RETRY_S, wait); /* not sent: again soon, not a whole period on */
+        hat_cw_retry = true;
+        say("tier3: CW ID: %s; again in %.0f s\n", R.client.error, fmin(HAT_CW_RETRY_S, wait));
+    }
     if (!rdof_modem_start(&R.client, 1) || !hat_modem_up())
         say("tier3: the modem didn't go back to the trunked site after the CW ID: %s\n", R.client.error);
     rdofradio_t3_hat_pause(false, NULL);
@@ -9795,6 +9909,10 @@ static int run(int argc, char **argv)
             if (!rdofradio_t3_standby(&rcfg, &stop)) /* a standby box: not until the active one is gone */
                 return 0;
             if (to.sim_n > 0 || (to.sim_script && to.air_ms <= 0) || to.sim_ext) {
+#ifndef RDOF_SIM
+                fprintf(stderr, "--sim-air: this rdofradio is built without the simulators (RDOF_SIM)\n");
+                return 2;
+#endif
                 const int rc = rdofradio_t3_sim(&rcfg, &to, &stop);
                 return rdofradio_t3_fenced() ? 75 : rc;
             }

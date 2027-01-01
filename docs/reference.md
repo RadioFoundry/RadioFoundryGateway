@@ -106,7 +106,7 @@ What runs:
 | `rdof_site_tests`, `rdof_plan_tests`, `rdof_schema_tests`, `rdof_combos_tests` | settings version 3: the parser, router and pool; the plan and its units; the JSON schema (Node) over `fixtures/config/v3/` and `config/examples/`; which hardware mixes the board and rdofradio take |
 | `rdof_bm_tests`, `rdof_rdofnet_tests`, `rdof_mqttnet_tests` | the BrandMeister login against a fake master; rdofradio's HBlink4 peer on the loopback; the MQTT network's messages |
 | `rdof_t3rf_tests`, `rdof_t3soft_tests`, `rdof_t3spec_rf_tests`, `rdof_t3_tests`, `rdof_t3unit_tests`, `rdof_t3_cargo_tests`, `rdof_t3split_tests`, `rdof_t3split2_tests`, `rdof_t3split3_tests` | the Tier III site ([tier3.md](spec/fw/tier3.md) 12): the radio layer, its coding against a reference encoder written from the standard, the controller, the joined-up site with simulated MSs, the Rust's own tests, the split layouts. Built with `RDOF_TIER3` |
-| `rdofradio_e2e_t3_*` | no RF, rdofradio running a site (`host-tests/e2e_t3_*`): simulated MSs (`airms`), two sites on `fakebm` (`bm`, `bm_mqtt`), two and four carriers out of one SDR (`car2`, `car4`), a duplex MMDVM modem (`hat`; alone: `hat_alone`, `hat_bm`; its offsets: `hat_offset`), the IP gateway (`ipgw`), late entry (`late`), emergency pre-emption (`preempt`), split halves (`split`, `radios`), a standby pair (`standby`), a broker whose name is slow to look up (`lookup`) |
+| `rdofradio_e2e_t3_*` | no RF, rdofradio running a site (`host-tests/e2e_t3_*`): simulated MSs (`airms`), two sites on `fakebm` (`bm`, `bm_mqtt`), two and four carriers out of one SDR (`car2`, `car4`), a duplex MMDVM modem (`hat`; alone: `hat_alone`, `hat_bm`; its offsets: `hat_offset`), the IP gateway (`ipgw`), late entry (`late`), phone calls with a SIP server, a far phone and a fake vocoder on the host (`phone`; two at once on two carriers: `phone2`; Python 3), emergency pre-emption (`preempt`), split halves (`split`, `radios`), a standby pair (`standby`), a broker whose name is slow to look up (`lookup`) |
 | `rdofradio_e2e_brandmeister`, `rdofradio_e2e_homebrew` | no RF, three processes (`host-tests/e2e_login.sh`): rdofradio on `fakemodem` logs in to `fakebm`, a radio's private call goes up, the parrot's echo goes out on air, RPTCL at exit |
 | `rdofradio_e2e_ipgw` | no RF, no network (`host-tests/e2e_ipgw.sh`): `config/examples`' standalone MMDVM settings, simplex then duplex: a radio's confirmed UDP text goes out through the IP gateway to a listener, its ACK and the listener's reply go out on air |
 | `rdofradio_e2e_examples` | each file in `config/examples` as written, on simulated hardware, with its clock, bench and network (`host-tests/test_examples.py`) |
@@ -279,7 +279,7 @@ sockets, NVS, HTTP, MQTT) stays in each target.
 | `netcalls`, `status` | network calls, `tx`, status and Receiver messages |
 | `site`, `idset` | the settings parser (version 3), ID sets, the gateway's `rules` as what each network may not carry ([config-v3.md](spec/fw/config-v3.md) §8.1), the resolved view (C only) |
 | `siteplan` | one parse of the settings into what runs: units, devices, checks ([config-v3.md](spec/fw/config-v3.md) §12, §13.1) (C only) |
-| `t3rf`, `t3cfg`, `t3unit`, `t3sim` | Rust only (`rust/src/t3*.rs`, the `tier3` feature, in `rdof_common` with `RDOF_TIER3`; C API in `rdof/t3*.h`): a trunked site's radio layer (control blocks and UDT blocks to bursts and back, packet data repeated on its channels, the CACH, the carriers' slots); its settings into the controller's (`rdof/t3.h`: [tier3.md](spec/fw/tier3.md); the controller, its short data, packet data, talkgroup lists (list subscription, DGNA) and supplementary services (stun/revive/kill, ALS, call diversion), `t3site`, `t3sdata`, `t3pdata` (and `t3pdrate`, packet data blocks at each rate and the selective retry; `t3pdnet`, packet data across sites), `t3tglist`, `t3supp`, `t3udt`, are the `t3` feature); the Reverse Channel burst (`t3rc`); the controller's own parts in child modules (`t3emerg` pre-emption, `t3status` status delivery, `t3bcast` the other C_BCASTs (Vote_Now with VOTE_BLK, the neighbors' TSCC channels in Chan_Freq), mass re-registration and power save, `t3tscc` C_MOVE and the hibernating TSCC, `t3duplex` full-duplex calls, `t3composite` the composite TSCC, `t3intr` transmit interrupt, `t3pcheck` the radio check and selective clear on a payload channel, `t3auth`/`t3authsite` authentication, `t3park` the field-site behaviors on a payload channel); the site's BrandMeister login (`t3bm`); a carrier on a stock duplex MMDVM modem (`t3hat`); the site in one sans-IO core: the controller, the radio layer and mqtt-net (streams, setup, short data, records, `where/`, `cfg`, `cmd`, status, activity), opaque, `rdof_t3unit_size()` bytes; simulated MSs on its air through the burst path |
+| `t3rf`, `t3cfg`, `t3unit`, `t3sim` | Rust only (`rust/src/t3*.rs`, the `tier3` feature, in `rdof_common` with `RDOF_TIER3`; C API in `rdof/t3*.h`): a trunked site's radio layer (control blocks and UDT blocks to bursts and back, packet data repeated on its channels, the CACH, the carriers' slots); its settings into the controller's (`rdof/t3.h`: [tier3.md](spec/fw/tier3.md); the controller, its short data, packet data, talkgroup lists (list subscription, DGNA) and supplementary services (stun/revive/kill, ALS, call diversion), `t3site`, `t3sdata`, `t3pdata` (and `t3pdrate`, packet data blocks at each rate and the selective retry; `t3pdnet`, packet data across sites), `t3tglist`, `t3supp`, `t3udt`, are the `t3` feature); the Reverse Channel burst (`t3rc`); the controller's own parts in child modules (`t3emerg` pre-emption, `t3status` status delivery, `t3bcast` the other C_BCASTs (Vote_Now with VOTE_BLK, the neighbors' TSCC channels in Chan_Freq), mass re-registration and power save, `t3tscc` C_MOVE and the hibernating TSCC, `t3duplex` full-duplex calls, `t3composite` the composite TSCC, `t3intr` transmit interrupt, `t3pcheck` the radio check and selective clear on a payload channel, `t3auth`/`t3authsite` authentication, `t3park` the field-site behaviors on a payload channel, `t3phone` phone calls through PSTNI); the site's BrandMeister login (`t3bm`); a carrier on a stock duplex MMDVM modem (`t3hat`); the site in one sans-IO core: the controller, the radio layer and mqtt-net (streams, setup, short data, records, `where/`, `cfg`, `cmd`, status, activity) and the phone line (`t3phline`: SIP with `sip`, RTP with `g711`, the network vocoder's client `vocoder`), opaque, `rdof_t3unit_size()` bytes; simulated MSs on its air through the burst path |
 | `config`, `jsonp` | a unit's settings from the plan (`rdof_plan_radio`), what a board runs, the port checks; the JSON reader |
 | `router`, `siteroute` | the call router: which network an RF call goes to, which paths a network call goes out on (C only) |
 | `mqttnet`, `mnctl` | the MQTT network's messages; call setup, registration records, provisioning and node commands ([mqtt-net.md](spec/fw/mqtt-net.md)) (C only) |
@@ -938,11 +938,11 @@ transmitter ([transmitters.md](spec/fw/transmitters.md)).
   gate from `netclock_quality()`. Unkeyed, the duplex slot clock snaps to the grid; keyed, it's steered a sample a
   slot; the carrier is corrected by the crystal's ppm. Host tests: `test_utc_tx` (a crystal 25 ppm fast and 0–2 ms of
   arrival jitter: 30 s keyed within 97 µs of the grid), `test_utc_rx`, `test_split_tx_utc`, `test_pair_utc`.
-- **The LR2021's part:** half duplex, `RDOF_FE_TX_FREQ` at 48 kS/s, tuned by `tx_tune` within 1 MHz of the
-  receiver's center. The reader pulls the modulator 40 ms ahead, 2 ms a turn; each keyed span goes out as one run of
-  frequency samples (fdev 2048) through `lr2021_iq_transmit`, its SetTx timed to about ±10 us (R3.48), and the
-  receiver restarts with no CalibFE (R3.16). Every channel is muted while it sends. A log line a transmission: runs,
-  late, early (R3.17), underflows, the key-up error.
+- **The LR2021's part:** half duplex, `RDOF_FE_TX_FREQ` at 48 kS/s, tuned by `tx_tune` within 1 MHz of the receiver's
+  center. The reader pulls the modulator 40 ms ahead (a bench signal 128 ms, R3.67), 2 ms a turn; each keyed span goes
+  out as one run of frequency samples (fdev 2048) through `lr2021_iq_transmit`, its SetTx timed to about ±10 us (R3.48),
+  and the receiver restarts with no CalibFE (R3.16). Every channel is muted while it sends. A log line a transmission:
+  runs, late, early (R3.17), underflows, the key-up error.
 - **Measured:** on the W12 (2026-10-24) a 29-burst call through `WS /tx via=modem` at +10 dBm on 438.2625 MHz
   decoded whole on the SDR bench (0 FEC failures, about 0.9% bit errors, within 26 us of the TDMA grid); a 3 s call
   (2026-10-27): 50 of 50 bursts, spaced 59.96-60.04 ms.
@@ -1620,18 +1620,29 @@ PlutoSDR's firmware has libiio and libad9361, so a build for its ARM runs on a s
 (on ADI's firmware) with nothing installed. `ip:192.168.2.1` or `usb:` reach a Pluto from a host. Setting one up
 step by step: [plutosdr.md](plutosdr.md).
 
-**Build:** `tools/pluto/build.sh` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older than the
-firmware's, against ADI's v0.38 sysroot. It writes `build/pluto/rdof-pluto.tar.gz` (`rdofradio`, `rdofsdr`,
-`rdofchz`; they need only libiio, libad9361 and libc) and `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` (the
-installer, below; each GitHub release has it too). It fails when `rdofradio.xz` is over 605 KiB, the most the
-installer puts in the Pluto's settings flash: `run.sh` wants 80 KB left after the program, since jffs2 refuses writes
-once less than an erase block (64 KB) is free past them (2026-11-29: an image that left 68 KB failed half-installed).
-A bigger one goes on the SD card's RDOF partition, or runs from RAM. To make room, the Pluto build leaves out the
-no-RF test simulators (`--sim-sdr`, `--sim-ext`, `--mmdvm sim-hat`: CMake `RDOF_SIM`, `RDOF_PLUTO_SIM=ON` keeps them),
-the trunked site on an MMDVM modem with no SDR (CMake `RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE=ON` keeps it) and the
-bench's measure op (`RDOF_PLUTO_MEAS`). A site on a modem with the Pluto's receiver hearing its carrier runs. It keeps the web page (`RDOF_PLUTO_WEB`) and the trunked site
-(`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off. The page is in English only:
-`RDOF_PLUTO_LANGS="zh"` adds a language ([translating.md](translating.md)).
+**Build:** `tools/pluto/build.sh [spi-flash|full]` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older
+than the firmware's, against ADI's v0.38 sysroot. The programs need only libiio, libad9361 and libc. Two builds, each
+with its installer (below); each GitHub release has both bundles:
+
+| Build | Writes | What's in it | `rdofradio.xz` |
+|---|---|---|---|
+| `flash` (the default) | `build/pluto/rdof-pluto.tar.gz` (`rdofradio`, `rdofsdr`, `rdofchz`), `build/pluto/rdof-pluto-bundle-VERSION.tar.gz` | the repeater, the transceiver and the trunked site, the web page in English, MQTT | 531 KB, at most 605 KiB |
+| `full` | `build/pluto/full/rdof-pluto-full.tar.gz`, `build/pluto/rdof-pluto-full-bundle-VERSION.tar.gz` | that, and the bench (`--bench`), the full measure op, the simulators, the trunked site on an MMDVM modem alone and every web language | 762 KB, at most 1.8 MB |
+
+- **flash:** fails when `rdofradio.xz` is over 605 KiB, the most the installer puts in the Pluto's settings flash:
+  `run.sh` wants 80 KB left after the program, since jffs2 refuses writes once less than an erase block (64 KB) is
+  free past them (an image that left 68 KB failed half-installed).
+- **full:** runs from the SD card's RDOF partition or from RAM (`install.sh --ram`). Its limit leaves room on the
+  smallest partition (4 MiB) for an update beside the program it replaces.
+- What the SPI flash build leaves out, each its own switch: the bench's line protocol (CMake `RDOF_BENCH`,
+  `RDOF_PLUTO_BENCH`; `--bench`'s port then answers each request with an `unsupported` error saying why, and an old
+  `flags` still starts), most of the difference; the
+  simulators for tests (`--sim-sdr`, `--sim-ext`, `--sim-air`, `--air-ms`, `--mmdvm sim-hat`: `RDOF_SIM`,
+  `RDOF_PLUTO_SIM`); the trunked site on an MMDVM modem with no SDR (`RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE`); the
+  measure op (`RDOF_PLUTO_MEAS`); the page's languages (`RDOF_PLUTO_LANGS`, [translating.md](translating.md)). A
+  site on a modem with the Pluto's receiver hearing its carrier runs. Both keep the web page (`RDOF_PLUTO_WEB`) and
+  the trunked site (`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
+- Leaving the bench out took the SPI flash build from 671 KB to 531 KB of xz; LTO for the C made it 1 KB bigger.
 
 **Run** from `/tmp` (RAM):
 
@@ -1678,17 +1689,19 @@ starts `rdofradio` again 5 s after it exits.
   puts the old one back if the new one ends in error within 30 s.
 - **The SD card:** a program too big for the flash goes in `rdof/` on the card's `RDOF` partition. `install.sh` makes
   it once, after the boot partition, which isn't touched (it reads a write back first, to catch a fake card).
-  `run.sh` mounts it read-only and runs the newer of the two places' programs, by a sequence number beside each
+  `run.sh` mounts it read-only and runs the newest of the places' programs, by a sequence number beside each
   (`host-tests/pluto_bundle.sh`). The tested Pluto+'s card fails the check: labeled 128 MB, it says 3.76 GiB, and past
   121 MiB keeps writes only at the front of each MiB (2026-11-15). There a program too big for the flash runs from RAM
   until a genuine card goes in. Bulk reads of that card while rdofradio ran rebooted the Pluto twice.
+- **RAM:** `install.sh --ram` puts the program in `/tmp/rdof/ram`: it runs until the next reboot, which starts the
+  one installed in the flash or on the SD card (the newest by sequence number). The settings and `run.sh` still go
+  in the flash. An update from the page while it runs from RAM goes in RAM too, the flash's and the card's untouched.
+  The way to run the full build on a Pluto with no SD card.
 - **Size:** the flash (`mtd2`, jffs2, 896 KB) holds the program and the settings, about 690 KB of program at most.
-  The bundle's program is xz (`xz -9e --check=crc32`, `lc=2,lp=2` for ARM code; no BCJ filter, which busybox's
-  `unxz` can't decode), with its Rust at opt-level "z": 616 KB with the web page, Tier III, BrandMeister and the
-  bench's `iq` and multi-carrier transmit (2026-11-23). `gzip -9` gave 746 KB for an older build without
-  BrandMeister. Keep about 70 KB of the flash free: near 60 KB jffs2 refuses small writes (settings,
-  `netclock.state`). A bundle from before xz installed `rdofradio.gz`; `install.sh` replaces it, and `run.sh` runs
-  either.
+  The bundle's program is xz (`xz -9e --check=crc32`, `lc=3,lp=1,pb=1` for Thumb-2; no BCJ filter, which busybox's
+  `unxz` can't decode), with its Rust at opt-level "z": the SPI flash build 531 KB, the full one 762 KB. Keep about 70 KB
+  of the flash free: near 60 KB jffs2 refuses small writes (settings, `netclock.state`). A bundle from before xz
+  installed `rdofradio.gz`; `install.sh` replaces it, and `run.sh` runs either.
 - The Pluto makes a new ssh host key at every boot, so the script doesn't check it.
 - At `--tx-gain 0` (the default) the start's calibration pulse isn't heard, so the outbound slot timing isn't
   measured.
@@ -1927,6 +1940,10 @@ idle status that keeps it in hotspot mode.
   entry onto a slot whose talkgroup is already keyed.
 - Not on air yet: carrier B on a split radio, the all-split and two-radio sites, three or four SDR carriers, kill,
   full-duplex calls, the standby controller (tier3.md 13).
+- Phone calls (tier3.md §3.23): checked with simulated radios, a SIP server and a fake vocoder on the host, two at
+  once on two carriers; on air on a one-carrier site with a PBX and a network vocoder, calls placed and taken, the
+  radio heard at the far end; the far end heard on the radio, and two calls at once, not yet tried on air. Half
+  duplex; full duplex (PSTNDI) is designed, not built.
 - Every radio tried runs RadioFoundry's MS engine; no standard Tier III radio from another maker has been tried.
 - A Tier III site on a board; a P25 trunked site.
 

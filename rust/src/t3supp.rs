@@ -472,7 +472,7 @@ impl Site {
     fn div_notice(&mut self, caller: u32, to: u32, group: bool) {
         // the One Key flag 0: it "is applicable to the DGNA service" only (7.2.36)
         let Some(b) = AddrList::blocks(false, &[to]) else { return };
-        if !self.sd_notice(caller, if group { GPI } else { MSI }, &b) {
+        if !self.sd_notice(caller, if group { GPI } else { MSI }, &b, FMT_ADDRESS, 0) {
             self.refuse(R_SYSBUSY, caller, to);
         }
     }

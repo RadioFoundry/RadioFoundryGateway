@@ -23,10 +23,10 @@ use crate::plan::RdofIdset;
 use crate::t3cfg::{rdof_t3cfg_check, rdof_t3cfg_site};
 use crate::t3pdnet::{NetData, PdNet, HELD, RESULT_DELIVERED, RESULT_NO_RESPONSE, RESULT_UNCONFIRMED};
 use crate::t3rf::{
-    rdof_t3rf_block_burst, rdof_t3rf_burst_block, rdof_t3rf_channel, rdof_t3rf_close, rdof_t3rf_control,
-    rdof_t3rf_data, rdof_t3rf_duplex, rdof_t3rf_init, rdof_t3rf_net, rdof_t3rf_net_end, rdof_t3rf_open,
-    rdof_t3rf_rc, rdof_t3rf_room, rdof_t3rf_rx, rdof_t3rf_slot, rdof_t3rf_split_pump, rdof_t3rf_tick, T3rf,
-    T3rfIo, T3rfSplit, WARMUP,
+    rdof_t3rf_block_burst, rdof_t3rf_burst_block, rdof_t3rf_carrier_busy, rdof_t3rf_channel, rdof_t3rf_close,
+    rdof_t3rf_control, rdof_t3rf_data, rdof_t3rf_duplex, rdof_t3rf_gw, rdof_t3rf_init, rdof_t3rf_net,
+    rdof_t3rf_net_end, rdof_t3rf_open, rdof_t3rf_rc, rdof_t3rf_room, rdof_t3rf_rx, rdof_t3rf_slot,
+    rdof_t3rf_split_pump, rdof_t3rf_tick, T3rf, T3rfIo, T3rfSplit, PDU_OK, WARMUP,
 };
 use crate::t3site::{
     self as t3, Cfg, Event, IdSet, MsPolicy, Neighbor, Policy, Record, Setup, Site, SlotOut, Status, TgPolicy, REV_CALL,
@@ -37,8 +37,13 @@ use crate::tracker::{RdofBurst, RdofFrame};
 
 #[path = "t3bm.rs"]
 mod t3bm;
+#[path = "t3phline.rs"]
+pub mod t3phline;
+pub use t3phline::{LineCounts, PhoneCfg};
 #[path = "t3watch.rs"]
 mod t3watch;
+#[path = "t3parrot.rs"]
+pub mod t3parrot;
 
 const CARRIERS: usize = t3::CARRIERS;
 const CHANNELS: usize = t3::CHANNELS;
@@ -138,6 +143,11 @@ pub struct Io {
         Option<unsafe extern "C" fn(ctx: *mut c_void, ch: c_int, dt: c_int, burst: *const u8, src: u32, dst: u32)>,
     /// A DMRD packet (HBlink's 55 bytes) for the site's BrandMeister login (rdof_t3unit_bm). NULL: none.
     pub dmrd: Option<unsafe extern "C" fn(ctx: *mut c_void, pkt: *const u8, len: usize)>,
+    /// A network call the site airs on channel ch starts (start) or ends, for last heard. NULL: none.
+    pub net_call:
+        Option<unsafe extern "C" fn(ctx: *mut c_void, start: bool, ch: c_int, src: u32, dst: u32, group: bool)>,
+    /// A datagram for phone calls' socket sock (t3phline SOCK_*) to ip (host order):port. NULL: no phone line.
+    pub udp: Option<unsafe extern "C" fn(ctx: *mut c_void, sock: c_int, ip: u32, port: u16, d: *const u8, len: usize)>,
 }
 
 /// rdof_t3unit_counts_t
@@ -207,6 +217,7 @@ pub struct MnRecord {
     pub area: c_int,
     pub ps_rq: c_int,
     pub ps_off: c_int,
+    pub reg_ms: i64,
 }
 
 /// rdof_mn_where_t
@@ -637,6 +648,7 @@ pub struct Unit {
     ring: [Held; RING],
     k_next: i64,              // the next slot for the controller; -1 before the first
     ch_flags: [u8; CHANNELS], // t3::F_* of the call on each channel (0: none)
+    net_talker: [(u32, u32, bool); CHANNELS], // the network call each channel airs, for io.net_call; src 0: none
     st: [Stream; STREAMS],
     tgs: [u32; TGS],
     ntgs: usize,
@@ -662,10 +674,15 @@ pub struct Unit {
     pd_from: [(u32, [u8; NODE_MAX + 1]); HELD],
     // the site's own BrandMeister login (t3bm.rs)
     bm: t3bm::Bm,
+    // the site's own parrot (t3parrot.rs)
+    parrot: t3parrot::SiteParrot,
     // what the site's rules keep off each network (config-v3.md 8.1): [NET_MQTT, NET_BM][DENY_TG, DENY_PC]
     deny: [[Deny; 2]; 2],
     // the web page's view of registrations and recent activity (t3watch.rs)
     watch: t3watch::Watch,
+    records_gen: u32, // moves on each record change: the records file is written again (rdof_t3unit_records_gen)
+    // phone calls' line (t3phline.rs)
+    phone: t3phline::Line,
 }
 
 pub const NET_MQTT: usize = 0;
@@ -708,7 +725,7 @@ struct DataDown {
     bursts: [[u8; 33]; DATA_BURSTS],
 }
 
-/// A carrier's voice CW ID going out (tier3.md 3.23): its bursts are made as the channel's queue takes them.
+/// A carrier's voice CW ID going out (tier3.md 3.25): its bursts are made as the channel's queue takes them.
 #[derive(Clone, Copy)]
 struct VoiceIdTx {
     on: bool,
@@ -973,6 +990,15 @@ unsafe fn record_out(u: *mut Unit, id: u32, del: bool) {
         (*u).n.records_out += 1;
         return;
     }
+    let reg = (*(*u).site).reg_ms(id).unwrap_or(0);
+    if record_json(&r, reg, &mut j) != 0 {
+        publish_str(u, cp(&t), cp(&j), 1, true);
+        (*u).n.records_out += 1;
+    }
+}
+
+/// A record as the network's JSON (mqtt-net.md), NUL terminated: its length, 0 when it doesn't fit.
+unsafe fn record_json(r: &Record, reg_ms: i64, j: &mut [u8]) -> usize {
     let ntg = usize::from(r.ntg).min(MN_REC_TG);
     let mut m = MnRecord {
         id: r.id,
@@ -985,12 +1011,10 @@ unsafe fn record_out(u: *mut Unit, id: u32, del: bool) {
         area: c_int::from(r.area),
         ps_rq: c_int::from(r.ps_rq),
         ps_off: c_int::from(r.ps_off),
+        reg_ms,
     };
     m.tg[..ntg].copy_from_slice(&r.tg[..ntg]);
-    if rdof_mn_record_json(&m, cpm(&mut j), j.len()) != 0 {
-        publish_str(u, cp(&t), cp(&j), 1, true);
-        (*u).n.records_out += 1;
-    }
+    rdof_mn_record_json(&m, cpm(j), j.len())
 }
 
 /// The called party's side answers (mqtt-net.md 9.4): its messages come from the called radio to the caller. The
@@ -1252,6 +1276,7 @@ unsafe fn stream_map(u: *mut Unit, id: u32, ch: c_int) {
     }
     (*s).mapped = true;
     (*s).ch = ch;
+    net_call(u, ch as usize, Some(((*s).src, (*s).dst, (*s).group))); // its talker's row: a new one ends the last
     for h in 0..(*s).nhold {
         if !rdof_t3rf_net(rf(u), ch, addr_of!((*s).hold[h])) {
             (*u).n.net_dropped += 1;
@@ -1265,6 +1290,11 @@ unsafe fn stream_end(u: *mut Unit, i: usize, term: bool) {
     if (*s).mapped && !term {
         rdof_t3rf_net_end(rf(u), (*s).ch);
     }
+    if (*s).mapped && (0..CHANNELS as c_int).contains(&(*s).ch)
+        && (*u).net_talker[(*s).ch as usize] == ((*s).src, (*s).dst, (*s).group)
+    {
+        net_call(u, (*s).ch as usize, None); // its row ends with the stream, not the channel's hang
+    }
     if (*s).group {
         t3::rdof_t3_net_group_end((*u).site, (*s).stream);
     } else {
@@ -1274,6 +1304,27 @@ unsafe fn stream_end(u: *mut Unit, i: usize, term: bool) {
 }
 
 // ── the controller's events ────────────────────────────────────────────────────
+
+/// A network stream on channel ch for io.net_call (last heard): mapped to it, it starts its talker's row and ends the
+/// one before; it ends with the stream (or the channel). A radio's late entry or its own over isn't a network talker.
+unsafe fn net_call(u: *mut Unit, ch: usize, call: Option<(u32, u32, bool)>) {
+    let Some(f) = (*u).io.net_call else { return };
+    if ch >= CHANNELS {
+        return;
+    }
+    let had = (*u).net_talker[ch];
+    if call == Some(had) {
+        return;
+    }
+    if had.0 != 0 {
+        f((*u).io.ctx, false, ch as c_int, had.0, had.1, had.2);
+        (*u).net_talker[ch] = (0, 0, false);
+    }
+    if let Some((src, dst, group)) = call {
+        (*u).net_talker[ch] = (src, dst, group);
+        f((*u).io.ctx, true, ch as c_int, src, dst, group);
+    }
+}
 
 unsafe fn drain(u: *mut Unit) {
     let mut e = Event::default();
@@ -1293,10 +1344,12 @@ unsafe fn drain(u: *mut Unit) {
                     if e.stream != 0 {
                         stream_map(u, e.stream, ch as c_int);
                     }
+                    t3parrot::opened(u, ch as c_int, e.src, e.dst, e.flags);
                 }
             }
             t3::EV_CH_CLOSE => {
                 (*u).watch.add((*u).now_ms, &e);
+                net_call(u, usize::from(e.ch), None);
                 let ch = c_int::from(e.ch);
                 rdof_t3rf_rc(rf(u), ch ^ 1, -1); // an RC for its talker not sent yet
                 if usize::from(e.ch) < CHANNELS {
@@ -1320,6 +1373,7 @@ unsafe fn drain(u: *mut Unit) {
                 if usize::from(e.ch) < CHANNELS {
                     (*u).ch_flags[usize::from(e.ch)] = 0;
                     t3bm::bm_ch_closed(u, usize::from(e.ch));
+                    t3parrot::closed(u, c_int::from(e.ch));
                 }
                 for i in 0..STREAMS {
                     let s = addr_of_mut!((*u).st[i]);
@@ -1332,8 +1386,10 @@ unsafe fn drain(u: *mut Unit) {
             t3::EV_VOICE_ID => vid_event(u, &e),
             t3::EV_CH_STREAM => stream_map(u, e.stream, c_int::from(e.ch)),
             t3::EV_NET_SETUP => {
-                setup_out(u, &e);
-                t3bm::bm_setup_out(u, &e);
+                if !t3parrot::setup(u, &e) {
+                    setup_out(u, &e);
+                    t3bm::bm_setup_out(u, &e);
+                }
             }
             t3::EV_NET_SD => sdata_out(u, &e),
             t3::EV_SD => sdata_here(u, &e),
@@ -1343,6 +1399,7 @@ unsafe fn drain(u: *mut Unit) {
             }
             t3::EV_NET_SUBS => subs = true,
             t3::EV_RECORD => {
+                (*u).records_gen = (*u).records_gen.wrapping_add(1);
                 record_out(u, e.src, e.why == 1);
                 t3bm::bm_record(u, e.src, e.why == 1);
             }
@@ -1365,6 +1422,10 @@ unsafe fn drain(u: *mut Unit) {
                 o.bytes(b")");
             }),
             t3::EV_LOG => log(u, |o| (o.bytes(b"tier3: "), o.bytes(cstr(&e.text))).1),
+            t3::EV_PHONE => {
+                (*u).watch.add((*u).now_ms, &e);
+                t3phline::event(u, &e);
+            }
             _ => {}
         }
     }
@@ -1468,6 +1529,9 @@ unsafe extern "C" fn io_uplink(ctx: *mut c_void, ch: c_int, f: *const RdofFrame)
         }
         return;
     }
+    if t3parrot::uplink(u, ch, &*f) {
+        return; // the site's parrot's: not to a network
+    }
     let c = ch / 2;
     if (*u).net && (*u).bm.mqtt_up() && (0..CARRIERS as c_int).contains(&c) {
         rdof_mn_up_frame((*u).up[c as usize], f, wall_s(u));
@@ -1478,6 +1542,7 @@ unsafe extern "C" fn io_uplink(ctx: *mut c_void, ch: c_int, f: *const RdofFrame)
             t3bm::bm_frame(u, ch as usize, &*f);
         }
     }
+    t3phline::uplink(u, ch, &*f);
 }
 
 // ── packet data with the site as a party (tier3.md 3.16) ──────────────────────
@@ -1672,7 +1737,7 @@ pub unsafe extern "C" fn rdof_t3unit_data_busy(u: *const Unit) -> bool {
     !u.is_null() && (*u).dl.on
 }
 
-/// Carrier c's transmitter sent a slot, a call's or idle bursts: the carrier owes a voice CW ID (tier3.md 3.23).
+/// Carrier c's transmitter sent a slot, a call's or idle bursts: the carrier owes a voice CW ID (tier3.md 3.25).
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_carrier_sent(u: *mut Unit, c: c_int) {
     if !u.is_null() && c >= 0 {
@@ -1963,7 +2028,14 @@ unsafe fn data_result(u: *mut Unit, src: u32, dst: u32, from: u32, result: u8, t
 
 /// A message for the network: a data_pdu item (mqtt-net.md 4.4) on pc/{dst}/{node}, or tg/{tg}/{node}.
 unsafe fn pdata_out(u: *mut Unit, nd: &NetData) {
+    if t3bm::bm_data_out(u, nd) {
+        return; // a call the master took
+    }
     let group = nd.head.group;
+    if denied(u, NET_MQTT, group, nd.head.dst) {
+        (*u).n.data_dropped += 1; // the site's rules keep it off the MQTT network (the master's call, its login gone)
+        return;
+    }
     let path = if (*u).path >= 0 { (*u).path as u8 } else { MN_PATH_NONE };
     let h = MnHdr {
         flags: if group { MN_F_GROUP } else { 0 },
@@ -2131,7 +2203,7 @@ unsafe extern "C" fn up_wall(ctx: *mut c_void) -> f64 {
 // ── the downlink ───────────────────────────────────────────────────────────────
 
 /// A new network stream's slot: the controller told of it. None: not carried.
-unsafe fn stream_new(u: *mut Unit, b: &RdofNetBurst, id: u32, flags: u8) -> Option<usize> {
+unsafe fn stream_new(u: *mut Unit, b: &RdofNetBurst, id: u32, flags: u8, bm: bool) -> Option<usize> {
     if b.terminator {
         return None; // the end of a stream not carried
     }
@@ -2157,7 +2229,7 @@ unsafe fn stream_new(u: *mut Unit, b: &RdofNetBurst, id: u32, flags: u8) -> Opti
     (*s).dst = b.dst;
     (*s).last_ms = (*u).now_ms;
     if b.group {
-        let fl = if flags & MN_F_EMERGENCY != 0 { t3::F_EMERGENCY } else { 0 };
+        let fl = if flags & MN_F_EMERGENCY != 0 { t3::F_EMERGENCY } else { 0 } | if bm { t3::F_FROM_BM } else { 0 };
         t3::rdof_t3_net_group((*u).site, id, b.src, b.dst, fl, (*u).now_ms);
     } else {
         t3::rdof_t3_net_private((*u).site, id, b.src, b.dst, (*u).now_ms);
@@ -2174,11 +2246,12 @@ unsafe extern "C" fn down_burst(
     flags: u8,
     _from: *const c_char,
 ) {
-    net_burst_in(ctx.cast(), &*b, flags, false);
+    net_burst_in(ctx.cast(), &*b, flags, false, false);
 }
 
 /// A burst of a network call, from the MQTT network or the BrandMeister login (bm).
-unsafe fn net_burst_in(u: *mut Unit, b: &RdofNetBurst, flags: u8, bm: bool) {
+/// A network call's burst; `own` the site's own (its parrot's replay), which no network rule keeps off.
+unsafe fn net_burst_in(u: *mut Unit, b: &RdofNetBurst, flags: u8, bm: bool, own: bool) {
     let id = u32::from_be_bytes(b.stream_id);
     let mut f: RdofFrame = core::mem::zeroed();
     rdof_control_to_dt(b.control, &mut f.dt, &mut f.n);
@@ -2200,9 +2273,9 @@ unsafe fn net_burst_in(u: *mut Unit, b: &RdofNetBurst, flags: u8, bm: bool) {
             t3bm::bm_twin(u, id, b, bm);
             return;
         }
-        None if !bm && denied(u, NET_MQTT, b.group, if b.group { b.dst } else { b.src }) => return,
+        None if !bm && !own && denied(u, NET_MQTT, b.group, if b.group { b.dst } else { b.src }) => return,
         None => {
-            let Some(i) = stream_new(u, b, id, flags) else { return };
+            let Some(i) = stream_new(u, b, id, flags, bm) else { return };
             (*u).st[i].bm = bm;
             i
         }
@@ -2614,6 +2687,7 @@ pub unsafe extern "C" fn rdof_t3unit_init(
         return false;
     }
     ptr::write_bytes(u.cast::<u8>(), 0, total);
+    ptr::write(addr_of_mut!((*u).phone), t3phline::Line::new());
     let cfg = &*cfg;
     (*u).io = *io;
     (*u).site = site_mem.cast();
@@ -2748,10 +2822,24 @@ pub unsafe extern "C" fn rdof_t3unit_slot(
 
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_split_pump(u: *mut Unit, o: *mut T3rfSplit, s: *mut c_void, k_now: i64, now: f64) {
+    if !(*o).keyed && (*(*u).site).hibernation().0 {
+        // down for the TSCC's sleep: woken, only Alohas into the lookahead until the half is on the air again (as a
+        // modem or an SDR from its wake); a half down while the TSCC is awake (aligning, not ready) holds nothing back
+        rdof_t3unit_carrier_keying(u, (*o).carrier);
+    }
     if (*u).k_next <= k_now + 4 {
         rdof_t3unit_run(u, k_now + 4, (*u).now_ms);
     }
+    rev_at(u, k_now + 1, false); // its carrier's state at the next slot: a hibernating TSCC's may unkey
+    let keyups = (*o).keyups;
     rdof_t3rf_split_pump(rf(u), o, s, k_now, 0, now);
+    if (*o).keyups != keyups {
+        // keyed afresh: a woken TSCC's lead from the first slot it sends (scheduled, two inside the half's guard)
+        let first = if (*o).scheduled { k_now + 3 } else { k_now + 1 };
+        rdof_t3unit_carrier_keyed(u, (*o).carrier, first);
+    }
+    // the TSCC's half dark while it isn't keyed (not ready, aligning, or the TSCC asleep): no sleep before it airs
+    rdof_t3unit_carrier_dark(u, (*o).carrier, !(*o).keyed);
     drain(u);
 }
 
@@ -2761,6 +2849,65 @@ unsafe fn rev_at(u: *mut Unit, k: i64, inbound: bool) {
     let o = held(u, k);
     let rev = if o.is_null() { 0 } else { (*o).rev };
     (*rf(u)).rev = rev == REV_CALL || inbound && rev == REV_GRANT;
+    (*rf(u)).asleep = !o.is_null() && (*o).asleep != 0;
+}
+
+/// Whether carrier c may be unkeyed now: nothing to send on it in the newest slot the controller ran (a TSCC's
+/// carrier: the TSCC hibernates, tier3.md 3.12, and its other slot is idle). Its front end keys it again when not.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_off(u: *mut Unit, c: c_int) -> bool {
+    if (*u).k_next <= 0 {
+        return false;
+    }
+    rev_at(u, (*u).k_next - 1, false);
+    !rdof_t3rf_carrier_busy(&*rf(u), c)
+}
+
+/// Carrier c keying again after it was off (rdof_t3unit_carrier_off), nothing on the air yet: the TSCC sends only
+/// Alohas until rdof_t3unit_carrier_keyed.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_keying(u: *mut Unit, c: c_int) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_keying();
+    }
+}
+
+/// Carrier c keyed again from slot k after it was off (rdof_t3unit_carrier_off): a TSCC that the site woke itself
+/// sends its lead of Alohas from there.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_keyed(u: *mut Unit, c: c_int, k: i64) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_keyed(k);
+    }
+}
+
+/// Carrier c off the air, or back (dark false), while its TSCC is awake: a pause or a front end placing its slots. A
+/// TSCC doesn't go to sleep while its carrier is dark, so its Hibernating_Flag notices are heard first.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_dark(u: *mut Unit, c: c_int, dark: bool) {
+    if c == 0 && (*u).rf_tscc {
+        (*(*u).site).carrier_dark(dark);
+    }
+}
+
+/// A burst heard on carrier c's inbound while its front end can't number its slot (the carrier down): a good CSBK
+/// of ours wakes a hibernating TSCC (a BS_Dwn_Act, 361-4 6.1.1.2, or a random access, 6.2). Nothing else is taken
+/// from it; the MS sends again once it hears the TSCC. True: it woke the TSCC.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_rx_wake(u: *mut Unit, c: c_int, b: *const RdofBurst) -> bool {
+    if c != 0 || !(*u).rf_tscc || b.is_null() {
+        return false;
+    }
+    let (mut dt, mut cc, mut blk) = (0, 0, [0u8; 24]);
+    if rdof_t3rf_burst_block(&(*b).burst, &mut dt, &mut cc, &mut blk) != PDU_OK
+        || cc != (*rf(u)).cc
+        || dt != c_int::from(crate::t3pdu::DT_CSBK)
+    {
+        return false;
+    }
+    let woke = (*(*u).site).wake_heard();
+    drain(u);
+    woke
 }
 
 /// Carrier c's CACH short LC from slot k (k % 4 == 0) as the controller set it, or -1: what an MS on that carrier
@@ -2807,11 +2954,23 @@ unsafe fn node_message(u: *mut Unit, who: &[u8], info: bool, text: *const c_char
 
 /// {root}/node/{node}/ms/{id}: a registration record of ours, read back (after a restart).
 unsafe fn record_in(u: *mut Unit, leaf: &[u8], text: *const c_char, len: usize) {
+    if record_load(u, leaf, text, len) {
+        (*u).n.records_in += 1;
+    }
+    drain(u);
+    subscribe(u, false);
+}
+
+/// A record's JSON into the site, unless the site's own is as new. False: not loaded (bad ones logged, with what).
+unsafe fn record_load(u: *mut Unit, what: &[u8], text: *const c_char, len: usize) -> bool {
     let mut m: MnRecord = core::mem::zeroed();
     let mut err = [0u8; 96];
     if !rdof_mn_record_parse(text, len, &mut m, cpm(&mut err), err.len()) {
-        log(u, |o| (o.bytes(b"tier3: "), o.bytes(leaf), o.bytes(b": "), o.bytes(cstr(&err))).3);
-        return;
+        log(u, |o| (o.bytes(b"tier3: "), o.bytes(what), o.bytes(b": "), o.bytes(cstr(&err))).3);
+        return false;
+    }
+    if m.exp_ms <= (*u).now_ms {
+        return false; // expired (the site's own clock isn't set yet when a file is read at the start)
     }
     let ntg = (m.ntg.max(0) as usize).min(t3::REG_TGS);
     let mut r = Record {
@@ -2829,13 +2988,93 @@ unsafe fn record_in(u: *mut Unit, leaf: &[u8], text: *const c_char, len: usize) 
     r.tg[..ntg].copy_from_slice(&m.tg[..ntg]);
     let mut have = Record::default();
     if t3::rdof_t3_record((*u).site, m.id, &mut have) && have.at_ms >= m.at_ms {
-        return; // ours is as new: this is the one we published
+        return false; // ours is as new: this is the one we published
     }
-    if t3::rdof_t3_load_record((*u).site, &r) {
-        (*u).n.records_in += 1;
+    (*(*u).site).load_record(&r, m.reg_ms)
+}
+
+/// Moves each time a record changes: the records file is due to be written again.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_records_gen(u: *const Unit) -> u32 {
+    (*u).records_gen
+}
+
+/// Each record of the site, a line of the network's JSON (without the newline), to line. The records written.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_records(
+    u: *const Unit,
+    line: unsafe extern "C" fn(ctx: *mut c_void, text: *const c_char, len: usize),
+    ctx: *mut c_void,
+) -> c_int {
+    let mut j = [0u8; 512];
+    let mut n = 0;
+    for i in 0..t3::REGS {
+        if let Some(r) = (*(*u).site).record_at(i) {
+            let len = record_json(&r, (*(*u).site).reg_ms(r.id).unwrap_or(0), &mut j);
+            if len != 0 {
+                line(ctx, cp(&j), len);
+                n += 1;
+            }
+        }
     }
-    drain(u);
-    subscribe(u, false);
+    // the talkgroup lists after the records they belong to (tier3.md 3.17): this file only, not the network's
+    for i in 0..t3::TGLISTS {
+        if let Some((ms, sub, dgna)) = (*(*u).site).tgl_saved(i) {
+            let len = list_json(ms, &sub, &dgna, &mut j);
+            line(ctx, cp(&j), len);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// A list line of the records file: {"list":MS,"sub":[...],"dgna":[...]}.
+fn list_json(ms: u32, sub: &[u32], dgna: &[u32], j: &mut [u8]) -> usize {
+    let mut o = Out::new(j);
+    o.bytes(b"{\"list\":");
+    o.int(i64::from(ms), 0);
+    for (k, l) in [(&b",\"sub\":["[..], sub), (&b"],\"dgna\":["[..], dgna)] {
+        o.bytes(k);
+        for (i, &tg) in l.iter().enumerate() {
+            if i > 0 {
+                o.byte(b',');
+            }
+            o.int(i64::from(tg), 0);
+        }
+    }
+    o.bytes(b"]}");
+    o.n
+}
+
+/// The numbers of the array after key in a list line, into out; None when the key or its array is missing.
+fn list_nums(t: &[u8], key: &[u8], out: &mut [u32]) -> Option<usize> {
+    let at = t.windows(key.len()).position(|w| w == key)? + key.len();
+    let end = at + t[at..].iter().position(|&c| c == b']')?;
+    let mut n = 0;
+    for v in t[at..end].split(|&c| c == b',').filter(|v| !v.is_empty()) {
+        let x = core::str::from_utf8(v).ok()?.trim().parse::<u32>().ok()?;
+        if n < out.len() {
+            out[n] = x;
+            n += 1;
+        }
+    }
+    Some(n)
+}
+
+/// A line of the records file into the site: a record (an expired one is left out), or a talkgroup list after its
+/// record. Then rdof_t3unit_tick.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_record_line(u: *mut Unit, text: *const c_char, len: usize) -> bool {
+    let t = core::slice::from_raw_parts(text.cast::<u8>(), len);
+    if let Some(rest) = t.strip_prefix(b"{\"list\":") {
+        let ms = rest.iter().take_while(|c| c.is_ascii_digit()).fold(0u64, |a, &c| a * 10 + u64::from(c - b'0'));
+        let (mut sub, mut dgna) = ([0u32; t3::LIST_TGS], [0u32; t3::DGNA_TGS]);
+        let (Some(ns), Some(nd)) = (list_nums(t, b"\"sub\":[", &mut sub), list_nums(t, b"\"dgna\":[", &mut dgna)) else {
+            return false;
+        };
+        return ms <= u64::from(u32::MAX) && (*(*u).site).tgl_restore(ms as u32, &sub[..ns], &dgna[..nd]);
+    }
+    record_load(u, b"records file", text, len)
 }
 
 #[no_mangle]
@@ -2948,6 +3187,8 @@ pub unsafe extern "C" fn rdof_t3unit_tick(u: *mut Unit, now_ms: i64) {
     }
     drain(u);
     t3bm::bm_tick(u);
+    t3parrot::tick(u);
+    t3phline::tick(u);
     if (*u).connected && now_ms - (*u).status_ms >= STATUS_S * 1000 {
         publish_status(u);
     }
@@ -3106,7 +3347,7 @@ macro_rules! layout {
 }
 
 /// The mqtt-net heads: to the end of ctx (what the Rust touches); the C side gives offsetof(ctx) + sizeof(void *).
-static LAYOUTS: [Layout; 22] = [
+static LAYOUTS: [Layout; 24] = [
     layout!("rdof_t3unit_peer_t", Peer),
     layout!("rdof_t3unit_io_t", Io),
     layout!("rdof_t3unit_counts_t", Counts),
@@ -3128,8 +3369,41 @@ static LAYOUTS: [Layout; 22] = [
     layout!("rdof_mn_cmd_t", MnCmd),
     layout!("rdof_mn_up_t head", offset_of!(MnUpHead, ctx) + size_of::<*mut c_void>(), align_of::<MnUpHead>()),
     layout!("rdof_mn_down_t head", offset_of!(MnDownHead, ctx) + size_of::<*mut c_void>(), align_of::<MnDownHead>()),
+    layout!("rdof_t3phone_cfg_t", PhoneCfg),
+    layout!("rdof_t3unit_phone_counts_t", LineCounts),
     Layout { name: null(), size: 0, align: 0 },
 ];
+
+/// Phone calls' line (tier3.md 3.23): false when it's off or its addresses unresolved.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone(u: *mut Unit, c: *const PhoneCfg) -> bool {
+    t3phline::start(u, &*c)
+}
+
+/// A datagram on phone calls' socket sock from ip (host order):port.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_rx(u: *mut Unit, sock: c_int, ip: u32, port: u16, d: *const u8, len: usize) {
+    if !d.is_null() {
+        t3phline::rx(u, sock, crate::sip::Addr { ip, port }, core::slice::from_raw_parts(d, len));
+    }
+}
+
+/// The line stopped: the application closes its sockets (to start it again on a new address, or it failed to).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_stop(u: *mut Unit) {
+    t3phline::stop(u)
+}
+
+/// Whether the line has no call in hand (it can be started again, on a new address, losing nothing).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_idle(u: *mut Unit) -> bool {
+    t3phline::idle(u)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_phone_counts(u: *const Unit) -> *const LineCounts {
+    addr_of!((*u).phone.n)
+}
 
 #[no_mangle]
 pub extern "C" fn rdof_t3unit_layout(i: usize) -> *const Layout {

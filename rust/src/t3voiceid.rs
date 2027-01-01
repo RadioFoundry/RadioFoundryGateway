@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
-//! The voice CW ID (docs/spec/fw/tier3.md section 3.23): each carrier's station identification as Morse in AMBE+2
+//! The voice CW ID (docs/spec/fw/tier3.md section 3.25): each carrier's station identification as Morse in AMBE+2
 //! frames, in a DMR group call on one of its free payload slots. No grant goes out, so no MS follows it, and the TSCC
 //! never stops. This file has when each carrier identifies (a child module of t3site: it works on the site's own
 //! state) and the Morse; t3unit.rs makes the bursts.

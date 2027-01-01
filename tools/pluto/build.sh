@@ -8,27 +8,36 @@
 # else), and libmosquitto 2.1 (EPL-2.0 / EDL-1.0) built here and linked in statically, without TLS (the firmware has
 # no OpenSSL), with the cJSON its build needs (MIT). With pffft, the web page, MQTT, no SoapySDR.
 #
-#   tools/pluto/build.sh          on an x86_64 host with Docker; output in build/pluto/
+#   tools/pluto/build.sh [spi-flash|full]     on an x86_64 host with Docker; output in build/pluto/
 #
+# Two builds, each with its own install bundle (tools/pluto/bundle/README.md):
+# - flash (the default): fits the Pluto's settings flash. The repeater, the transceiver and the trunked site, with the
+#   web page and MQTT; no bench, measure op, simulators, trunked site on a modem alone or web languages.
+#   build/pluto/rdof-pluto.tar.gz (rdofradio, rdofsdr, rdofchz, to try from /tmp) and
+#   build/pluto/rdof-pluto-bundle-VERSION.tar.gz.
+# - full: everything, too big for the flash: it runs from the SD card's RDOF partition or from RAM.
+#   build/pluto/full/rdof-pluto-full.tar.gz and build/pluto/rdof-pluto-full-bundle-VERSION.tar.gz.
 # Then: scp -O build/pluto/rdof-pluto.tar.gz root@192.168.2.1:/tmp (password analog), and on the Pluto
 #   cd /tmp && gunzip -c rdof-pluto.tar.gz | tar -xf - && ./rdofradio --iio local: --allow-tx ... --web 0.0.0.0:8080
-# It also writes the install bundle, build/pluto/rdof-pluto-bundle-VERSION.tar.gz: rdofradio with an install script
-# that sets it up to start at boot and again when it exits (tools/pluto/bundle/README.md). VERSION is
-# $RDOF_VERSION, else git describe, else "dev". RDOF_PLUTO_WEB=OFF leaves the web page out (--web is then
-# accepted and ignored): it saves flash room for a bigger program, such as the trunked site's. RDOF_PLUTO_MEAS
-# (off, basic or full; off by default) is the bench's measure op (docs/spec/bench-api.md 14.12): basic measures
-# power, fm and cal; full adds acp, spurs, harmonics, sweep and ramp, and the bench's specialized ops: the p25 mode,
-# fsk4's air on a modem and the site op. Basic fit the flash, full doesn't (2026-11-30, 756a8511 xz, the simulators
-# out: off 605,704 B, basic 617,308, full 624,916, against 619,520; with the p25 mode and the site op, off 619,256 B
-# and full 665,288): run full from RAM.
-# RDOF_PLUTO_SIM=ON keeps the no-RF test simulators (--sim-sdr, --sim-ext; off by default for flash room: 2026-11-30,
-# a001748f xz: on 615,856 B, off 605,704);
-# RDOF_PLUTO_TIER3=OFF leaves the trunked site out (on by default). RDOF_PLUTO_T3_ALONE=ON adds the trunked site on an
-# MMDVM modem with no SDR (off by default for flash room: the Pluto is an SDR). rdofradio.xz: 625,724 B with it and
-# the simulators' --mmdvm sim-hat (RDOF_PLUTO_SIM), 621,348 without it, 618,264 without either.
-# RDOF_PLUTO_LANGS is the web page's languages besides English (all, or codes: "zh es"; docs/translating.md): none by
-# default, for flash room.
+# VERSION is $RDOF_VERSION, else git describe, else "dev". Each part can be set apart from the build's choice:
+# - RDOF_PLUTO_WEB=OFF leaves the web page out (--web is then accepted and ignored).
+# - RDOF_PLUTO_BENCH: the bench's line protocol, --bench (docs/spec/bench-api.md 14); without it --bench's port answers
+#   every request with an error.
+# - RDOF_PLUTO_MEAS (off, basic or full): the bench's measure op (14.12). Basic measures power, fm and cal; full adds
+#   acp, spurs, harmonics, sweep and ramp, and the bench's specialized ops: the p25 mode, fsk4's air on a modem and
+#   the site op.
+# - RDOF_PLUTO_SIM: the simulators for tests (--sim-sdr, --sim-ext, --sim-air, --air-ms, --mmdvm sim-hat).
+# - RDOF_PLUTO_TIER3=OFF leaves the trunked site out; RDOF_PLUTO_T3_ALONE adds the trunked site on an MMDVM modem
+#   with no SDR (the Pluto is an SDR).
+# - RDOF_PLUTO_LANGS: the web page's languages besides English (all, or codes: "zh es"; docs/translating.md).
+# The bench is most of the difference: rdofradio.xz 671 KB with it and the simulators, 531 KB without either.
 set -euo pipefail
+KIND=${1:-spi-flash}
+case $KIND in
+spi-flash) SFX= DEF_ON=OFF DEF_MEAS=off DEF_LANGS=none ;;
+full) SFX=-full DEF_ON=ON DEF_MEAS=full DEF_LANGS=all ;;
+*) echo "usage: $0 [spi-flash|full]" >&2; exit 2 ;;
+esac
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$ROOT/build/pluto
 DL=$OUT/dl
@@ -66,9 +75,10 @@ VERSION=${RDOF_VERSION:-$(git -C "$ROOT" describe --always --tags --dirty 2>/dev
 # The Rust at opt-level "z" here (the profile's "s" elsewhere): 12 KB less xz (2026-11-21: 611 KB against 624 KB)
 # for the same CPU on the Pluto (rdofradio 752 against 737 ticks in 20 s, receiving)
 docker run --rm -v "$ROOT":/src:ro -v "$OUT":/out -e RDOF_PLUTO_LIBS=/out/libs -e RDOF_VERSION="$VERSION" -e RDOF_PLUTO_WEB="${RDOF_PLUTO_WEB:-ON}" \
-    -e RDOF_PLUTO_MEAS="${RDOF_PLUTO_MEAS:-off}" -e RDOF_PLUTO_SIM="${RDOF_PLUTO_SIM:-OFF}" \
-    -e RDOF_PLUTO_TIER3="${RDOF_PLUTO_TIER3:-ON}" -e RDOF_PLUTO_T3_ALONE="${RDOF_PLUTO_T3_ALONE:-OFF}" \
-    -e RDOF_PLUTO_LANGS="${RDOF_PLUTO_LANGS:-none}" \
+    -e RDOF_PLUTO_MEAS="${RDOF_PLUTO_MEAS:-$DEF_MEAS}" -e RDOF_PLUTO_SIM="${RDOF_PLUTO_SIM:-$DEF_ON}" \
+    -e RDOF_PLUTO_TIER3="${RDOF_PLUTO_TIER3:-ON}" -e RDOF_PLUTO_T3_ALONE="${RDOF_PLUTO_T3_ALONE:-$DEF_ON}" \
+    -e RDOF_PLUTO_LANGS="${RDOF_PLUTO_LANGS:-$DEF_LANGS}" -e RDOF_PLUTO_BENCH="${RDOF_PLUTO_BENCH:-$DEF_ON}" \
+    -e BD="/out/build$SFX" -e BIN="/out${SFX:+/full}" -e SFX="$SFX" \
     -e CARGO_PROFILE_RELEASE_OPT_LEVEL=z -e CARGO_TARGET_THUMBV7NEON_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C relocation-model=static" \
     -e RUST_TARGET="$RUST_TARGET" -e RUSTUP_HOME=/out/rust/rustup -e CARGO_HOME=/out/rust/cargo debian:stretch bash -euo pipefail -c '
 echo "deb http://archive.debian.org/debian stretch main" > /etc/apt/sources.list
@@ -111,22 +121,24 @@ if [ ! -f /out/libs/usr/lib/libmosquitto_static.a ]; then
 fi
 # MinSizeRel (-Os): -O3 made the program 25 % bigger, past the room in flash (2026-11-18: 697 KB of xz against
 # 559 KB without the web page; 768 KB against 618 KB with it); the Rust is opt-level "s" already
-cmake -S /src -B /out/build -DCMAKE_TOOLCHAIN_FILE=/src/tools/pluto/armhf.cmake -DCMAKE_BUILD_TYPE=MinSizeRel \
+cmake -S /src -B $BD -DCMAKE_TOOLCHAIN_FILE=/src/tools/pluto/armhf.cmake -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DRDOF_BUILD_TESTS=OFF -DRDOF_HOST_WEB=$RDOF_PLUTO_WEB -DRDOF_PFFFT=ON -DRDOF_VERSION="$RDOF_VERSION" \
     -DRDOF_RUST_TARGET="$RUST_TARGET" -DRDOF_MEAS="$RDOF_PLUTO_MEAS" -DRDOF_SIM="$RDOF_PLUTO_SIM" \
-    -DRDOF_TIER3="$RDOF_PLUTO_TIER3" -DRDOF_T3_ALONE="$RDOF_PLUTO_T3_ALONE" -DRDOF_WEB_LANGS="$RDOF_PLUTO_LANGS"
-cmake --build /out/build --target rdofradio rdofsdr rdofchz -j"$(nproc)"
-cd /out
-cp build/rdofradio build/rdofsdr build/rdofchz .
+    -DRDOF_TIER3="$RDOF_PLUTO_TIER3" -DRDOF_T3_ALONE="$RDOF_PLUTO_T3_ALONE" -DRDOF_WEB_LANGS="$RDOF_PLUTO_LANGS" \
+    -DRDOF_BENCH="$RDOF_PLUTO_BENCH"
+cmake --build $BD --target rdofradio rdofsdr rdofchz -j"$(nproc)"
+mkdir -p $BIN && cd $BIN
+cp $BD/rdofradio $BD/rdofsdr $BD/rdofchz .
 arm-linux-gnueabihf-strip rdofradio rdofsdr rdofchz
 echo "needs:"; arm-linux-gnueabihf-readelf -d rdofradio | grep NEEDED
 echo "newest glibc symbol:"; arm-linux-gnueabihf-objdump -T rdofradio | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -1
-tar -czf rdof-pluto.tar.gz rdofradio rdofsdr rdofchz
+tar -czf rdof-pluto$SFX.tar.gz rdofradio rdofsdr rdofchz
 chown -R '"$(id -u):$(id -g)"' /out
 '
 
 # the install bundle
-B=rdof-pluto-bundle-$VERSION
+BIN=$OUT${SFX:+/full}
+B=rdof-pluto$SFX-bundle-$VERSION
 rm -rf "$OUT/$B" && mkdir -p "$OUT/$B"
 cp "$ROOT"/tools/pluto/bundle/{install.sh,run.sh,config.example.json,flags.example,README.md} "$OUT/$B/"
 cp -r "$ROOT"/LICENSE "$ROOT"/LICENSES "$ROOT"/PROVENANCE.md "$OUT/$B/"
@@ -138,18 +150,21 @@ if ls "$ROOT"/tools/pluto/fpga/*.bit.bin > /dev/null 2>&1; then
 fi
 # xz: about 15 % smaller than gzip -9 (the Pluto's flash holds about 700 KB of program); crc32, no filter: busybox's
 # unxz decodes it. lp=1,pb=1 suit Thumb-2's 2-byte units: 3 KB less than lc=2,lp=2,pb=2
-xz --check=crc32 --lzma2=preset=9e,lc=3,lp=1,pb=1 -c "$OUT/rdofradio" > "$OUT/$B/rdofradio.xz"
-# install.sh puts it in the settings flash (896 KB: 704 KB once jffs2 keeps its 3 erase blocks, the settings and
-# run.sh beside it), and run.sh's fits() wants 80 KB left after it: 605 KiB at most (2026-11-29: 96 KB free beside a
-# 604,052 B image; a 632,560 B one left 68 KB and the install failed half-done). RDOF_PLUTO_MAX_XZ for a build that
-# only runs from RAM
+xz --check=crc32 --lzma2=preset=9e,lc=3,lp=1,pb=1 -c "$BIN/rdofradio" > "$OUT/$B/rdofradio.xz"
+# flash: install.sh puts it in the settings flash (896 KB: 704 KB once jffs2 keeps its 3 erase blocks, the settings
+# and run.sh beside it), and run.sh's fits() wants 80 KB left after it: 605 KiB at most (96 KB free beside a 604,052 B
+# image; a 632,560 B one left 68 KB and the install failed half-done). full: the SD card's RDOF partition (4 MiB at
+# least) holds the new image beside the old while an update writes it. RDOF_PLUTO_MAX_XZ for a build that only runs
+# from RAM
+MAX=${RDOF_PLUTO_MAX_XZ:-$([ $KIND = spi-flash ] && echo 619520 || echo 1800000)}
 XZ=$(wc -c < "$OUT/$B/rdofradio.xz")
-if [ "$XZ" -gt "${RDOF_PLUTO_MAX_XZ:-619520}" ]; then
-    echo "rdofradio.xz is $XZ bytes, over ${RDOF_PLUTO_MAX_XZ:-619520}: too big for the Pluto's flash" >&2
+if [ "$XZ" -gt "$MAX" ]; then
+    echo "rdofradio.xz is $XZ bytes, over $MAX: too big for the Pluto's $([ $KIND = spi-flash ] && echo flash || echo "SD card partition")" >&2
     exit 1
 fi
 echo "$VERSION" > "$OUT/$B/VERSION"
 chmod 755 "$OUT/$B/install.sh" "$OUT/$B/run.sh"
 tar -C "$OUT" -czf "$OUT/$B.tar.gz" "$B"
 rm -rf "$OUT/$B"
-ls -la "$OUT"/rdofradio "$OUT"/rdofsdr "$OUT"/rdof-pluto.tar.gz "$OUT/$B.tar.gz"
+ls -la "$BIN"/rdofradio "$BIN"/rdofsdr "$BIN/rdof-pluto$SFX.tar.gz" "$OUT/$B.tar.gz"
+echo "rdofradio.xz: $XZ bytes (at most $MAX)"

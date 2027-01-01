@@ -537,27 +537,89 @@ fn interrupt_across_sites_refused() {
 // ── call timer expiration de-key (6.4.14.3.2) ──
 
 /// The call timer runs out while A talks: on, the RC cease command first and P_CLEAR once A stops; off, P_CLEAR
-/// straight away.
+/// straight away, on until A stops and after.
 #[test]
 fn call_timer_dekeys_the_talker() {
     for intr in [1, 0] {
         let mut s = site_with(|c| {
             c.intr = intr;
             c.call_ms = 6000;
+            c.call_timers_ms = 0; // the MS keeps its own (longer) timer: it talks on past the site's
         });
         let mut log = Log::default();
         let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
         register_all(&mut air, &mut log);
         let now = air.now();
-        air.ms[0].act(t3ms::DO_GROUP, TG, 30_000, 0, now);
-        let o = watch(&mut air, &mut log, 12_000, |a| a.ms[0].status().clears > 0);
+        air.ms[0].act(t3ms::DO_GROUP, TG, 12_000, 0, now);
+        let o = watch(&mut air, &mut log, 18_000, |a| a.ms[0].status().clears > 0);
+        // off, it talks to its own end (12 s) deaf to the P_CLEARs, then hears the ones that follow its terminator
+        let left = air.now() - now;
+        assert!(air.ms[0].status().clears > 0, "intr {intr}: it heard a P_CLEAR");
+        assert!(if intr != 0 { left < 9000 } else { left > 12_000 }, "intr {intr}: it left after {left} ms");
         air.run(2000, &mut log.f());
         let close = log.of(EV_CH_CLOSE);
-        assert_eq!((close.len(), close[0].why), (1, CLOSE_TIMER), "intr {intr}");
+        assert_eq!(close.iter().map(|e| e.why).collect::<Vec<_>>(), [CLOSE_TIMER], "intr {intr}");
         assert_eq!(air.ms[0].ceased(), intr as u32, "intr {intr}");
         assert_eq!(o.rc.is_empty(), intr == 0);
         assert!(log.intr().is_empty());
     }
+}
+
+/// 6.6.2.3.1.6: P_CLEAR isn't acknowledged and a talker can't hear the outbound while it transmits, so the
+/// P_CLEARs go on while its bursts come in and clear_repeats more after its terminator; it hears one and leaves.
+#[test]
+fn p_clear_follows_the_talkers_last_burst() {
+    let mut s = site_with(|c| {
+        c.call_ms = 3000;
+        c.call_timers_ms = 0; // the MS keeps its own (longer) timer
+    });
+    let reps = s.cfg().clear_repeats as usize;
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 6000, 0, now);
+    assert!(air.until(5000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD));
+    let (mut during, mut after, mut last_in) = (0, 0, 0);
+    while air.now() < now + 10_000 && air.ms[0].state() != t3ms::IDLE {
+        let ch = air.ms[0].status().ch as usize;
+        air.step(&mut log.f());
+        if air.inbound[0].is_some() {
+            last_in = air.now();
+            after = 0;
+        }
+        if air.last.ch[ch].dt == DT_CSBK && Clear::decode(&air.last.ch[ch].pdu).is_some() {
+            if air.inbound[0].is_some() { during += 1 } else { after += 1 }
+        }
+    }
+    assert_eq!(air.ms[0].state(), t3ms::IDLE, "it heard one");
+    assert!(last_in > now + 5000, "it talked its whole over, the clear over it");
+    assert!(during > 10, "P_CLEAR all the while it talked: {during}");
+    assert!(after >= 1 && after <= reps, "after its terminator: {after}");
+    air.run(1000, &mut log.f());
+    assert_eq!(log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect::<Vec<_>>(), [CLOSE_TIMER]);
+}
+
+/// A talker that never stops (deaf to P_CLEAR and the RC) holds a clearing channel a minute at most (TV_Item's
+/// largest, A.1: an MS stops its item by then).
+#[test]
+fn a_clear_ends_in_a_minute() {
+    let mut s = site_with(|c| {
+        c.call_ms = 3000;
+        c.call_timers_ms = 0;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(1001), ms(1002)], T0);
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 120_000, 0, now);
+    assert!(air.until(70_000, &mut log.f(), |a| a.site.status().ch.iter().any(|c| c.r#use == USE_CLEAR)));
+    let cleared = air.now() - now;
+    assert!((2900..4000).contains(&cleared), "the call timer: {cleared} ms");
+    assert!(air.until(70_000, &mut log.f(), |a| a.site.status().ch.iter().all(|c| c.r#use != USE_CLEAR)));
+    let took = air.now() - now;
+    assert!((62_000..65_000).contains(&took), "closed after {took} ms");
+    assert_eq!(log.of(EV_CH_CLOSE).iter().map(|e| e.why).collect::<Vec<_>>(), [CLOSE_TIMER]);
 }
 
 #[allow(dead_code)]

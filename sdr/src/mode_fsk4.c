@@ -379,9 +379,42 @@ static double peak_hz(const fsk4_tx_t *t)
 {
     const double unit = t->dev_hz * t->scale / 3;
     double worst = 0;
-    if (!t->stream && t->have == t->nbytes && t->nsym <= 8192) {
-        /* two plays when they go back to back: the join too */
-        const int64_t n = (int64_t)t->nsym * (t->repeat > 1 && t->gap_s == 0 ? 2 : 1);
+    /* two plays when they go back to back: the join too */
+    const int64_t n = (int64_t)t->nsym * (t->repeat > 1 && t->gap_s == 0 ? 2 : 1);
+    const int w = 2 * t->span + 1;
+    float *P = NULL;
+    int8_t *lv = NULL;
+    const bool all = !t->stream && t->have == t->nbytes && t->nsym <= 8192;
+    if (all && (P = rdof_sdr_alloc(sizeof(float) * 16 * (size_t)w)) && (lv = rdof_sdr_alloc((size_t)n))) {
+        /* tables, a float pass for the top and the double sum only near it: the same result, without holding a
+         * W12's job start for seconds */
+        for (int ph = 0; ph < 16; ph++)
+            for (int m = -t->span; m <= t->span; m++)
+                P[ph * w + m + t->span] = pulse(t->g, (float)ph / 16 - (float)m, t->span);
+        for (int64_t k = 0; k < n; k++)
+            lv[k] = (int8_t)dibit(t, (uint32_t)(k % t->nsym));
+        const float fu = (float)unit, fo = (float)t->offset_hz;
+        float top = 0;
+        for (int pass = 0; pass < 2; pass++)
+            for (int64_t c = -t->span; c < n + t->span; c++) {
+                const int64_t k0 = c - t->span < 0 ? 0 : c - t->span, k1 = c + t->span < n ? c + t->span : n - 1;
+                for (int ph = 0; ph < 16; ph++) {
+                    const float *row = P + ph * w + t->span;
+                    float f = 0;
+                    for (int64_t k = k0; k <= k1; k++)
+                        f += lv[k] * row[k - c];
+                    const float a = fabsf(f * fu + fo);
+                    if (!pass) {
+                        top = fmaxf(top, a);
+                    } else if (a >= top * 0.999f) {
+                        double s = 0;
+                        for (int64_t k = k0; k <= k1; k++)
+                            s += lv[k] * row[k - c];
+                        worst = fmax(worst, fabs(s * unit + t->offset_hz));
+                    }
+                }
+            }
+    } else if (all) {
         for (int64_t i = -16 * t->span; i < 16 * (n + t->span); i++) {
             const int64_t c = i >= 0 ? i / 16 : -((-i + 15) / 16);
             const float fu = (float)(i - 16 * c) / 16;
@@ -399,6 +432,8 @@ static double peak_hz(const fsk4_tx_t *t)
             worst = fmax(worst, s * 3 * fabs(unit) + fabs(t->offset_hz));
         }
     }
+    rdof_sdr_free(P);
+    rdof_sdr_free(lv);
     return t->clip_hz > 0 && worst > t->clip_hz ? t->clip_hz : worst;
 }
 
@@ -597,7 +632,9 @@ static int fsk4_freq(void *ctx, float *hz, float *env, int n)
 {
     fsk4_tx_t *t = ctx;
     const float unit = (float)(t->dev_hz * t->scale / 3), off = (float)t->offset_hz;
-    const uint64_t played = (uint64_t)t->nsym * t->per_burst;
+    const uint64_t played = (uint64_t)t->nsym * t->per_burst, period = t->burst + t->gap;
+    /* 32-bit remainders where they fit: the ESP32-S3 divides 64 bits in software */
+    const bool narrow = t->total <= UINT32_MAX && period <= UINT32_MAX && played <= UINT32_MAX;
     int keyed = 0;
     for (int i = 0; i < n; i++) {
         if (t->pos == 0 && t->have < t->nbytes && t->waited < t->wait_max) {
@@ -617,7 +654,7 @@ static int fsk4_freq(void *ctx, float *hz, float *env, int n)
             continue;
         }
         keyed++;
-        const uint64_t q = t->pos % (t->burst + t->gap);
+        const uint64_t q = narrow ? (uint32_t)t->pos % (uint32_t)period : t->pos % period;
         t->pos++;
         if (q >= t->burst) { /* between bursts: off */
             hz[i] = 0;
@@ -647,7 +684,7 @@ static int fsk4_freq(void *ctx, float *hz, float *env, int n)
         if (k1 >= (int64_t)played)
             k1 = (int64_t)played - 1;
         float s0 = 0, s1 = 0;
-        uint32_t j = k0 <= k1 ? (uint32_t)(k0 % t->nsym) : 0;
+        uint32_t j = k0 > k1 ? 0 : narrow ? (uint32_t)k0 % t->nsym : (uint32_t)(k0 % t->nsym);
         for (int64_t k = k0; k <= k1; k++) {
             if ((j >> t->shb) < t->have) {
                 const int m = (int)(k - c) + t->span - 1;

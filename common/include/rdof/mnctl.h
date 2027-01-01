@@ -55,6 +55,7 @@ typedef struct {
     uint32_t sub; /* the subscribed talkgroup, 0: none */
     int area;     /* the registration area (SYS_AREA); -1: not given */
     int ps_rq, ps_off; /* power save granted (PowerSave_RQ 1-7, PowerSave_Offset); 0: none */
+    int64_t reg_ms;    /* when it registered here, or its record was made; 0: not given */
 } rdof_mn_record_t;
 
 size_t rdof_mn_record_json(const rdof_mn_record_t *r, char *out, size_t cap);

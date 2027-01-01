@@ -44,6 +44,43 @@ static const char *csbk_desc(int opcode)
     }
 }
 
+#define T3_C_RAND 0x1F    /* a radio's random access request (C_RAND, 361-4 7.1.1.2.1) */
+#define T3_REGI 0xFFFEC6u /* the registration service's address (annex A.4) */
+
+/* A C_RAND by its Service_Kind (361-4 table 7.26), from octets 2 (Service_Options, Proxy Flag) and 3: its name (at
+   most 23 characters: last heard's), *group when its target is a talkgroup, *no_addr when the target is no address (a
+   registration with no talkgroup names the system's code; one with a list has it in UDT blocks), shown as REGI. */
+static const char *t3_rand(uint8_t o2, uint8_t o3, bool *group, bool *no_addr)
+{
+    const int sk = o3 & 0x0F, cnts = o3 >> 6;
+    *group = sk == 1 || sk == 3 || sk == 5;
+    *no_addr = false;
+    switch (sk) {
+    case 0: return "Private Call Request";
+    case 1: return "Group Call Request";
+    case 2: return "Data Call Request";
+    case 3: return "Group Data Request";
+    case 4: return "Short Data";
+    case 5: return "Group Short Data";
+    case 6: return "Short Data Poll";
+    case 7: return "Status Message";
+    case 8: return "Call Diversion Request";
+    case 9: return "Call Answer";
+    case 10: return "Duplex Call Request";
+    case 13: return "Supplementary Request";
+    case 14:
+        if (!(o2 & 0x02)) {
+            *no_addr = true;
+            return "Deregistration Request";
+        }
+        *group = cnts == 1; /* TRGT_ADR_CNTS (7.2.33): 1, the target is the talkgroup it subscribes to */
+        *no_addr = cnts != 1;
+        return "Registration Request";
+    case 15: return "Cancel Request";
+    default: return "Random Access Request";
+    }
+}
+
 /* the same opcodes on a Tier III carrier (FID 0) */
 static const char *t3_csbk_desc(int opcode)
 {
@@ -549,6 +586,13 @@ static void on_csbk(rdof_tracker_t *tr, const rdof_burst_t *b, rdof_slot_state_t
         dst = a;
         group = c.opcode == 0x27;
     }
+    const char *rand_desc = NULL;
+    if (trunked && c.fid == 0 && c.opcode == T3_C_RAND) {
+        bool no_addr;
+        rand_desc = t3_rand(d[2], d[3], &group, &no_addr);
+        if (no_addr)
+            dst = T3_REGI;
+    }
     emit_raw(tr, b, t, NULL);
     rdof_frame_t f;
     rdof_call_t addr = {0};
@@ -560,7 +604,8 @@ static void on_csbk(rdof_tracker_t *tr, const rdof_burst_t *b, rdof_slot_state_t
     f.errors = b->sync_errors;
     f.rssi = burst_rssi(tr, b);
     emit_frame(tr, &f);
-    const char *desc = trunked ? (c.fid == 0x00 ? t3_csbk_desc(c.opcode) : NULL)
+    const char *desc = rand_desc ? rand_desc
+                       : trunked ? (c.fid == 0x00 ? t3_csbk_desc(c.opcode) : NULL)
                                : (c.fid == 0x00 || c.fid == 0x10) ? csbk_desc(c.opcode) : NULL;
     if (c.opcode == 0x24 && desc && !trunked)
         desc = d[3] == 0x80 ? "Radio Check" : "Radio Check Ack"; /* a request, or the radio's answer */

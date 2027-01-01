@@ -207,6 +207,17 @@ static void test_net(void)
     CHECK(ring[4].kind == RDOF_LH_CSBK && !ring[4].active && ring[3].active && ring[4].desc[0]);
     CHECK(!rdof_lh_tx(&lh, "repeater", "r1", "start", NULL, 0, 62, 0));
     CHECK(!rdof_lh_tx(&lh, "repeater", "r1", NULL, &call, 0, 62, 0));
+    /* a Tier III site of several carriers names each carrier's rows ("<radio> c<k>", rdofradio): two network calls on
+       slot 2 of two carriers are two rows, each ended by its own end */
+    rdof_tx_call_info_t c1 = {.src = 1001, .dst = 91, .group = true, .slot = 2, .frames = -1}, c3 = c1;
+    c3.src = 1003, c3.dst = 93;
+    const int k = lh.n;
+    CHECK(rdof_lh_tx(&lh, "repeater", "t3 c1", "start", &c1, 0, 70, 0));
+    CHECK(rdof_lh_tx(&lh, "repeater", "t3 c2", "start", &c3, 0, 70.2, 0));
+    CHECK(lh.n == k + 2 && ring[k].active && ring[k + 1].active);
+    CHECK(rdof_lh_tx(&lh, "repeater", "t3 c1", "end", &c1, 2, 72, 0));
+    CHECK(!ring[k].active && ring[k].src == 1001 && ring[k + 1].active && ring[k + 1].src == 1003);
+    CHECK(rdof_lh_tx(&lh, "repeater", "t3 c2", "end", &c3, 3, 73.2, 0) && !ring[k + 1].active);
 }
 
 static void test_ring_and_since(void)

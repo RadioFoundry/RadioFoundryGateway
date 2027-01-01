@@ -41,6 +41,7 @@ typedef struct {
     int cc;
     bool regen_ambe;
     bool swap; /* a unit to unit LC heard embedded goes out with its ids swapped (the parrot's reply) */
+    bool own_lc; /* the bursts' embedded fields carry nothing (reframed for the air): always the call's LC */
     uint8_t lc_raw[128], sending[128];
     uint8_t heard[5][32];
     uint8_t have; /* bit n: heard[n] holds burst n's fragment (1..4) */

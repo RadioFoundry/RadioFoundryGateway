@@ -1607,6 +1607,14 @@ fn timer_ranges_table_a1() {
     assert!(!accepts(|c| c.call_ms = 0));
     assert!(accepts(|c| c.emergency_call_ms = 1000) && accepts(|c| c.emergency_call_ms = 510_000));
     assert!(!accepts(|c| c.emergency_call_ms = 0));
+    // A.3: T_PACKET_TIMER 1 s to 35 min or infinity (0); A.5: T_MS-LINE_TIMER 1 to 4094 s or infinity (0)
+    assert!(accepts(|c| c.packet_ms = 0) && accepts(|c| c.packet_ms = 2_100_000));
+    assert!(!accepts(|c| c.packet_ms = 2_101_000));
+    assert!(accepts(|c| c.line_ms = 0) && accepts(|c| c.line_ms = 4_094_000));
+    assert!(!accepts(|c| c.line_ms = 4_095_000));
+    // A.1: TD_Hangtime 1 to 60 s
+    assert!(accepts(|c| c.data_hang_ms = 1000) && accepts(|c| c.data_hang_ms = 60_000));
+    assert!(!accepts(|c| c.data_hang_ms = 500) && !accepts(|c| c.data_hang_ms = 61_000));
 }
 
 /// Annex A and tier3.md 3.8: the defaults are inside the standard's ranges.
@@ -1618,6 +1626,10 @@ fn defaults_in_range_annex_a() {
     assert!((1000..=60_000).contains(&c.hang_ms));
     assert!((1000..=4_094_000).contains(&c.call_ms));
     assert!((1000..=510_000).contains(&c.emergency_call_ms));
+    assert!((1000..=2_100_000).contains(&c.packet_ms), "A.3, and not infinity");
+    assert!((1000..=4_094_000).contains(&c.line_ms), "A.5, and not infinity");
+    assert!((1000..=60_000).contains(&c.data_hang_ms));
+    assert!(c.call_timers_ms > 0, "CallTimer_Parms broadcast (6.7.1.2): the MS's timers are the site's");
     assert!(c.nrand_wait <= 15);
     assert!((1..=15).contains(&c.backoff_min) && (c.backoff_min..=15).contains(&c.backoff_max), "table 6.3: 0 reserved");
     assert!((1..=3).contains(&c.par));

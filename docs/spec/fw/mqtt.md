@@ -137,6 +137,8 @@ Network raw bursts: a data-sync burst repeated on the same slot (same control by
 | 0x3D | `Preamble` |
 | other | `CSBK 0x%02X` |
 
+On a Tier III carrier the tracker names them otherwise: [dmr-core.md](dmr-core.md) §8.4.
+
 ### 3.4 `TX` (`tx` topic, `rdof_tx_json`)
 
 `{"TX": {timestamp, action ("start"|"end"|…), slot, src_id, dst_id, group, frequency, colorCode, duration (end only)}}`.

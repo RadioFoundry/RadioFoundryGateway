@@ -18,6 +18,7 @@
 
 #include "rdof/ambe.h"
 #include "rdof/fec.h"
+#include "rdof/hblink.h"
 #include "rdof/ipgw.h"
 #include "rdof/pdu.h"
 #include "rdof/t3cfg.h"
@@ -195,7 +196,32 @@ typedef struct {
     rdof_t3ms_t *ms[2];
     uint32_t id[2];
     int logs;
+    struct {
+        bool start;
+        uint32_t src;
+        int64_t k;
+    } lh[64]; /* io.net_call: last heard's network rows */
+    int nlh;
 } site_t;
+
+extern int64_t rdof_test_k;
+
+static void io_net_call(void *ctx, bool start, int ch, uint32_t src, uint32_t dst, bool group)
+{
+    (void)ch, (void)dst, (void)group;
+    site_t *s = ctx;
+    if (s->nlh < 64)
+        s->lh[s->nlh].start = start, s->lh[s->nlh].src = src, s->lh[s->nlh++].k = rdof_test_k;
+}
+
+/* Index of the first net_call row from i on: start (or end) for src; -1 none. */
+static int lh_find(const site_t *s, int i, bool start, uint32_t src)
+{
+    for (; i < s->nlh; i++)
+        if (s->lh[i].start == start && s->lh[i].src == src)
+            return i;
+    return -1;
+}
 
 static void io_publish(void *ctx, const char *topic, const void *data, size_t len, int qos, bool retain)
 {
@@ -287,7 +313,7 @@ static void site_open(site_t *s, int client, const char *node, int site_no, uint
     pol.wide_tg.all = 1;
     s->u = calloc(1, rdof_t3unit_size());
     s->mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
-    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log, NULL, io_rand, s, io_data};
+    const rdof_t3unit_io_t io = {io_publish, io_subscribe, io_log, NULL, io_rand, s, io_data, NULL, io_net_call};
     char err[120];
     CHECK(rdof_t3unit_init(s->u, s->mem, &cfg, &pol, &io, "DMR", node, 0, "test", err, sizeof err), "init: %s",
           err);
@@ -422,6 +448,7 @@ static void test_layouts(void)
         LAYOUT(rdof_mn_trunk_info_t),   LAYOUT(rdof_mn_timer_t),      LAYOUT(rdof_mn_site_cfg_t),
         LAYOUT(rdof_mn_tg_cfg_t),       LAYOUT(rdof_mn_ms_cfg_t),     LAYOUT(rdof_mn_cfg_t),
         LAYOUT(rdof_mn_cmd_t),          HEAD(rdof_mn_up_t),           HEAD(rdof_mn_down_t),
+        LAYOUT(rdof_t3phone_cfg_t),     LAYOUT(rdof_t3unit_phone_counts_t),
     };
     const size_t n = sizeof c / sizeof c[0];
     size_t i = 0;
@@ -945,7 +972,456 @@ static void test_web(void)
     CHECK(m > 0 && m < 540 && strstr(j, "\"radios_left_out\":1,") && !strcmp(j + m - 2, "]}"), "cut: %s", j);
 }
 
-/* The voice CW ID (tier3.md 3.23), read off the outbound: each carrier's voice LC and its AMBE frames, a tone frame
+/* ── the BrandMeister login's talkgroups (tier3.md 5.11) ── */
+
+static struct {
+    int n;
+    uint32_t src[256], dst[256], sid[256];
+    int slot[256];
+} DM; /* each key-up (a stream's first DMRD) the site sends the master */
+
+static void dm_out(void *ctx, const uint8_t *pkt, size_t len)
+{
+    rdof_net_burst_t x;
+    if (!rdof_parse_dmrd(pkt, len, &x) || DM.n == 256)
+        return;
+    const uint32_t sid = (uint32_t)x.stream_id[0] << 24 | x.stream_id[1] << 16 | x.stream_id[2] << 8 | x.stream_id[3];
+    for (int i = 0; i < DM.n; i++)
+        if (DM.sid[i] == sid)
+            return;
+    DM.src[DM.n] = x.src, DM.dst[DM.n] = x.dst, DM.slot[DM.n] = x.slot, DM.sid[DM.n] = sid, DM.n++;
+}
+
+static int DM_UNPLAYED, DM_STATIC, DM_PREEMPT; /* answers to the site's TG 4000 not played; statics; pre-emptions */
+static bool BM_PREEMPT; /* bm_site: an emergency with no channel free clears another call */
+
+static void dm_log(void *ctx, const char *text)
+{
+    if (getenv("RDOF_TEST_VERBOSE"))
+        printf("[bm] %s\n", text);
+    DM_UNPLAYED += strstr(text, "the master's answer to the site's TG 4000, not played") != NULL;
+    DM_STATIC += strstr(text, "at the master: dropping the site's dynamic") != NULL;
+    DM_PREEMPT += strstr(text, "pre-empting 3199999 -> 95 on channel") != NULL;
+}
+
+static int dm_keyed(uint32_t tg, uint32_t *src) /* key-ups on tg; src: the last one's source */
+{
+    int n = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == tg) {
+            n++;
+            if (src)
+                *src = DM.src[i];
+        }
+    return n;
+}
+
+/* a call down from the master on tg, slot: its header, then its terminator */
+static void dm_down(rdof_t3unit_t *u, uint32_t sid, uint32_t tg, int slot)
+{
+    uint8_t burst[RDOF_BURST_BYTES] = {0}, pkt[RDOF_DMRD_LEN];
+    rdof_dmrd_packet(0, 3199999, tg, 0, slot, true, 1, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+    rdof_dmrd_packet(1, 3199999, tg, 0, slot, true, 2, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+}
+
+/* a private call down from the master, src to dst on slot: its header, then its terminator */
+static void dm_down_private(rdof_t3unit_t *u, uint32_t sid, uint32_t src, uint32_t dst, int slot)
+{
+    uint8_t burst[RDOF_BURST_BYTES] = {0}, pkt[RDOF_DMRD_LEN];
+    rdof_dmrd_packet(0, src, dst, 0, slot, false, 1, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+    rdof_dmrd_packet(1, src, dst, 0, slot, false, 2, 0, sid, burst, 0, 0, pkt);
+    rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+}
+
+/* A site of two MSs on a login (peer 999013101, owner 9990131), MS 0 registered to tg0, MS 1 to tg1. */
+static rdof_t3unit_t *bm_site(void **mem, rdof_t3ms_t *ms[2], rdof_t3sim_t *sim, uint32_t tg0, uint32_t tg1,
+                              bool announce, bool wait_statics)
+{
+    rdof_t3_cfg_t cfg;
+    rdof_t3_policy_t pol;
+    rdof_t3cfg_default(&cfg, &pol);
+    pol.wide_tg.all = 1;
+    cfg.preempt = BM_PREEMPT;
+    const rdof_t3unit_io_t io = {.publish = quiet_publish, .log = dm_log, .dmrd = dm_out};
+    rdof_t3unit_t *u = calloc(1, rdof_t3unit_size());
+    *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
+    char err[120] = "";
+    CHECK(rdof_t3unit_init(u, *mem, &cfg, &pol, &io, NULL, NULL, -1, NULL, err, sizeof err), "init: %s", err);
+    rdof_t3unit_bm(u, 999013101, false, true, 6, 900, announce);
+    static uint32_t id[2];
+    const uint32_t tgs[2] = {tg0, tg1};
+    const uint16_t chans[1] = {1};
+    for (int i = 0; i < 2; i++) {
+        id[i] = 3100500 + (uint32_t)i;
+        ms[i] = malloc(rdof_t3ms_size());
+        rdof_t3ms_init(ms[i], id[i], &tgs[i], 1, chans, 1, 120 + (uint32_t)i);
+        rdof_t3ms_do(ms[i], RDOF_T3MS_DO_REGISTER, tgs[i], 0, 0, T0 + 300 + 250 * i);
+    }
+    rdof_t3sim_init(sim, u, 2, ms, id);
+    rdof_t3unit_run(u, 0, T0);
+    rdof_t3unit_bm_link(u, true);
+    if (wait_statics)
+        rdof_t3unit_bm_statics_wait(u);
+    DM.n = 0;
+    return u;
+}
+
+static void bm_run(rdof_t3unit_t *u, rdof_t3sim_t *sim, int64_t *k, int ms)
+{
+    for (int64_t end = *k + ms / 30; *k < end; (*k)++) {
+        rdof_t3sim_slot(sim, *k, T0 + *k * 30);
+        if (*k % 10 == 0)
+            rdof_t3unit_tick(u, T0 + *k * 30);
+    }
+}
+
+static void bm_close(rdof_t3unit_t *u, void *mem, rdof_t3ms_t *ms[2])
+{
+    for (int i = 0; i < 2; i++)
+        free(ms[i]);
+    free(mem);
+    free(u);
+}
+
+static void test_bm_statics(void)
+{
+    void *mem;
+    rdof_t3ms_t *ms[2];
+    static rdof_t3sim_t sim;
+    int64_t k = 0;
+    uint32_t src = 0;
+    /* a login whose statics are being read: no talkgroup keyed meanwhile, even with radios registered to them; the
+       answer lists 93: 94 is keyed, 93 never (renew_s 6 s, so a renewal would show) */
+    rdof_t3unit_t *u = bm_site(&mem, ms, &sim, 93, 94, true, true);
+    bm_run(u, &sim, &k, 4000);
+    for (int i = 0; i < 2; i++) {
+        rdof_t3ms_status_t st;
+        rdof_t3ms_status(ms[i], &st);
+        CHECK(st.registered, "BM: MS %d registered", i);
+    }
+    /* a radio's call on 94 meanwhile isn't sent either: a slot of its own choosing could double a static */
+    rdof_t3ms_do(ms[1], RDOF_T3MS_DO_GROUP, 94, 2000, 0, T0 + k * 30);
+    bm_run(u, &sim, &k, 4000);
+    CHECK(!dm_keyed(93, NULL) && !dm_keyed(94, NULL), "BM: nothing keyed while the statics are read (93 %d, 94 %d)",
+          dm_keyed(93, NULL), dm_keyed(94, NULL));
+    const char *prof = "{\"staticSubscriptions\":[{\"talkgroup\":\"93\",\"slot\":\"1\"}]}";
+    CHECK(rdof_t3unit_bm_statics(u, prof, strlen(prof)) == 1, "BM: one static read");
+    bm_run(u, &sim, &k, 10000);
+    CHECK(dm_keyed(94, &src) >= 1 && src == 3100501, "BM: 94 keyed from its radio (%d, from %u)", dm_keyed(94, NULL),
+          src);
+    CHECK(!dm_keyed(93, NULL), "BM: 93, a static, never keyed (%d)", dm_keyed(93, NULL));
+    bm_close(u, mem, ms);
+
+    /* a read that fails ends the wait too */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 93, 94, true, true);
+    bm_run(u, &sim, &k, 3000);
+    CHECK(!dm_keyed(93, NULL), "BM: still waiting for the read");
+    CHECK(rdof_t3unit_bm_statics(u, NULL, 0) == -1, "BM: a failed read");
+    bm_run(u, &sim, &k, 3000);
+    CHECK(dm_keyed(93, NULL) && dm_keyed(94, NULL), "BM: keyed once the read failed");
+    /* more statics than the site keeps: 64 taken, the rest said */
+    static char big[4096];
+    int n = snprintf(big, sizeof big, "{\"staticSubscriptions\":[");
+    for (int i = 0; i < 70; i++)
+        n += snprintf(big + n, sizeof big - (size_t)n, "%s{\"talkgroup\":%d,\"slot\":%d}", i ? "," : "", 1000 + i,
+                      1 + i % 2);
+    snprintf(big + n, sizeof big - (size_t)n, "]}");
+    CHECK(rdof_t3unit_bm_statics(u, big, strlen(big)) == 64, "BM: 64 of 70 statics kept");
+    bm_close(u, mem, ms);
+
+    /* no list read (statics_h 0, a Homebrew login): 95, keyed on its slot, comes down on the other (static there at
+       the master): it's renewed no more while it's heard; with announce off, key-ups come from the login's owner */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 95, 96, false, false);
+    bm_run(u, &sim, &k, 4000);
+    int s95 = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 95)
+            s95 = DM.slot[i];
+    CHECK(s95 && dm_keyed(95, &src) == 1 && src == 9990131, "BM: 95 keyed once, from the owner (slot %d, from %u)", s95,
+          src);
+    CHECK(dm_keyed(96, &src) && src == 9990131, "BM: 96 from the owner too (%u)", src);
+    for (int i = 0; i < 6; i++) { /* the master's static on the other slot, a call every 2 s */
+        dm_down(u, 0x5150000u + (uint32_t)i, 95, 3 - s95);
+        bm_run(u, &sim, &k, 2000);
+    }
+    const int n95 = dm_keyed(95, NULL);
+    for (int i = 6; i < 12; i++) {
+        dm_down(u, 0x5150000u + (uint32_t)i, 95, 3 - s95);
+        bm_run(u, &sim, &k, 2000);
+    }
+    CHECK(dm_keyed(95, NULL) == n95, "BM: 95, static on slot %d, not renewed while heard (%d key-ups, then %d)",
+          3 - s95, n95, dm_keyed(95, NULL));
+    CHECK(dm_keyed(96, NULL) >= 2, "BM: 96, a dynamic, renewed (%d)", dm_keyed(96, NULL));
+    bm_close(u, mem, ms);
+
+    /* the same while a radio talks on 95 the whole time: its call keeps the site's key-up fresh, and the static on the
+       other slot is still found */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 95, 96, false, false);
+    bm_run(u, &sim, &k, 4000);
+    s95 = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 95)
+            s95 = DM.slot[i];
+    DM_STATIC = 0;
+    rdof_t3ms_do(ms[0], RDOF_T3MS_DO_GROUP, 95, 20000, 0, T0 + k * 30);
+    bm_run(u, &sim, &k, 2000);
+    CHECK(DM_STATIC == 0 && dm_keyed(95, &src) == 2 && src == 3100500, "BM: 95's call up (%d key-ups, from %u)",
+          dm_keyed(95, NULL), src);
+    for (int i = 0; i < 6; i++) {
+        dm_down(u, 0x5160000u + (uint32_t)i, 95, 3 - s95);
+        bm_run(u, &sim, &k, 2000);
+    }
+    CHECK(s95 && DM_STATIC == 1, "BM: 95 static on slot %d found during a call up on %d (%d)", 3 - s95, s95,
+          DM_STATIC);
+    bm_close(u, mem, ms);
+
+    /* a talkgroup static on both slots: calls down on either aren't a stray dynamic (no TG 4000); clusters and
+       autoStatic count as statics too, timed subscriptions (only in their window) don't */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 97, 98, true, true);
+    const char *both = "{\"autoStatic\":\"100\",\"clusters\":[{\"clusterName\":\"c\",\"talkgroup\":98,\"slot\":1}],"
+                       "\"staticSubscriptions\":[{\"talkgroup\":97,\"slot\":1},{\"talkgroup\":97,\"slot\":2}],"
+                       "\"timedSubscriptions\":[{\"talkgroup\":\"99\",\"slot\":\"2\",\"start\":\"x\"}]}";
+    CHECK(rdof_t3unit_bm_statics(u, both, strlen(both)) == 5, "BM: 97 on both slots, 98, 100 on both; not 99");
+    bm_run(u, &sim, &k, 4000);
+    for (int i = 0; i < 4; i++) {
+        dm_down(u, 0x5170000u + (uint32_t)i, 97, 1 + i % 2);
+        bm_run(u, &sim, &k, 2000);
+    }
+    CHECK(!dm_keyed(4000, NULL) && !dm_keyed(97, NULL) && !dm_keyed(98, NULL),
+          "BM: no TG 4000 for a static on both slots, 97 and 98 never keyed (4000 %d, 97 %d, 98 %d)",
+          dm_keyed(4000, NULL), dm_keyed(97, NULL), dm_keyed(98, NULL));
+    /* a radio's call on 97 while 98 comes down on slot 1: up on slot 2, 97's other static */
+    rdof_t3ms_do(ms[0], RDOF_T3MS_DO_GROUP, 97, 2000, 0, T0 + k * 30);
+    for (int i = 0; i < 12; i++) {
+        uint8_t burst[RDOF_BURST_BYTES] = {0}, pkt[RDOF_DMRD_LEN];
+        rdof_dmrd_packet(i, 3199999, 98, 0, 1, true, 1, 0, 0x5171000u, burst, 0, 0, pkt);
+        rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+        bm_run(u, &sim, &k, 300);
+    }
+    int s97 = 0;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 97)
+            s97 = DM.slot[i];
+    CHECK(s97 == 2, "BM: 97, static on both, up on slot 2 while slot 1 is busy (%d)", s97);
+    bm_close(u, mem, ms);
+    /* the site's TG 4000 (a dynamic doubling a pinned talkgroup): the master's answer to it isn't played, once; the
+       radio's own TG 4000 soon after gets its answer */
+    k = 0;
+    u = bm_site(&mem, ms, &sim, 97, 98, true, false);
+    CHECK(rdof_t3unit_bm_pin(u, 77, 1), "BM: 77 pinned to slot 1");
+    bm_run(u, &sim, &k, 4000);
+    DM_UNPLAYED = 0;
+    dm_down(u, 0x5177000u, 77, 2);
+    bm_run(u, &sim, &k, 2000);
+    int u4000 = -1;
+    for (int i = 0; i < DM.n; i++)
+        if (DM.dst[i] == 4000)
+            u4000 = i;
+    CHECK(u4000 >= 0 && DM.slot[u4000] == 2, "BM: the site's TG 4000 on slot 2");
+    const uint32_t un = u4000 >= 0 ? DM.src[u4000] : 0;
+    dm_down_private(u, 0x5178000u, 4000, un, 2);
+    bm_run(u, &sim, &k, 1000);
+    CHECK(DM_UNPLAYED == 1, "BM: the master's answer to the site's TG 4000 not played (%d)", DM_UNPLAYED);
+    const int who = un == 3100500 ? 0 : 1;
+    rdof_t3ms_do(ms[who], RDOF_T3MS_DO_GROUP, 4000, 1000, 0, T0 + k * 30);
+    bm_run(u, &sim, &k, 3000);
+    CHECK(dm_keyed(4000, NULL) == 2, "BM: the radio's own TG 4000 up (%d)", dm_keyed(4000, NULL));
+    dm_down_private(u, 0x5179000u, 4000, un, 2);
+    bm_run(u, &sim, &k, 1000);
+    CHECK(DM_UNPLAYED == 1, "BM: the answer to the radio's own TG 4000 played (%d not)", DM_UNPLAYED);
+    bm_close(u, mem, ms);
+    /* an emergency from the master (its header's LC says so) with the payload channel busy: it clears the call */
+    k = 0;
+    BM_PREEMPT = true;
+    u = bm_site(&mem, ms, &sim, 95, 96, false, false);
+    BM_PREEMPT = false;
+    bm_run(u, &sim, &k, 4000);
+    DM_PREEMPT = 0;
+    for (int i = 0; i < 100; i++) {
+        uint8_t burst[RDOF_BURST_BYTES] = {0}, lc9[9], pkt[RDOF_DMRD_LEN];
+        for (int c = 0; c < 2; c++) {
+            const int at = i - 20 * c; /* 95 from the start, the emergency on 96 a second and more later */
+            if (at < 0)
+                continue;
+            const uint32_t tg = c ? 96 : 95, sid = 0x5180000u + (uint32_t)c;
+            if (at < 2) {
+                rdof_group_lc(3199999, tg, true, c ? 0x80 : 0, lc9);
+                rdof_lc_burst(lc9, RDOF_DT_VOICE_LC_HEADER, 1, RDOF_BS_VOICE ^ RDOF_DATA_XOR, burst);
+                rdof_dmrd_packet(at, 3199999, tg, 0, 1 + c, true, RDOF_DT_VOICE_LC_HEADER, 0, sid, burst, 0, 0, pkt);
+            } else {
+                memset(burst, 0, sizeof burst);
+                const int n = (at - 2) % 6;
+                rdof_dmrd_packet(at, 3199999, tg, 0, 1 + c, true, n ? RDOF_DT_VOICE : RDOF_DT_VOICE_SYNC, n, sid, burst,
+                                 0, 0, pkt);
+            }
+            rdof_t3unit_bm_dmrd(u, pkt, sizeof pkt);
+        }
+        bm_run(u, &sim, &k, 60);
+    }
+    CHECK(DM_PREEMPT == 1, "BM: the master's emergency on 96 pre-empts 95's call (%d)", DM_PREEMPT);
+    bm_close(u, mem, ms);
+    const char *none = "{\"autoStatic\":null,\"staticSubscriptions\":[],\"clusters\":[]}";
+    u = bm_site(&mem, ms, &sim, 97, 98, true, false);
+    CHECK(rdof_t3unit_bm_statics(u, none, strlen(none)) == 0, "BM: an empty profile");
+    CHECK(rdof_t3unit_bm_statics(u, "{\"clusters\":[]}", 15) == -1, "BM: not a profile");
+    /* objects that hold arrays and objects of their own, and brackets in strings: every static read, and only an
+       object's own talkgroup and slot */
+    const char *nest = "{\"staticSubscriptions\":[{\"talkgroup\":91,\"slot\":1,\"tags\":[1,2],\"x\":\"a]}\"},"
+                       "{\"by\":{\"talkgroup\":5,\"slot\":2},\"talkgroup\":92,\"slot\":2}],"
+                       "\"clusters\":[{\"talkgroup\":93,\"members\":[{\"id\":1}],\"slot\":1}]}";
+    CHECK(rdof_t3unit_bm_statics(u, nest, strlen(nest)) == 3, "BM: 3 statics in nested objects");
+    bm_close(u, mem, ms);
+}
+
+/* ── the phone line in the unit: a stand-in server (200 to every REGISTER) and vocoder (PRODID, RATET and INIT
+   answered) ── */
+
+#define PH_SRV 0x0A000001u
+#define PH_VOC 0x0A000002u
+static struct {
+    struct {
+        int sock;
+        uint8_t d[1500];
+        size_t n;
+    } q[16];
+    int nq;
+    char said[4096]; /* the line's and the site's phone lines since ph_clear */
+} PH;
+
+static void ph_udp(void *ctx, int sock, uint32_t ip, uint16_t port, const uint8_t *d, size_t len)
+{
+    if (PH.nq < 16 && len <= sizeof PH.q[0].d)
+        PH.q[PH.nq].sock = sock, PH.q[PH.nq].n = len, memcpy(PH.q[PH.nq++].d, d, len);
+}
+
+static void ph_log(void *ctx, const char *text)
+{
+    if (strstr(text, "phone") && strlen(PH.said) + strlen(text) + 2 < sizeof PH.said)
+        strcat(strcat(PH.said, text), "\n");
+}
+
+static void ph_clear(void) { PH.said[0] = 0; }
+
+/* a vocoder packet of fields f (n bytes) with its parity field */
+static void ph_voc_send(rdof_t3unit_t *u, int sock, uint32_t ip, const uint8_t *f, size_t n)
+{
+    uint8_t b[64] = {0x61, 0, (uint8_t)(n + 2), 0x00};
+    memcpy(b + 4, f, n);
+    b[4 + n] = 0x2F;
+    uint8_t x = 0;
+    for (size_t i = 1; i < 5 + n; i++)
+        x ^= b[i];
+    b[5 + n] = x;
+    rdof_t3unit_phone_rx(u, sock, ip, 2460, b, n + 6);
+}
+
+/* the datagrams the line sent, answered */
+static void ph_answer(rdof_t3unit_t *u)
+{
+    for (int i = 0; i < PH.nq; i++) {
+        const uint8_t *d = PH.q[i].d;
+        const size_t n = PH.q[i].n;
+        if (PH.q[i].sock == RDOF_T3PHONE_SOCK_SIP && n > 9 && !memcmp(d, "REGISTER ", 9)) {
+            char req[1501], resp[2048] = "SIP/2.0 200 OK\r\n";
+            memcpy(req, d, n), req[n] = 0;
+            for (char *l = strstr(req, "\r\n") + 2, *e; l && (e = strstr(l, "\r\n")) && e != l; l = e + 2) {
+                *e = 0;
+                if (!strncasecmp(l, "via:", 4) || !strncasecmp(l, "from:", 5) || !strncasecmp(l, "call-id:", 8) ||
+                    !strncasecmp(l, "cseq:", 5))
+                    strcat(strcat(resp, l), "\r\n");
+                else if (!strncasecmp(l, "to:", 3))
+                    strcat(strcat(resp, l), ";tag=srv\r\n");
+            }
+            strcat(resp, "Expires: 300\r\nContent-Length: 0\r\n\r\n");
+            rdof_t3unit_phone_rx(u, RDOF_T3PHONE_SOCK_SIP, PH_SRV, 5060, (const uint8_t *)resp, strlen(resp));
+        } else if (PH.q[i].sock == RDOF_T3PHONE_SOCK_VOCODER(0) && n > 5 && d[3] == 0x00) {
+            static const uint8_t prodid[] = {0x30, 'A', 'M', 'B', 'E', '3', '0', '0', '0', 'R', 0};
+            static const uint8_t set[] = {0x09, 0x00, 0x0B, 0x00};
+            if (d[4] == 0x30)
+                ph_voc_send(u, PH.q[i].sock, PH_VOC, prodid, sizeof prodid);
+            else if (d[4] == 0x09)
+                ph_voc_send(u, PH.q[i].sock, PH_VOC, set, sizeof set);
+        }
+    }
+    PH.nq = 0;
+}
+
+static void ph_run(rdof_t3unit_t *u, rdof_t3sim_t *sim, int64_t *k, int ms)
+{
+    for (int64_t end = *k + ms / 30; *k < end; (*k)++) {
+        rdof_t3sim_slot(sim, *k, T0 + *k * 30);
+        if (*k % 10 == 0)
+            rdof_t3unit_tick(u, T0 + *k * 30);
+        ph_answer(u);
+    }
+}
+
+static void test_phone_line(void)
+{
+    rdof_t3_cfg_t cfg;
+    rdof_t3_policy_t pol;
+    rdof_t3cfg_default(&cfg, &pol);
+    cfg.phone = 1;
+    const rdof_t3unit_io_t io = {.publish = quiet_publish, .log = ph_log, .udp = ph_udp};
+    rdof_t3unit_t *u = calloc(1, rdof_t3unit_size());
+    void *mem = aligned_alloc(8, (rdof_t3_site_size() + 7) / 8 * 8);
+    char err[120] = "";
+    CHECK(rdof_t3unit_init(u, mem, &cfg, &pol, &io, NULL, NULL, -1, NULL, err, sizeof err), "phone: init: %s", err);
+    static rdof_t3sim_t sim;
+    rdof_t3ms_t *ms[1];
+    static uint32_t id[1] = {3100600};
+    const uint32_t tg = TG;
+    const uint16_t chans[1] = {1};
+    ms[0] = malloc(rdof_t3ms_size());
+    rdof_t3ms_init(ms[0], id[0], &tg, 1, chans, 1, 140);
+    rdof_t3ms_do(ms[0], RDOF_T3MS_DO_REGISTER, tg, 0, 0, T0 + 300);
+    rdof_t3sim_init(&sim, u, 1, ms, id);
+    rdof_t3unit_run(u, 0, T0);
+    rdof_t3phone_cfg_t pc = {.on = true, .calls = 1, .port = 5060, .sip_port = 5060, .rtp_port = 40000,
+                             .vocoder_port = 2460, .register_s = 300, .server_ip = PH_SRV, .vocoder_ip = PH_VOC,
+                             .local_ip = 0x0A000003};
+    strcpy(pc.server, "sip.example.com"), strcpy(pc.user, "site1"), strcpy(pc.vocoder, "vocoder.example.com");
+    CHECK(rdof_t3unit_phone(u, &pc), "phone: the line starts");
+    int64_t k = 0;
+    ph_run(u, &sim, &k, 4000);
+    CHECK(strstr(PH.said, "the line is up"), "phone: the line up (registered, the vocoder answering):\n%s", PH.said);
+
+    /* a vocoder answer with a status (an error) from another host: dropped; the vocoder's own takes the line down */
+    static const uint8_t bad[] = {0x09, 0x05};
+    ph_clear();
+    ph_voc_send(u, RDOF_T3PHONE_SOCK_VOCODER(0), 0x0A000009, bad, sizeof bad);
+    ph_run(u, &sim, &k, 300);
+    CHECK(!strstr(PH.said, "the line is down"), "phone: another host's vocoder packet taken:\n%s", PH.said);
+    ph_voc_send(u, RDOF_T3PHONE_SOCK_VOCODER(0), PH_VOC, bad, sizeof bad);
+    ph_run(u, &sim, &k, 300);
+    CHECK(strstr(PH.said, "the line is down"), "phone: the vocoder's own error answer ignored:\n%s", PH.said);
+    ph_run(u, &sim, &k, 4000);
+    CHECK(strstr(PH.said, "the line is up"), "phone: the line up again:\n%s", PH.said);
+
+    /* started again (a new address) or stopped: down at the site at once, so a dial is refused up front */
+    ph_clear();
+    CHECK(rdof_t3unit_phone(u, &pc), "phone: the line starts again");
+    rdof_t3unit_tick(u, T0 + k * 30); /* the site's news logged */
+    CHECK(strstr(PH.said, "the line is down"), "phone: the restarted line still up at the site:\n%s", PH.said);
+    ph_run(u, &sim, &k, 4000);
+    CHECK(strstr(PH.said, "the line is up"), "phone: the restarted line up:\n%s", PH.said);
+    ph_clear();
+    rdof_t3unit_phone_stop(u);
+    rdof_t3unit_tick(u, T0 + k * 30); /* the site's news logged */
+    CHECK(strstr(PH.said, "the line is down"), "phone: the stopped line still up at the site:\n%s", PH.said);
+    free(ms[0]);
+    free(mem);
+    free(u);
+}
+
+/* The voice CW ID (tier3.md 3.25), read off the outbound: each carrier's voice LC and its AMBE frames, a tone frame
  * the key down, back to text. */
 static struct {
     char text[64];       /* the last ID's Morse as heard */
@@ -1098,8 +1574,11 @@ static void test_voice_id(void)
     free(u);
 }
 
+
 int main(void)
 {
+    test_phone_line();
+    test_bm_statics();
     test_sim_embedded();
     test_layouts();
     test_sim_layouts();
@@ -1143,6 +1622,8 @@ int main(void)
     run(8000);
     CHECK(ms_status(&A, 0).calls_done == 1, "the call ended");
     CHECK(ms_status(&Bs, 0).state == RDOF_T3MS_IDLE, "B's MS back on the TSCC (%d)", ms_status(&Bs, 0).state);
+    CHECK(lh_find(&Bs, 0, true, 3100001) >= 0 && lh_find(&Bs, 0, false, 3100001) >= 0, "B's last heard: A's call");
+
 
     /* an individual call from A's MS to B's, through the setup */
     const int routed = B.pc_routed;
@@ -1374,6 +1855,26 @@ int main(void)
     broker_deliver();
     CHECK(rdof_t3unit_neighbors(A.u) == 1, "the list from info again (%d)", rdof_t3unit_neighbors(A.u));
 
+    /* last heard's network rows follow the network's talkers (tier3.md 5.6): A's two MSs over back to back on one
+       channel at B, then B's own MS keys up in the hang: a row each for A's talkers, each ended with its stream,
+       none for B's MS */
+    Bs.nlh = 0;
+    rdof_t3ms_do(A.ms[0], RDOF_T3MS_DO_GROUP, TG, 1500, 0, T0 + K * 30);
+    run(2400);
+    const int64_t k_first = K;
+    const uint32_t done1 = ms_status(&A, 1).calls_done;
+    rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_GROUP, TG, 1500, 0, T0 + K * 30);
+    for (int i = 0; i < 60 && ms_status(&A, 1).calls_done == done1; i++)
+        run(300);
+    rdof_t3ms_do(Bs.ms[0], RDOF_T3MS_DO_GROUP, TG, 1000, 0, T0 + K * 30); /* in the network call's hang at B */
+    run(10000);
+    const int s1 = lh_find(&Bs, 0, true, 3100001), e1 = lh_find(&Bs, 0, false, 3100001);
+    const int s2 = lh_find(&Bs, 0, true, 3100002), e2 = lh_find(&Bs, 0, false, 3100002);
+    CHECK(s1 >= 0 && e1 > s1 && s2 > e1 && e2 > s2, "B's rows: A's first talker, then its second (%d %d %d %d)", s1,
+          e1, s2, e2);
+    CHECK(e1 >= 0 && Bs.lh[e1].k <= k_first, "the first row ended with its stream, before the next over");
+    CHECK(lh_find(&Bs, 0, true, 3100101) < 0, "no network row for B's own MS");
+
     /* commands: status, and deregister (the record goes) */
     const char *cmd = "{\"id\":\"c-1\",\"cmd\":\"deregister\",\"ms\":3100002}";
     broker_publish(2, "DMR/node/site-a/cmd", cmd, strlen(cmd), false);
@@ -1463,6 +1964,35 @@ int main(void)
         Bs.sim.ext_in = NULL;
         Bs.sim.ext_out = NULL;
         free(X.ms);
+    }
+
+    /* A logged in to a master too (tier3.md 5.11): a setup the router took to B is B's to answer, however long B's
+       MS takes, and the master never gets it; one nobody on the MQTT network answers goes to the master in time, and
+       with the MQTT network down, at once */
+    {
+        rdof_t3unit_bm(A.u, 999000301, true, false, 6, 900, false);
+        rdof_t3unit_bm_link(A.u, true);
+        rdof_t3unit_bm_mqtt_link(A.u, true);
+        rdof_t3ms_answer(Bs.ms[0], RDOF_T3MS_ANSWER_SILENT, 0);
+        const uint32_t grants = ms_status(&A, 1).grants, failed = ms_status(&A, 1).calls_failed;
+        rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_PRIVATE, 3100101, 1500, 0, T0 + K * 30);
+        run(8000);
+        rdof_t3ms_status_t c = ms_status(&A, 1);
+        CHECK(ms_status(&Bs, 0).ahoys > 0, "B asked its MS");
+        CHECK(c.grants == grants && c.calls_failed == failed + 1 && c.last_reason == 0x25 /* MSaway_Refused */,
+              "no answer at B: A's caller refused, never granted (grants %u, failed %u, reason 0x%02x)",
+              c.grants - grants, c.calls_failed - failed, c.last_reason);
+        rdof_t3ms_answer(Bs.ms[0], RDOF_T3MS_ANSWER_ACCEPT, 0);
+        rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_PRIVATE, 3100999, 1500, 0, T0 + K * 30);
+        run(8000);
+        CHECK(ms_status(&A, 1).grants > c.grants, "an ID nobody here answers for: the master's call");
+        rdof_t3unit_bm_mqtt_link(A.u, false);
+        const uint32_t g = ms_status(&A, 1).grants;
+        rdof_t3ms_do(A.ms[1], RDOF_T3MS_DO_PRIVATE, 3100998, 1500, 0, T0 + K * 30);
+        run(1500);
+        CHECK(ms_status(&A, 1).grants > g, "the MQTT network down: the master's call at once");
+        run(6000);
+        rdof_t3unit_bm_link(A.u, false);
     }
 
     site_close(&A);

@@ -702,6 +702,7 @@ A trunked site publishes one retained record per radio it serves ([tier3.md](tie
 |---|---|
 | `id` | the radio |
 | `at`, `exp` | registered or last refreshed; expires (UTC) |
+| `reg` | when the radio registered at the node, or its record was made there (UTC; absent: not given) |
 | `how` | `register` (the radio registered), `call` (implicit: from a call request) |
 | `tg` | the talkgroups the site carries for it (the subscribed one first, then its recent calls, then provisioning), at most 8 |
 | `sub` | the talkgroup the radio subscribed to when it registered (absent: none) |

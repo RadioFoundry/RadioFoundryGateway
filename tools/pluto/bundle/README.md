@@ -3,6 +3,18 @@
 `rdofradio` (a DMR repeater or a DMR Tier III trunked site on the SDR, with its web page) for a PlutoSDR or a
 Pluto+ on ADI's firmware v0.3x as it comes. Nothing else to install on the Pluto: it uses the firmware's
 own libiio and libad9361.
+
+Two bundles, the same scripts and options:
+
+- `rdof-pluto-bundle` (the SPI flash build): fits the Pluto's flash. The repeater, the transceiver and the Tier III
+  site, with the web page (in English) and MQTT.
+- `rdof-pluto-full-bundle` (the full build): all of that, and the SDR bench (`--bench`, with the `full` measure op),
+  the test simulators, the Tier III site on an MMDVM modem alone and the web page's other languages. Too big for the
+  flash: it goes on the SD card, or runs from RAM (`./install.sh --ram`).
+
+In the SPI flash build, `--bench`'s port answers every request with an error saying the build has no bench, so the
+same `flags` file starts either one.
+
 The guide, from building to the FPGA channelizer: [docs/plutosdr.md](../../../docs/plutosdr.md).
 
 ## Install
@@ -14,6 +26,7 @@ From a computer the Pluto is plugged into (it asks for the Pluto's root password
 ./install.sh --example                   # first install, with config.example.json
 ./install.sh                             # upgrade: keeps the settings and flags already there
 ./install.sh --host root@pluto.local     # a Pluto at another address (192.168.2.1 by default)
+./install.sh --ram                       # run this bundle's program from RAM until the next reboot
 ./install.sh --uninstall
 ```
 
@@ -33,7 +46,12 @@ again 5 s after it exits.
   card's start before and after: a card smaller than it says (a fake) keeps nothing there or puts it at its start.
   Then the start goes back and there's no partition: the program has to fit the flash (or use a genuine card).
 - `run.sh` mounts it read-only at `/tmp/rdof/sd` (read-write only while it writes an image). Each place has a sequence
-  number (`seq` beside the image): the newer image runs, the other is the fallback when it won't unpack.
+  number (`seq` beside the image): the newest image runs, the others are the fallbacks when it won't unpack.
+
+**From RAM** (`--ram`): the program goes in `/tmp/rdof/ram` and runs until the next reboot, which starts the one
+installed in the flash or on the SD card. The flash's and the card's programs aren't touched; the settings, flags and
+`run.sh` go in the flash as usual. With no program installed anywhere else, nothing starts after a reboot until you
+install again. No SD card partition is made.
 
 **The FPGA bitstream** (`fpga/`, for `--fpga-chz` and `--fpga-duc`: every channel at once, 15 on a Pluto+ in
 place of about 10) doesn't fit in the flash.
@@ -59,7 +77,7 @@ place of about 10) doesn't fit in the flash.
 | How it last ended on its own (a crash, an error): the page's crash card (Logs & maintenance) | `/tmp/rdof/last_exit` |
 | An update from the page, until `run.sh` takes it | `/tmp/rdof/rdofradio.ota` |
 | The FPGA bitstream (when the board has one) | `rdof/` on the SD card's boot partition |
-| The program (the newer of the two runs) | `/mnt/jffs2/rdof/rdofradio.xz`, or `rdof/` on the SD card's `RDOF` partition |
+| The program (the newest runs) | `/mnt/jffs2/rdof/rdofradio.xz`, `rdof/` on the SD card's `RDOF` partition, or `/tmp/rdof/ram/` (`--ram`) |
 | The MBR as it was before the `RDOF` partition | `/mnt/jffs2/rdof/sd-mbr.orig` |
 | Keep it from starting | `touch /mnt/jffs2/rdof/disabled`, then reboot |
 | The web page | `http://192.168.2.1:8080/` |
@@ -71,6 +89,8 @@ sends a new `rdofradio`: the bundle's `rdofradio.xz`, `rdofradio` gzipped, or an
 
 - `rdofradio` stops; `run.sh` checks that the new one unpacks and runs, puts it in flash in place of the old one (or
   on the SD card's `RDOF` partition when it doesn't fit there, leaving the flash's as it was) and starts it.
+- When the one running came from RAM (`--ram`), the new one goes in RAM too, and the flash's and the card's stay as
+  they are for the next reboot.
 - The flash has no room for both, so the old one stays in RAM until the next boot: if the new one ends in error within
   30 s of its first start, the old one goes back where the new one went.
 - `install.sh` updates `run.sh` and `VERSION` too; an update from the page doesn't (the page shows the program's own

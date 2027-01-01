@@ -57,6 +57,10 @@ pub(super) const SD_RCHECK: u8 = 0x47;
 /// for it (S_UPLOAD, C_UDTHU with SF 1), then the download from SUPLI to the called MS (C_ACKU ends it) or the
 /// talkgroup (repeated, no answer); the call setup (t3site P_SUPP) goes on either way.
 pub(super) const SD_SUPP: u8 = 0x48;
+/// A phone call's dialed digits (6.6.2.1.2, table 6.41): the C_AHOY from PSTNI (Service_Kind 0000b) asks the caller
+/// for them, the caller uploads C_UDTHU, UDT_Format BCD, target PSTNI (table 6.35); the call setup (t3phone.rs)
+/// goes on with them.
+pub(super) const SD_DIAL: u8 = 0x49;
 
 // op (rdof_t3_sd_t.op)
 pub const SD_SEND: u8 = 1;
@@ -572,6 +576,30 @@ impl Site {
         true
     }
 
+    /// A phone call's digits from ms (t3phone.rs): blocks the UDTs its Proxy Flag says, so its Service_Options. False
+    /// when there's no room.
+    pub(super) fn sd_dial_new(&mut self, ms: u32, so: u8, blocks: u8) -> bool {
+        let Some(i) = self.sd_free() else { return false };
+        let mut d = Sd {
+            used: true,
+            what: SD_DIAL,
+            origin: O_MS,
+            state: S_UPLOAD,
+            ahoy_due: true,
+            so,
+            sk: SK_IND_VOICE,
+            src: ms,
+            dst: PSTNI,
+            tries: self.cfg.ahoy_tries.max(1),
+            deadline_ms: self.now + self.cfg.tnp_ms as i64,
+            next_ack_ms: i64::MAX, // the call setup sends the C_WACKDs
+            ..Default::default()
+        };
+        d.head.blocks = blocks.clamp(1, MAX_BLOCKS as u8);
+        self.sd.sds[i] = d;
+        true
+    }
+
     /// UDT short data with SUPED_SV (table 6.55): the caller's supplementary data first, its C_AHOY from SUPLI
     /// before SDMI's (6.6.4.1.2, 6.6.4.5), and downloaded first (6.6.4.1.3 b); the short data's upload waits for
     /// it (S_AFTER, released by sd_supp_after). No room: the short data goes on without it (6.4.13.0 a).
@@ -616,9 +644,14 @@ impl Site {
 
     /// The supplementary data transaction of a call from ms, dropped (the call cancelled or gone).
     pub(super) fn sd_supp_drop(&mut self, ms: u32) {
+        self.sd_drop(SD_SUPP, ms);
+    }
+
+    /// A call's transaction of kind what (SD_SUPP, SD_DIAL) from ms, dropped (the call cancelled or gone).
+    pub(super) fn sd_drop(&mut self, what: u8, ms: u32) {
         for i in 0..SDS {
             let d = self.sd.sds[i];
-            if d.used && d.what == SD_SUPP && d.src == ms {
+            if d.used && d.what == what && d.src == ms {
                 self.sd.sds[i].used = false;
                 if self.sd.upload.active && self.sd.upload.sd == i {
                     self.sd.upload.active = false;
@@ -666,6 +699,20 @@ impl Site {
             self.sd.sds[i].r#ref = if ok { u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) } else { 0 };
             let reason = if ok { R_MESSAGE_ACCEPTED } else { R_NOT_SUPPORTED };
             self.sd_done(i, reason, 0, if ok { WHY_OK } else { WHY_REFUSED });
+            return;
+        }
+        if d.what == SD_DIAL {
+            // B.3.3: BCD in the dialed order, the Pad Nibble's DigitNULLs at the end
+            let mut buf = [0u8; MAX_DATA];
+            let n = d.blocks.data(&mut buf);
+            let mut digits = [0u8; crate::t3site::DIGITS_MAX];
+            let pad = d.head.pad_nibble;
+            let got = if d.value == FMT_BCD { crate::t3site::bcd_digits(&buf[..n], pad, &mut digits) } else { None };
+            self.sd.sds[i].used = false;
+            match got {
+                Some(k) => self.phone_dialed(d.src, &digits[..k]),
+                None => self.phone_dial_failed(d.src, R_NOT_SUPPORTED),
+            }
             return;
         }
         if d.what == SD_SUPP {
@@ -838,6 +885,10 @@ impl Site {
             self.pd_addr(d.src, ok.then_some(d.r#ref), reason); // the data call's to answer
             return;
         }
+        if d.what == SD_DIAL {
+            self.phone_dial_failed(d.src, reason); // the call setup's to answer
+            return;
+        }
         if d.what == SD_SUPP && d.origin == O_MS {
             self.supp_data_done(d.src, d.dst, ok, d.state == S_UPLOAD, reason);
             return;
@@ -1003,10 +1054,11 @@ impl Site {
                     // 6.54); 1110b with flag 0 would read as an authentication challenge
                     SD_IPADV => (SK_IND_UDT, IPI, d.src),
                     SD_SUPP => (d.sk, SUPLI, d.src), // 6.4.13.1 table 6.29: the call's Service_Kind
+                    SD_DIAL => (SK_IND_VOICE, PSTNI, d.src), // 6.6.2.2.4 table 6.41: MS send PSTN digits
                     _ => (SK_IND_UDT, SDMI, d.src),
                 };
                 let a = Ahoy {
-                    service_options: if d.what == SD_SUPP { 0 } else { d.so },
+                    service_options: if matches!(d.what, SD_SUPP | SD_DIAL) { 0 } else { d.so },
                     service_kind_flag: d.what == SD_TGLIST,
                     appended: n - 1,
                     service_kind,
@@ -1163,10 +1215,11 @@ impl Site {
     /// C_ACKU / C_NACKU for a transaction: true when it was one's.
     pub(super) fn sd_ack(&mut self, a: &Ack) -> bool {
         // the caller refusing to upload (6.6.4.2: it may answer C_AHOY from SDMI with C_NACKU)
-        if matches!(a.target, SDMI | DGNAI | TATTSI | DIVERTI | IPI | SUPLI) {
+        if matches!(a.target, SDMI | DGNAI | TATTSI | DIVERTI | IPI | SUPLI | PSTNI) {
+            // PSTNI's: the dial upload's alone (an MS answering a call from the line acknowledges PSTNI too)
             if let Some(i) = (0..SDS).find(|&i| {
                 let d = &self.sd.sds[i];
-                d.used && d.state == S_UPLOAD && d.src == a.source
+                d.used && d.state == S_UPLOAD && d.src == a.source && (d.what == SD_DIAL) == (a.target == PSTNI)
             }) {
                 self.sd_done(i, a.reason, 0, WHY_REFUSED);
                 return true;
@@ -1229,7 +1282,8 @@ impl Site {
     pub(super) fn sd_cancel(&mut self, ms: u32) -> bool {
         let Some(i) = (0..SDS).find(|&i| {
             let d = &self.sd.sds[i];
-            d.used && d.origin == O_MS && d.src == ms && d.what != SD_SUPP // a call's: the call setup's to cancel
+            // a call's: the call setup's to cancel
+            d.used && d.origin == O_MS && d.src == ms && !matches!(d.what, SD_SUPP | SD_DIAL)
         }) else {
             return false;
         };
@@ -1306,20 +1360,21 @@ impl Site {
         }
     }
 
-    /// A diverted address to a caller (SD_NOTICE): source MSI or GPI, blocks the Address Format. False when
-    /// no transaction is free.
-    pub(super) fn sd_notice(&mut self, caller: u32, source: u32, blocks: &Blocks) -> bool {
+    /// A download that asks no answer (SD_NOTICE: Supplementary_Flag 1, UDT Response 0) to ms from source: a
+    /// diverted address to a caller (source MSI or GPI, the Address Format), or a line call's caller number ahead
+    /// of its C_AHOY (source PSTNI, BCD, table 6.33). False when no transaction is free.
+    pub(super) fn sd_notice(&mut self, ms: u32, source: u32, blocks: &Blocks, format: u8, pad: u8) -> bool {
         let Some(i) = self.sd_free() else { return false };
         self.sd.sds[i] = Sd {
             used: true,
             what: SD_NOTICE,
             state: S_GROUP,
-            value: FMT_ADDRESS,
+            value: format,
             tries: FINAL_REPEATS as u8,
             src: source,
-            dst: caller,
+            dst: ms,
             blocks: *blocks,
-            head: UdtHead { blocks: blocks.n, ..Default::default() },
+            head: UdtHead { blocks: blocks.n, pad_nibble: pad, ..Default::default() },
             next_ms: self.now,
             ..Default::default()
         };
@@ -1591,5 +1646,25 @@ pub unsafe extern "C" fn rdof_t3_sd_of_event(e: *const Event, m: *mut SdMsg) {
 pub unsafe extern "C" fn rdof_t3_net_sd(s: *mut Site, m: *const SdMsg, now_ms: i64) {
     if !m.is_null() {
         (*s).net_sd_in(&*m, now_ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An MS answering a call from the line (C_ACKU to PSTNI) while its short data waits for its upload: the
+    /// upload goes on; PSTNI's acknowledgement ends a dial upload alone.
+    #[test]
+    fn pstni_acks_end_the_dial_alone() {
+        let mut c = crate::t3site::cfg_default();
+        c.phone = 1;
+        let mut s = crate::t3site::new_site(&c);
+        for (what, ends) in [(SD_UDT, false), (SD_DIAL, true)] {
+            s.sd.sds[0] = Sd { used: true, what, state: S_UPLOAD, src: 1001, dst: 1002, ..Default::default() };
+            let a = Ack { op: OP_ACKU, reason: R_MESSAGE_ACCEPTED, target: PSTNI, source: 1001, ..Default::default() };
+            assert_eq!(s.sd_ack(&a), ends, "what {what:#x}");
+            assert_eq!(s.sd.sds[0].used, !ends, "what {what:#x}");
+        }
     }
 }

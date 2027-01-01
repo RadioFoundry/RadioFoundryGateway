@@ -12,7 +12,7 @@ use crate::t3pdrate::{self as pdrate, DataAsm, Taken, CLASS_ACK, CLASS_NACK, CLA
 use crate::t3pdu::*;
 use crate::t3rc::RC_CEASE;
 use crate::t3site::{
-    ahoy_status, bs_dwn_act, mass_reg_applies, Ackvit, R_AUTH_RESPONSE_TS, mass_reg_of, move_of, ps_wake, reg_window_ms, status_rand, DataGrant, DataHead,
+    ahoy_status, bs_dwn_act, call_timers_of, mass_reg_applies, Ackvit, R_AUTH_RESPONSE_TS, mass_reg_of, move_of, ps_wake, reg_window_ms, status_rand, DataGrant, DataHead,
     DataMsg, DxGrant, CARRIERS, DEP_ALS, DIV_ON, DPF_CONFIRMED, DPF_RESPONSE, DPF_UNCONFIRMED, MSG_BLOCKS, R_DUPLEX_NOT_SUPPORTED,
     SAP_IP, SK_DUPLEX, SO_SIMI, STATUS_ALS_END, STATUS_INTERRUPT, VOICE_FRAME, VOICE_HEADER, VOICE_TERM,
 };
@@ -78,6 +78,7 @@ const TRIES: u8 = 6; // random access attempts before giving up: NRand_NR (table
 const TRIES_EMERGENCY: u8 = 10; // NRand_NE
 const WAIT_MS: i64 = 30_000; // after C_WACKD / C_QACKD / MS_Alerting, the longest wait for the outcome
 const HUNT_SLOTS: u32 = 100; // TSCC slots without C_ALOHA before trying the next carrier
+const WAKE_TRIES: u32 = 5; // BS_Dwn_Acts with no C_ALOHA back before the site counts as gone (the hunt rule again)
 const MAINT_REPEATS: u8 = 4;
 const TNP_MS: i64 = 10_000; // TNP_Timer: after answering a registration's challenge, the wait for the outcome
 const DATA_ACK_MS: i64 = 3000; // confirmed data: the longest wait for the response
@@ -175,6 +176,11 @@ pub struct Ms {
     talk_end: i64,
     maint_left: u8,
     maint_at: i64,   // a multi-item caller's P_MAINT waits until then (pd_hold)
+    timers: [Option<u32>; 4], // the site's CallTimer_Parms: emergency, packet, MS-MS, line (s; None: its own)
+    pay_end: i64,             // its overall payload call timer ends (0: none running)
+    timed_out: bool,          // it ran out: a terminator if it talks, N_Maint P_MAINTs, then it leaves
+    timeouts: u32,
+    tx_k: i64, // the last slot it transmitted in on its payload channel
     supp_out: Blocks, // supplementary user data its voice calls carry (6.4.13; n 0: none)
     supp_fmt: (u8, u8), // its UDT_Format and Pad_Nibble
     supp_in: Blocks,  // the last supplementary user data it took (from SUPLI)
@@ -217,6 +223,7 @@ pub struct Ms {
     tscc_rev: bool, // its TSCC's CACH says P_SYS_Parms, composite (5.3.2): the TSCC carries a call, it comes back
     next_activation_ms: i64,
     activations: u32,
+    wakes_unanswered: u32,
     moves: u32,
     // full-duplex calls (6.6.9)
     no_duplex: bool, // answers a duplex radio check C_NACKU(MS_Duplex_Not_Supported)
@@ -271,6 +278,9 @@ pub struct Ms {
     pd_leave: bool, // single item: back to the TSCC after the response goes
     // talkgroup lists
     reg_list: Blocks, // the subscription list a DO_REGISTER with F_LIST uploads
+    dial_out: Blocks, // the digits a phone call (dial) uploads when the C_AHOY from PSTNI asks (BCD, table 6.41)
+    dial_pn: u8,      // their Pad_Nibble
+    dial_n: u8,       // how many: the Proxy Flag is 1 for 21 to 44
     reg_info: u8,     // the Response_Info of the last registration's C_ACK
     dgna: [u32; 16],  // the talkgroups DGNA gave it (fifteen by address, the sixteenth by alias)
     dgna_n: u32,
@@ -368,6 +378,15 @@ impl Ms {
         self.actions[self.nact] = Action { what, flags, arg, talk_ms, at_ms };
         self.nact += 1;
         true
+    }
+
+    /// A phone call (361-4 6.6.2.1.2): C_RAND to PSTNI, the digits (0-9, *, #; 1 to 44) uploaded when the site asks,
+    /// then it talks talk_ms as on any individual call. False when the digits aren't a dial string or its queue is
+    /// full.
+    pub fn dial(&mut self, digits: &[u8], talk_ms: u32, at_ms: i64) -> bool {
+        let Some((b, pn)) = crate::t3site::bcd_blocks(digits) else { return false };
+        (self.dial_out, self.dial_pn, self.dial_n) = (b, pn, digits.len() as u8);
+        self.act(DO_PRIVATE, PSTNI, talk_ms, 0, at_ms)
     }
 
     /// A status delivery (361-4 6.6.6.1.2) to an MS or, with group, a talkgroup; 126 is the emergency alarm.
@@ -708,7 +727,7 @@ impl Ms {
                 service_kind: SK_IND_VOICE,
                 target: a.arg,
                 source: self.id,
-                ..Default::default()
+                proxy: a.arg == PSTNI && self.dial_n > 20, // table 6.40: 21 to 44 digits, two UDTs
             },
             DO_DUPLEX => Rand {
                 service_options: emergency,
@@ -953,6 +972,8 @@ impl Ms {
         self.ch = self.tscc_ch;
         self.talking = false;
         self.maint_left = 0;
+        self.pay_end = 0;
+        self.timed_out = false;
         self.pd_sending = false;
         self.pd_wait_ack = false;
         self.pd_rdata.stop();
@@ -1001,10 +1022,8 @@ impl Ms {
                 }
             }
             if dt == DT_CSBK && Clear::decode(pdu).is_some() {
-                if self.rc_deaf && self.talking && !self.dx {
-                    // a real MS hears only the other slot while it transmits (the RC's, 361-1 5.1.5); the
-                    // simulated one hears its own too, except one modeled without the RC
-                    return;
+                if (self.talking || k == self.tx_k) && !self.dx {
+                    return; // it transmits on this slot: it hears only the other (the RC's, 361-1 5.1.5)
                 }
                 self.clears += 1;
                 let mine = self.mine && self.has_cur;
@@ -1028,6 +1047,7 @@ impl Ms {
             Some(a) => {
                 self.have_aloha = true;
                 self.no_aloha = 0;
+                self.wakes_unanswered = 0;
                 self.syscode = a.syscode;
                 self.nrand = a.nrand_wait;
                 self.backoff = a.backoff;
@@ -1104,6 +1124,9 @@ impl Ms {
 
     fn on_bcast(&mut self, b: &Bcast) {
         self.bcasts[usize::from(b.ann & 7)] += 1;
+        if b.ann == BC_CALL_TIMERS {
+            self.timers = call_timers_of(b);
+        }
         if b.ann == BC_GEN_SITE_PARAMS {
             self.site_hibernates = b.parms2 >> 22 & 1 != 0; // Hibernating_Flag (7.2.40)
         }
@@ -1166,6 +1189,19 @@ impl Ms {
         self.bcasts[usize::from(ann & 7)]
     }
 
+    /// Calls it left on its own overall call timer (6.6.2.3.2.9 c).
+    pub fn timeouts(&self) -> u32 {
+        self.timeouts
+    }
+
+    /// Its overall payload call timer starts: timer i of CallTimer_Parms (emergency, packet, MS-MS, line), or its
+    /// own when the site sent none (an MS's usual: 300 s, 300 s, 300 s, 10 min).
+    fn pay_timer(&mut self, i: usize) {
+        let s = self.timers[i].unwrap_or([300, 300, 300, 600][i]);
+        self.pay_end = if s == u32::MAX { 0 } else { self.now + i64::from(s) * 1000 };
+        self.timed_out = false;
+    }
+
     /// BS_Dwn_Acts sent to a hibernating TSCC, and C_MOVEs followed.
     pub fn activations(&self) -> (u32, u32) {
         (self.activations, self.moves)
@@ -1184,6 +1220,9 @@ impl Ms {
             return;
         }
         let Some(ch) = self.chan_index(g.chan, g.lcn) else { return };
+        if self.state != PAYLOAD || self.ch != ch {
+            self.pay_timer(1);
+        }
         self.grants += 1;
         self.state = PAYLOAD;
         self.ch = ch;
@@ -1632,6 +1671,10 @@ impl Ms {
                 Some(DO_DATA)
             }
             (SUPLI, SK_IND_VOICE) => Some(DO_PRIVATE), // 6.4.13.1: its call's supplementary data
+            // 6.6.2.2.4 table 6.41: its phone call's digits; from PSTNI otherwise, a call from the line to it
+            (PSTNI, SK_IND_VOICE) if self.has_cur && self.cur.what == DO_PRIVATE && self.cur.arg == PSTNI => {
+                Some(DO_PRIVATE)
+            }
             (SUPLI, SK_TG_VOICE) => Some(DO_GROUP),
             (SUPLI, SK_IND_PD | SK_TG_PD) => Some(DO_DATA), // a data call's (6.4.13.0: voice or data)
             (SUPLI, SK_IND_UDT | SK_TG_UDT) => Some(DO_SDM), // short data's, before SDMI's (6.6.4.5)
@@ -1671,6 +1714,20 @@ impl Ms {
                     let mut d = [0u8; 10];
                     d[..4].copy_from_slice(&if ipadv { self.adv_ip } else { self.ip_dst }.to_be_bytes());
                     (h, Blocks::of(&d, 1).unwrap_or_default())
+                }
+                _ if a.source == PSTNI => {
+                    // table 6.35: to PSTNI, UDT_Format BCD, Supplementary_Flag 1; the digits as dialed (B.3.3)
+                    let h = UdtHead {
+                        op: OP_UDTHU,
+                        format: FMT_BCD,
+                        pad_nibble: self.dial_pn,
+                        target: PSTNI,
+                        source: self.id,
+                        blocks: self.dial_out.n,
+                        sf: true,
+                        ..Default::default()
+                    };
+                    (h, self.dial_out)
                 }
                 _ if a.source == SUPLI => {
                     // 6.4.13.1 table 6.30: to SUPLI, SF 1, A 0, G/I the call's; the format prearranged
@@ -1864,6 +1921,10 @@ impl Ms {
         if g.op == OP_PV_GRANT && !mine {
             self.alert_caller = 0;
         }
+        if self.state != PAYLOAD || self.ch != ch {
+            let line = is_gateway(g.source) || is_gateway(g.target);
+            self.pay_timer(if g.emergency { 0 } else if line { 3 } else { 2 });
+        }
         self.grants += 1;
         self.state = PAYLOAD;
         self.ch = ch;
@@ -1901,6 +1962,9 @@ impl Ms {
             return;
         }
         self.alert_caller = 0;
+        if self.state != PAYLOAD || self.ch != ch {
+            self.pay_timer(2);
+        }
         self.grants += 1;
         self.state = PAYLOAD;
         self.ch = ch;
@@ -1990,7 +2054,11 @@ impl Ms {
             self.intr_leave();
         }
         if self.state == PAYLOAD {
-            return self.tx_payload(k);
+            let t = self.tx_payload(k);
+            if t.is_some() {
+                self.tx_k = k;
+            }
+            return t;
         }
         if k & 1 != (self.tscc_ch & 1) as i64 {
             return None;
@@ -2025,8 +2093,15 @@ impl Ms {
         if self.state == IDLE && due && self.site_hibernates && self.no_aloha > 4 {
             // the TSCC sleeps: wake it (BS_Dwn_Act), then access once C_ALOHA is back
             if now_ms >= self.next_activation_ms {
+                if self.wakes_unanswered >= WAKE_TRIES {
+                    // out of its range, or gone: hunt as for any TSCC that went quiet (6.3.3.1 c)
+                    self.site_hibernates = false;
+                    self.have_aloha = false;
+                    return None;
+                }
                 self.next_activation_ms = now_ms + 600;
                 self.activations += 1;
+                self.wakes_unanswered += 1;
                 return Some(pdu_tx(bs_dwn_act(0, self.id), self));
             }
             return None;
@@ -2102,6 +2177,29 @@ impl Ms {
     fn tx_payload(&mut self, k: i64) -> Option<MsTx> {
         // offset timing in a duplex call: its inbound is the carrier's other slot (361-1 5.1.1.2)
         if k & 1 != ((self.ch & 1) ^ usize::from(self.dx)) as i64 {
+            return None;
+        }
+        if self.pay_end != 0 && self.now >= self.pay_end && !self.timed_out {
+            // 6.6.2.3.2.9 c (6.6.3.3.2.8 for data): its overall call timer ran out
+            self.timed_out = true;
+            self.timeouts += 1;
+            self.ceasing = false;
+            self.pd_sending = false;
+            self.pd_wait_ack = false;
+            if self.talking {
+                self.talk_end = self.now; // the terminator first
+            } else {
+                self.maint_left = MAINT_REPEATS;
+                self.maint_at = self.now;
+            }
+        }
+        if self.timed_out && !self.talking && self.maint_left == 0 {
+            let mine = self.mine && self.has_cur;
+            self.mine = false;
+            if mine {
+                self.done(false);
+            }
+            self.back_to_tscc();
             return None;
         }
         if self.talking {
@@ -2188,9 +2286,10 @@ impl Ms {
             if self.now >= self.talk_end {
                 self.talking = false;
                 let interrupter = core::mem::take(&mut self.intr_talking);
-                if !self.pay_group && (!self.dx || self.mine) && !interrupter {
+                if (!self.pay_group && (!self.dx || self.mine) && !interrupter) || self.timed_out {
                     // a duplex call: the caller ends it
                     self.maint_left = MAINT_REPEATS;
+                    self.maint_at = self.maint_at.min(self.now);
                 }
                 return Some(voice(VOICE_TERM, self));
             }
@@ -2401,6 +2500,11 @@ pub unsafe extern "C" fn rdof_t3ms_set_poll(ms: *mut Ms, format: u8, data: *cons
 }
 
 /// Supplementary user data for its voice calls (6.4.13; len 0: none). False when it's over 46 octets.
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3ms_dial(ms: *mut Ms, digits: *const u8, len: usize, talk_ms: u32, at_ms: i64) -> bool {
+    !digits.is_null() && (*ms).dial(core::slice::from_raw_parts(digits, len), talk_ms, at_ms)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3ms_set_supp(ms: *mut Ms, data: *const u8, len: usize) -> bool {
     let d = (!data.is_null() && len > 0).then(|| core::slice::from_raw_parts(data, len));

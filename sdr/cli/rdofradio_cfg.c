@@ -218,6 +218,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         t->bm_announce = ni < 0 || rdof_jnode(d, ni)->b;
         const int ui = m >= 0 ? rdof_jget(d, m, "unlink_s") : -1;
         t->bm_unlink_s = ui >= 0 && rdof_jnode(d, ui)->type == RDOF_JNUM ? rdof_jnode(d, ui)->num : 120;
+        const int hi = m >= 0 ? rdof_jget(d, m, "statics_h") : -1;
+        t->bm_statics_h = !t->bm_dl5di ? 0 : hi >= 0 && rdof_jnode(d, hi)->type == RDOF_JNUM ? rdof_jnode(d, hi)->num : 4;
         t->bm_npin = 0;
         for (int sl = 1; sl <= 2 && m >= 0; sl++) {
             const int ai = rdof_jget(d, m, sl == 1 ? "ts1_tg" : "ts2_tg");
@@ -304,8 +306,18 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         }
         if (yn)
             t->cwid_early_s = yn->num;
-        if (t->cfg.cwid_dmr) /* the site's own, in a voice call (tier3.md 3.23): the modem sends none */
+        if (t->cfg.cwid_dmr) /* the site's own, in a voice call (tier3.md 3.25): the modem sends none */
             t->cwid[0] = 0;
+    }
+    if (!rdof_t3cfg_phone(p, unit, &t->phone, err, cap))
+        return false;
+    /* a parrot app beside the site: the site answers it (tier3.md 3.24) */
+    const int pa = rdof_site_app_of(s, RDOF_APP_PARROT);
+    t->parrot = pa >= 0 ? rdof_idset_single(&s->app[pa].pc) : 0;
+    if (pa >= 0 && (!t->parrot || !rdof_idset_empty(&s->app[pa].tg))) {
+        snprintf(err, cap, "apps.%s: beside a tier3 site the parrot answers private calls: one ID in pc, no tg",
+                 s->app[pa].name[0] ? s->app[pa].name : "parrot");
+        return false;
     }
     /* the IP gateway app beside the site: the site's packet data goes to it (tier3.md 3.16) */
     o->has_ipgw = false;

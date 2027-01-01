@@ -142,6 +142,11 @@ typedef struct {
        dropped to catch up */
     int net_pos, net_shift, net_gap;
     uint32_t net_filled, net_late, net_trimmed;
+    bool gw;      /* a gateway's call (rdof_t3rf_gw) */
+    int net_tail; /* the last stream's bursts still queued ahead of this one's: they play out first */
+    /* a gateway stream: its least depth this window, bursts out in it, bursts to drop, bursts in since one went */
+    int net_min, net_win, net_excess, net_since;
+    int net_ctl; /* network headers and terminators queued */
 } rdof_t3rf_ch_t;
 
 /* ── the site ─────────────────────────────────────────────────────────────── */
@@ -171,6 +176,7 @@ typedef struct {
     bool tscc;         /* channel 0 is the TSCC */
     bool composite;    /* a composite TSCC (361-4 5.3.2): channel 0 may carry a call */
     bool rev;          /* it does in the slot at hand: set per slot (the unit, from rdof_t3_slot_out_t.rev) */
+    bool asleep;       /* the TSCC hibernates in the slot at hand: set per slot (the unit, from .asleep) */
     rdof_t3rf_ch_t ch[RDOF_T3RF_CHANNELS];
     uint32_t tscc_sent, tscc_idle, rx_tscc, rx_tscc_bad, rx_ignored;
 } rdof_t3rf_t;
@@ -187,6 +193,10 @@ bool rdof_t3rf_open(rdof_t3rf_t *t, int ch, uint32_t src, uint32_t dst, bool gro
  * inbound in the carrier's other inbound slot), its inbound repeated on the other channel's outbound. Closing the
  * channel ends it. */
 bool rdof_t3rf_duplex(rdof_t3rf_t *t, int ch, bool on);
+/* Payload channel ch carries a gateway's call (a phone call): the outbound is the network's for the whole call (a
+ * quiet stream goes on as silence, the MS's voice doesn't stop it) and the inbound goes only to the uplink, not
+ * repeated. Opening or closing the channel ends it. */
+bool rdof_t3rf_gw(rdof_t3rf_t *t, int ch, bool on);
 /* Closed at once: what's queued is dropped, the channel goes idle. */
 void rdof_t3rf_close(rdof_t3rf_t *t, int ch);
 /* The controller's PDU (dt, 10 octets) on channel ch's outbound, ahead of any voice, repeats times (P_CLEAR: 4);

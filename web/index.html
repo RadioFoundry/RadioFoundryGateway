@@ -34,6 +34,7 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}
 th{color:var(--mute);font-weight:500;font-size:13px}
 tr.live td{background:var(--hi)}td.n,th.n{text-align:right}
+.bars{display:inline-flex;align-items:flex-end;gap:1px;height:12px;vertical-align:-1px;margin-right:4px}.bars i{width:3px;background:var(--line);border-radius:1px}.bars i.on{background:var(--ok)}
 .wrap{overflow-x:auto}
 ul.prob{margin:0 0 8px;padding-left:18px}
 textarea{width:100%;height:380px;font:12px/1.35 ui-monospace,monospace;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
@@ -171,80 +172,85 @@ expected output (no dongle needed). The USB spike measures how much of the RTL-S
 </section>
 </main>
 <script>
+// Translations come from the page's language pack (docs/translating.md): window.rdofT(s) and
+// window.rdofApplyLang() belong to the pack, loaded only when another language is picked. Without a
+// pack (English, or an image built with no languages) t() returns s and the page stays English.
+const t = s => window.rdofT ? window.rdofT(s) : s;
+const L = s => t(s);
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const sp = (c, t) => '<span class="' + c + '">' + t + '</span>';
+const sp = (c, txt) => '<span class="' + c + '">' + t(txt) + '</span>';
 const yes = v => v ? sp('ok', 'yes') : sp('bad', 'no');
 const up = v => v ? sp('ok', 'up') : sp('bad', 'down');
 const hbUp = r => 'hblink' in r ? up(r.hblink) : sp('mute', 'none');             // a unit with no HBlink peer
 const num = v => v == null ? '-' : Number(v).toLocaleString('en-US');
 const cnt = v => v ? sp('warn', num(v)) : '0';                       // a count of trouble: orange when not 0
 const kb = b => b == null ? '-' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB';
-const mhz = f => f ? (f / 1e6).toFixed(5) + ' MHz' : 'not tuned';
+const mhz = f => f ? (f / 1e6).toFixed(5) + ' MHz' : t('not tuned');
 const pct = v => v == null ? '-' : Math.round(v * 100) + '%';
 const dur = s => { s = Math.max(0, s); if (s < 60) return s.toFixed(s < 10 ? 1 : 0) + ' s';
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m + 'm' : m + 'm ' + Math.floor(s % 60) + 's'; };
-const ago = s => s < 2 ? 'now' : dur(s).replace(/\.\d/, '') + ' ago';
+const ago = s => s < 2 ? t('now') : dur(s).replace(/\.\d/, '') + t(' ago');
 const kv = r => '<dl class="kv">' + r.filter(Boolean).map(x => '<dt>' + x[0] + '</dt><dd>' + x[1] + '</dd>').join('') + '</dl>';
 const card = (h, body) => '<div class="card"><h2>' + h + '</h2>' + body + '</div>';
-const pill = (c, t) => '<span class="pill ' + c + '">' + t + '</span>';
+const pill = (c, txt) => '<span class="pill ' + c + '">' + t(txt) + '</span>';
 const S = {s: null, tab: 'overview', calls: new Map(), seq: 0, max: 50, now: 0, nowAt: 0, statusAt: Date.now(), f: 'all'};
 const radios = s => s.roamers || (s.roamer ? [s.roamer] : []);
 // The SDRs: the board's one, or a host tool's (sdrs); the radios and modems a host tool drives on a port (modems)
 const sdrs = s => s.sdrs || (s.sdr ? [s.sdr] : []);
 const modems = s => s.modems || [];
-const waiting = (s, what) => s.started ? null : [['Waiting', 'for ' + what + ' to be plugged in']];
+const waiting = (s, what) => s.started ? null : [[t('Waiting'), t('for ') + t(what) + t(' to be plugged in')]];
 
 // ── health: what's wrong, the worst first ─────────────────────────────────
 function problems(s) {
-  const p = [], bad = t => p.push(['bad', t]), warn = t => p.push(['warn', t]);
-  if (has(s, 'settings') && !s.settings_ok) bad('Settings: ' + s.settings_error + ' (running the defaults)');
-  if (s.settings_warning) bad('Settings: ' + s.settings_warning);
-  if (has(s, 'wifi') && !s.wifi) (s.ap_mode ? warn : bad)('Wi-Fi not connected' + (s.ap_mode ? ' (setup access point on)' : ''));
-  if (has(s, 'netclock') && s.clock == 'none') warn('Clock not set');
-  if (has(s, 'os_clock') && s.clock_os && !(s.clock_os.known && s.clock_os.synced)) warn('System clock not synchronized');
-  if (has(s, 'coredump') && s.crash) warn('A core dump is saved (Logs & maintenance)');
-  if (has(s, 'crash') && s.last_exit) warn((s.last_exit.signal ? 'It crashed' : 'It stopped on its own') + ' before this start (Logs & maintenance)');
-  if (/-dirty$/.test(s.version)) warn('Built from uncommitted source');
+  const p = [], bad = msg => p.push(['bad', msg]), warn = msg => p.push(['warn', msg]);
+  if (has(s, 'settings') && !s.settings_ok) bad(t('Settings: ') + s.settings_error + t(' (running the defaults)'));
+  if (s.settings_warning) bad(t('Settings: ') + s.settings_warning);
+  if (has(s, 'wifi') && !s.wifi) (s.ap_mode ? warn : bad)(t('Wi-Fi not connected') + (s.ap_mode ? t(' (setup access point on)') : ''));
+  if (has(s, 'netclock') && s.clock == 'none') warn(t('Clock not set'));
+  if (has(s, 'os_clock') && s.clock_os && !(s.clock_os.known && s.clock_os.synced)) warn(t('System clock not synchronized'));
+  if (has(s, 'coredump') && s.crash) warn(t('A core dump is saved (Logs & maintenance)'));
+  if (has(s, 'crash') && s.last_exit) warn((s.last_exit.signal ? t('It crashed') : t('It stopped on its own')) + t(' before this start (Logs & maintenance)'));
+  if (/-dirty$/.test(s.version)) warn(t('Built from uncommitted source'));
   radios(s).forEach((r, i) => {
-    const n = (r.mode == 'roamer' ? 'Roamer ' : 'Repeater ') + r.name + ': ';
+    const n = (r.mode == 'roamer' ? t('Roamer ') : r.mode == 'site' ? t('Trunked site ') : t('Repeater ')) + r.name + ': ';
     if (s.usb_either && !i && !r.started) return;
     if (r.radio_error) bad(n + r.radio_error);
-    else if (!r.radio_ready) bad(n + 'radio not ready');
+    else if (!r.radio_ready) bad(n + t('radio not ready'));
     if (r.brandmeister && r.brandmeister.state != 'up') warn(n + 'BrandMeister ' + r.brandmeister.state.replace('_', ' '));
-    else if (has(s, 'links') && r.hblink === false) warn(n + 'HBlink4 down');
+    else if (has(s, 'links') && r.hblink === false) warn(n + t('HBlink4 down'));
     const cd = (r.channels || []).filter(c => c.hblink === false).length;
-    if (has(s, 'links') && cd) warn(n + cd + ' monitored channel' + (cd > 1 ? 's\' HBlink4 peers' : '\'s HBlink4 peer') + ' down');
-    if (has(s, 'links') && 'mqtt' in r && !r.mqtt) warn(n + 'MQTT down');
-    if (r.queue_dropped || r.dropped) warn(n + num(r.queue_dropped || r.dropped) + ' bursts dropped');
+    if (has(s, 'links') && cd) warn(n + cd + t(' monitored channel') + (cd > 1 ? t('s\' HBlink4 peers') : t('\'s HBlink4 peer')) + t(' down'));
+    if (has(s, 'links') && 'mqtt' in r && !r.mqtt) warn(n + t('MQTT down'));
+    if (r.queue_dropped || r.dropped) warn(n + num(r.queue_dropped || r.dropped) + t(' bursts dropped'));
   });
   sdrs(s).forEach(d => {
     if (s.usb_either && !d.started) return;
-    const n = 'SDR ' + d.name + ': ';
+    const n = t('SDR ') + d.name + ': ';
     if (d.rtl_error) bad(n + d.rtl_error);
-    else if (!d.rtl_open && !d.sim) bad(n + 'front end not open');
-    else if (!d.receiving && !d.calibrating) bad(n + 'not receiving');
+    else if (!d.rtl_open && !d.sim) bad(n + t('front end not open'));
+    else if (!d.receiving && !d.calibrating) bad(n + t('not receiving'));
     const of = d.overflows != null ? d.overflows : d.ring_overflows, errs = d.read_errors != null ? d.read_errors : d.usb_errors;
-    if (of) warn(n + num(of) + (d.sim ? ' chunks dropped' : d.overflows != null ? ' overflows' : ' ring overflows'));
-    if (errs) warn(n + num(errs) + ' sample errors');
-    if (d.tx_errors) warn(n + num(d.tx_errors) + ' transmit errors');
-    if (d.cpu_load > 0.9) warn(n + 'DSP load ' + pct(d.cpu_load));
-    if ('mqtt' in d && !d.mqtt) warn(n + 'MQTT down');
-    if (d.mqtt_dropped) warn(n + num(d.mqtt_dropped) + ' MQTT posts dropped');
-    if (d.hblink_up < d.hblink_peers) warn(n + d.hblink_up + ' of ' + d.hblink_peers + ' HBlink4 peers up');
+    if (of) warn(n + num(of) + (d.sim ? t(' chunks dropped') : d.overflows != null ? t(' overflows') : t(' ring overflows')));
+    if (errs) warn(n + num(errs) + t(' sample errors'));
+    if (d.tx_errors) warn(n + num(d.tx_errors) + t(' transmit errors'));
+    if (d.cpu_load > 0.9) warn(n + t('DSP load ') + pct(d.cpu_load));
+    if ('mqtt' in d && !d.mqtt) warn(n + t('MQTT down'));
+    if (d.mqtt_dropped) warn(n + num(d.mqtt_dropped) + t(' MQTT posts dropped'));
+    if (d.hblink_up < d.hblink_peers) warn(n + d.hblink_up + t(' of ') + d.hblink_peers + t(' HBlink4 peers up'));
   });
   const af = s.memory && s.memory.alloc_fails;
-  if (af && af.n) warn('Memory: ' + num(af.n) + ' allocation' + (af.n > 1 ? 's' : '') + ' refused since boot (the last ' + num(af.size) + ' bytes, in ' + (af.task || 'a task') + ')');
-  if (s.safe_mode) bad('Safe mode: the board crashed several times in a row soon after boot, so its radios are off. Fix the settings, then restart.');
+  if (af && af.n) warn(t('Memory: ') + num(af.n) + t(' allocation') + (af.n > 1 ? 's' : '') + t(' refused since boot (the last ') + num(af.size) + t(' bytes, in ') + (af.task || t('a task')) + ')');
+  if (s.safe_mode) bad(t('Safe mode: the board crashed several times in a row soon after boot, so its radios are off. Fix the settings, then restart.'));
   modems(s).forEach(m => {
     const n = (m.kind || 'Modem') + ' ' + m.name + ': ';
     if (m.error) bad(n + m.error);
-    else if (!m.open) bad(n + 'port not open');
-    else if (!m.ready) warn(n + 'not ready yet');
+    else if (!m.open) bad(n + t('port not open'));
+    else if (!m.ready) warn(n + t('not ready yet'));
   });
   for (const [k, v] of extras(s)) if (v && typeof v == 'object') flat(v).forEach(([f, x]) => {
-    if (tone(f, x) == 'bad') bad(k.replace(/_/g, ' ') + ' ' + f.replace(/_/g, ' ') + ': ' + (typeof x == 'boolean' ? 'no' : x));
+    if (tone(f, x) == 'bad') bad(k.replace(/_/g, ' ') + ' ' + f.replace(/_/g, ' ') + ': ' + (typeof x == 'boolean' ? t('no') : x));
   });
   return p.sort((a, b) => (a[0] == 'bad' ? 0 : 1) - (b[0] == 'bad' ? 0 : 1));
 }
@@ -267,7 +273,7 @@ const opened = new Set();
 document.addEventListener('toggle', e => { const k = e.target.dataset && e.target.dataset.k;
   if (k != null) e.target.open ? opened.add(k) : opened.delete(k); }, true);
 const more = (o, known, key) => { const r = flat(o).filter(([k]) => !known.includes(k.split('.')[0]));
-  return r.length ? '<details data-k="' + esc(key) + '"' + (opened.has(key) ? ' open' : '') + '><summary>More fields (' + r.length +
+  return r.length ? '<details data-k="' + esc(key) + '"' + (opened.has(key) ? ' open' : '') + '><summary>' + t('More fields') + ' (' + r.length +
     ')</summary>' + fields(r) + '</details>' : ''; };
 
 // ── the board ─────────────────────────────────────────────────────────────
@@ -275,251 +281,251 @@ const clockName = c => c === 'pps' ? sp('ok', 'GNSS PPS') : c === 'ntp' ? sp('ok
 // The system clock (a host): what the OS's NTP client reports.
 const osSync = o => !o || !o.known ? sp('mute', 'sync state not known') : o.synced ? sp('ok', 'synchronized') : sp('warn', 'not synchronized');
 const usText = v => v == null ? '-' : Math.abs(v) >= 1000 ? (v / 1000).toFixed(2) + ' ms' : Number(v).toFixed(0) + ' us';
-const clockRow = s => has(s, 'netclock') ? ['Clock', clockName(s.clock)] : has(s, 'os_clock') ? ['Clock', 'system clock, ' + osSync(s.clock_os)] : null;
+const clockRow = s => has(s, 'netclock') ? [t('Clock'), clockName(s.clock)] : has(s, 'os_clock') ? [t('Clock'), t('system clock, ') + osSync(s.clock_os)] : null;
 const wifiText = s => yes(s.wifi) + (s.ip ? ' ' + esc(s.ip) : '') + (s.ap_mode ? ' ' + sp('warn', '(setup access point on)') : '');
 // What this server has (caps in /api/status). A board without them is firmware with everything.
 const FW_CAPS = {ota: true, restart: true, wifi: true, tasks: true, coredump: true, board_mem: true, netclock: true, links: true, settings: true, settings_edit: true};
 const caps = s => (s && s.caps) || FW_CAPS;
 const has = (s, c) => !!caps(s)[c];
-const memRow = s => has(s, 'board_mem') ? ['Memory free', kb(s.heap_free) + ' internal, ' + kb(s.psram_free) + ' PSRAM'] :
-  has(s, 'sys_mem') ? ['Process memory', kb(s.rss) + ' resident, ' + kb(s.rss_peak) + ' peak'] : null;
+const memRow = s => has(s, 'board_mem') ? [t('Memory free'), kb(s.heap_free) + t(' internal, ') + kb(s.psram_free) + t(' PSRAM')] :
+  has(s, 'sys_mem') ? [t('Process memory'), kb(s.rss) + t(' resident, ') + kb(s.rss_peak) + t(' peak')] : null;
 // Each core's busy share (cpu: one figure per core, with the FreeRTOS run-time stats built in).
-const cpuRow = s => (s.cpu || s.cpu_process != null) && ['CPU', (s.cpu || []).map((v, c) => 'core ' + c + ' ' + sp(v > 0.9 ? 'bad' : v > 0.75 ? 'warn' : '', pct(v))).join(', ') +
-  (s.cpu_process != null ? (s.cpu ? '; ' : '') + 'this program ' + pct(s.cpu_process) : '')];
+const cpuRow = s => (s.cpu || s.cpu_process != null) && [t('CPU'), (s.cpu || []).map((v, c) => t('core ') + c + ' ' + sp(v > 0.9 ? 'bad' : v > 0.75 ? 'warn' : '', pct(v))).join(', ') +
+  (s.cpu_process != null ? (s.cpu ? t('; ') : '') + t('this program ') + pct(s.cpu_process) : '')];
 // The battery (power: a board with a power key or a battery monitor).
-const battRow = s => s.power && s.power.battery_mv != null && ['Battery', (s.power.battery_pct < 0 ? sp('mute', 'none') :
+const battRow = s => s.power && s.power.battery_mv != null && [t('Battery'), (s.power.battery_pct < 0 ? sp('mute', 'none') :
   sp(s.power.battery_pct < 15 ? 'bad' : s.power.battery_pct < 30 ? 'warn' : '', s.power.battery_pct + '%')) +
   ' <span class="mute">(' + (s.power.battery_mv / 1000).toFixed(2) + ' V)</span>'];
-const buildRow = s => ['Build', (/-dirty$/.test(s.version) ? sp('bad', esc(s.version)) : esc(s.version)) + (s.idf ? ' · IDF ' + esc(s.idf) : '')];
+const buildRow = s => [t('Build'), (/-dirty$/.test(s.version) ? sp('bad', esc(s.version)) : esc(s.version)) + (s.idf ? ' · IDF ' + esc(s.idf) : '')];
 const boardRows = s => [
-  ['Runs', (radios(s).concat(sdrs(s), modems(s)).map(x => x.name).filter(Boolean).map(esc).join(', ') || '-') +
-    (s.usb_either ? ' <span class="mute">(both on USB: whichever is plugged in runs)</span>' : '')],
-  has(s, 'settings') && ['Settings', s.settings_ok ? sp('ok', 'ok') : sp('bad', esc(s.settings_error) + ' (running the defaults)')],
-  has(s, 'wifi') && ['Wi-Fi', wifiText(s)], clockRow(s), memRow(s), cpuRow(s), battRow(s),
-  ['Up', dur(s.uptime_s) + ' <span class="mute">(last ' + (has(s, 'coredump') ? 'reset' : 'start') + ': ' + esc(s.reset) + ')</span>'],
-  has(s, 'coredump') && ['Crash', crashText(s.crash)], has(s, 'crash') && ['Last exit', exitText(s.last_exit)], buildRow(s)];
+  [t('Runs'), (radios(s).concat(sdrs(s), modems(s)).map(x => x.name).filter(Boolean).map(esc).join(', ') || '-') +
+    (s.usb_either ? ' <span class="mute">' + t('(both on USB: whichever is plugged in runs)') + '</span>' : '')],
+  has(s, 'settings') && [t('Settings'), s.settings_ok ? sp('ok', 'ok') : sp('bad', esc(s.settings_error) + t(' (running the defaults)'))],
+  has(s, 'wifi') && [t('Wi-Fi'), wifiText(s)], clockRow(s), memRow(s), cpuRow(s), battRow(s),
+  [t('Up'), dur(s.uptime_s) + ' <span class="mute">' + t(' (last ') + (has(s, 'coredump') ? t('reset') : t('start')) + ': ' + esc(s.reset) + ')</span>'],
+  has(s, 'coredump') && [t('Crash'), crashText(s.crash)], has(s, 'crash') && [t('Last exit'), exitText(s.last_exit)], buildRow(s)];
 // A host's memory: the process's, and the system's.
-const hostMemCard = s => '<h2>Memory</h2>' + kv([['Process', kb(s.rss) + ' resident, ' + kb(s.rss_peak) + ' peak'],
-  s.mem_total != null && ['System', kb(s.mem_avail) + ' available of ' + kb(s.mem_total)]]);
+const hostMemCard = s => '<h2>' + t('Memory') + '</h2>' + kv([[t('Process'), kb(s.rss) + t(' resident, ') + kb(s.rss_peak) + t(' peak')],
+  s.mem_total != null && [t('System'), kb(s.mem_avail) + t(' available of ') + kb(s.mem_total)]]);
 // The system clock's card (Network): the OS's NTP discipline, read only.
 function osClockCard(s) {
   const o = s.clock_os || {};
-  return '<h2>Clock ' + (o.known && o.synced ? pill('ok', 'synchronized') : o.known ? pill('warn', 'not synchronized') : '') + '</h2>' +
-    kv([['Source', esc(o.source || 'system clock')], ['State', osSync(o)],
-      o.known && ['Estimated error', usText(o.est_error_us)], o.known && ['Maximum error', usText(o.max_error_us)],
-      o.known && ['Offset', usText(o.offset_us)], o.known && ['Frequency', (o.freq_ppm == null ? '-' : Number(o.freq_ppm).toFixed(3) + ' ppm')]]) +
-    '<p class="mute">The operating system sets this clock (its NTP client); this page only reads it.</p>';
+  return '<h2>' + t('Clock') + ' ' + (o.known && o.synced ? pill('ok', 'synchronized') : o.known ? pill('warn', 'not synchronized') : '') + '</h2>' +
+    kv([[t('Source'), esc(o.source || t('system clock'))], [t('State'), osSync(o)],
+      o.known && [t('Estimated error'), usText(o.est_error_us)], o.known && [t('Maximum error'), usText(o.max_error_us)],
+      o.known && [t('Offset'), usText(o.offset_us)], o.known && [t('Frequency'), (o.freq_ppm == null ? '-' : Number(o.freq_ppm).toFixed(3) + ' ppm')]]) +
+    '<p class="mute">' + t('The operating system sets this clock (its NTP client); this page only reads it.') + '</p>';
 }
 // The memory plan (docs/spec/fw/memory.md): what each role claimed at boot, and the heap now.
-const freeLargest = (o, label) => o ? kb(o.free) + ' free, ' + kb(o.largest) + ' in one piece' + (label || '') : '-';
+const freeLargest = (o, label) => o ? kb(o.free) + t(' free, ') + kb(o.largest) + t(' in one piece') + (label || '') : '-';
 function memCard(m) {
-  if (!m) return '<h2>Memory</h2>' + kv([['Free', '-']]);
+  if (!m) return '<h2>' + t('Memory') + '</h2>' + kv([[t('Free'), '-']]);
   const i = m.internal, roles = Object.entries(m.roles || {});
-  const state = r => r.state == 'planned' ? (r.why ? sp('warn', 'planned, ' + esc(r.why)) : sp('ok', 'planned')) :
-    sp(r.state == 'refused' ? 'bad' : 'mute', esc(r.state) + (r.why ? ': ' + esc(r.why) : ''));
+  const state = r => r.state == 'planned' ? (r.why ? sp('warn', t('planned') + ', ' + esc(r.why)) : sp('ok', 'planned')) :
+    sp(r.state == 'refused' ? 'bad' : 'mute', esc(t(r.state)) + (r.why ? ': ' + esc(r.why) : ''));
   const claims = (name, r) => '<details data-k="mem.' + esc(name) + '"' + (opened.has('mem.' + name) ? ' open' : '') + '><summary>' +
-    esc(name) + ' claims</summary><div class="wrap"><table><tr><th>Claim</th><th class="n">Bytes</th><th>In</th><th>How</th></tr>' +
+    esc(name) + t(' claims') + '</summary><div class="wrap"><table><tr><th>' + t('Claim') + '</th><th class="n">' + t('Bytes') + '</th><th>' + t('In') + '</th><th>' + t('How') + '</th></tr>' +
     Object.entries(r.claims || {}).map(([k, c]) => '<tr><td>' + esc(k) + '</td><td class="n">' + num(c.bytes) + '</td><td>' + esc(c.in) +
-      '</td><td>' + esc(c.how) + (c.how == 'hold' ? ' (' + c.handed + ' handed over)' : c.how == 'alloc' && !c.taken ? ' <span class="mute">(not taken)</span>' : '') +
+      '</td><td>' + esc(c.how) + (c.how == 'hold' ? ' (' + c.handed + t(' handed over)') : c.how == 'alloc' && !c.taken ? ' <span class="mute">' + t('(not taken)') + '</span>' : '') +
       '</td></tr>').join('') + '</table></div></details>';
-  return '<h2>Memory ' + (!m.planned ? pill('warn', 'not planned') : m.ok ? pill('ok', 'plan fits') : pill('bad', 'plan short')) + '</h2>' +
+  return '<h2>' + t('Memory') + ' ' + (!m.planned ? pill('warn', 'not planned') : m.ok ? pill('ok', 'plan fits') : pill('bad', 'plan short')) + '</h2>' +
     (m.error ? '<p>' + sp('bad', esc(m.error)) + '</p>' : '') +
-    kv([['Internal', freeLargest(i)], ['DMA', freeLargest(m.dma)], ['PSRAM', freeLargest(m.psram)],
-      ['Margin', kb(m.margin) + ' kept for Wi-Fi and lwIP' + (m.strict ? ' (strict)' : '') + ', ' +
-        (m.spare >= 0 ? kb(m.spare) + ' spare' : sp('bad', kb(-m.spare) + ' short'))],
-      i && ['Planned', kb(i.planned) + ' internal held, ' + kb(i.budget) + ' budgeted, ' + kb(m.psram && m.psram.planned) + ' PSRAM'],
-      i && ['Outside the plan', kb(i.outside_plan) + ' <span class="mute">(of ' + kb(i.at_plan) + ' free at the plan: budgets, Wi-Fi, lwIP, the rest)</span>']]) +
-    (roles.length ? '<div class="wrap"><table><tr><th>Role</th><th>State</th><th class="n">Internal</th><th class="n">DMA</th><th class="n">PSRAM</th><th class="n">Budget</th></tr>' +
+    kv([[t('Internal'), freeLargest(i)], [t('DMA'), freeLargest(m.dma)], [t('PSRAM'), freeLargest(m.psram)],
+      [t('Margin'), kb(m.margin) + t(' kept for Wi-Fi and lwIP') + (m.strict ? t(' (strict)') : '') + ', ' +
+        (m.spare >= 0 ? kb(m.spare) + t(' spare') : sp('bad', kb(-m.spare) + t(' short')))],
+      i && [t('Planned'), kb(i.planned) + t(' internal held, ') + kb(i.budget) + t(' budgeted, ') + kb(m.psram && m.psram.planned) + t(' PSRAM')],
+      i && [t('Outside the plan'), kb(i.outside_plan) + ' <span class="mute">' + t(' (of ') + kb(i.at_plan) + t(' free at the plan: budgets, Wi-Fi, lwIP, the rest)') + '</span>']]) +
+    (roles.length ? '<div class="wrap"><table><tr><th>' + t('Role') + '</th><th>' + t('State') + '</th><th class="n">' + t('Internal') + '</th><th class="n">' + t('DMA') + '</th><th class="n">' + t('PSRAM') + '</th><th class="n">' + t('Budget') + '</th></tr>' +
       roles.map(([k, r]) => '<tr><td>' + esc(k) + '</td><td style="white-space:normal">' + state(r) + '</td><td class="n">' + kb(r.internal) +
         '</td><td class="n">' + kb(r.dma) + '</td><td class="n">' + kb(r.psram) + '</td><td class="n">' + kb(r.budget) + '</td></tr>').join('') +
       '</table></div>' + roles.map(([k, r]) => claims(k, r)).join('') : '');
 }
 // A host tool's last exit, as its supervisor recorded it
 function exitText(x) {
-  if (!x) return 'none recorded';
-  return sp(x.signal ? 'bad' : 'warn', x.signal ? 'killed by ' + esc(x.signal_name || 'signal ' + x.signal) : 'exited with code ' + x.rc) +
-    (x.at ? ', ' + ago(Date.now() / 1000 - x.at) : '') + ' · <a href="/api/crash">its log</a>';
+  if (!x) return t('none recorded');
+  return sp(x.signal ? 'bad' : 'warn', x.signal ? t('killed by ') + esc(x.signal_name || t('signal ') + x.signal) : t('exited with code ') + x.rc) +
+    (x.at ? ', ' + ago(Date.now() / 1000 - x.at) : '') + ' · <a href="/api/crash">' + t('its log') + '</a>';
 }
 function crashText(c) {
-  if (!c) return 'none saved';
-  return sp('bad', c.error ? 'core dump, bad: ' + esc(c.error) : esc(c.task) + ' at ' + esc(c.pc) + ', ' + esc(c.cause) +
-    (c.details ? ': ' + esc(c.details) : '') + (c.this_image !== false ? '' : ' (image ' + esc(c.elf) + ')')) +
-    ' · <a href="/api/coredump">core dump</a>';
+  if (!c) return t('none saved');
+  return sp('bad', c.error ? t('core dump, bad: ') + esc(c.error) : esc(c.task) + t(' at ') + esc(c.pc) + ', ' + esc(c.cause) +
+    (c.details ? ': ' + esc(c.details) : '') + (c.this_image !== false ? '' : t(' (image ') + esc(c.elf) + ')')) +
+    ' · <a href="/api/coredump">' + t('core dump') + '</a>';
 }
 
 // ── a roamer or repeater ──────────────────────────────────────────────────
 // with an Apps card for the repeater itself, this card is its radio
-const rname = r => (r.mode === 'roamer' ? 'Roamer ' : S.s && S.s.apps && S.s.apps.some(a => a.name == r.name) ? 'Radio of ' : r.mode === 'sfr repeater' ? 'SFR repeater ' : 'Repeater ') + esc(r.name);
+const rname = r => (r.mode === 'roamer' ? t('Roamer ') : r.mode === 'site' ? t('Trunked site ') : S.s && S.s.apps && S.s.apps.some(a => a.name == r.name) ? t('Radio of ') : r.mode === 'sfr repeater' ? t('SFR repeater ') : t('Repeater ')) + esc(r.name);
 const rstate = (r, either) => either && !r.started ? pill('warn', 'waiting') : r.radio_error || !r.radio_ready ? pill('bad', 'not ready') :
   r.keyed || r.sending ? pill('ok', 'on air') : r.heard ? pill('ok', 'hearing') : pill('ok', 'ready');
-const chan = r => mhz(r.frequency) + ' CC' + r.colorCode + (r.state ? ', ' + esc(r.state) : '') +
-  (r.listening ? ', listening' : '') + (r.scanning ? ', scanning' : '') + (r.keyed ? ', ' + sp('ok', 'keyed') : '');
-const radioRow = r => ['Radio', yes(r.radio_ready) + ' ' + esc(r.modem || (r.modem_open ? 'port open, no answer' : 'not connected (' + r.port + ')')) +
+const chan = r => mhz(r.frequency) + ' CC' + r.colorCode + (r.state ? t(', ') + esc(t(r.state)) : '') +
+  (r.listening ? t(', listening') : '') + (r.scanning ? t(', scanning') : '') + (r.keyed ? t(', ') + sp('ok', 'keyed') : '');
+const radioRow = r => [t('Radio'), yes(r.radio_ready) + ' ' + esc(r.modem || (r.modem_open ? t('port open, no answer') : t('not connected (') + r.port + ')')) +
   (r.radio_error ? '<br>' + sp('bad', esc(r.radio_error)) : '')];
-const bmText = b => esc(b.state.replace('_', ' ')) + ' <span class="mute">(' + num(b.logins) + ' logins, ' + cnt(b.refusals) + ' refused' +
-  (b.refused_at ? ' last at ' + esc(b.refused_at) : '') + ', quiet ' + cnt(b.went_quiet) + (b.state == 'up' ? '' : ', retry in up to ' + b.backoff_s + ' s') + ')</span>';
-const hbRow = r => r.brandmeister ? ['BrandMeister', bmText(r.brandmeister) + '<br>' + num(r.hblink_tx) + ' sent, ' + num(r.hblink_rx) + ' received'] :
+const bmText = b => esc(t(b.state.replace('_', ' '))) + ' <span class="mute">(' + num(b.logins) + t(' logins, ') + cnt(b.refusals) + t(' refused') +
+  (b.refused_at ? t(' last at ') + esc(b.refused_at) : '') + t(', quiet ') + cnt(b.went_quiet) + (b.state == 'up' ? '' : t(', retry in up to ') + b.backoff_s + ' s') + ')</span>';
+const hbRow = r => r.brandmeister ? ['BrandMeister', bmText(r.brandmeister) + '<br>' + num(r.hblink_tx) + t(' sent, ') + num(r.hblink_rx) + t(' received')] :
   !('hblink' in r) ? ['HBlink4', sp('mute', 'no peer: not on an HBlink network')] :
-  ['HBlink4', up(r.hblink) + ' <span class="mute">(' + num(r.hblink_tx) + ' sent, ' + num(r.hblink_rx) + ' received)</span>' + (r.sctp ?
-  '<br>SCTP ' + esc(r.sctp.state) + ', RTT ' + r.sctp.srtt_ms + ' ms, ' + cnt(r.sctp.retransmits + r.sctp.fast_retransmits) + ' resent, ' +
-  cnt(r.sctp.abandoned) + ' given up, ' + cnt(r.sctp.failures) + ' lost' : '')];
+  ['HBlink4', up(r.hblink) + ' <span class="mute">(' + num(r.hblink_tx) + t(' sent, ') + num(r.hblink_rx) + t(' received') + ')</span>' + (r.sctp ?
+  '<br>SCTP ' + esc(t(r.sctp.state)) + t(', RTT ') + r.sctp.srtt_ms + t(' ms, ') + cnt(r.sctp.retransmits + r.sctp.fast_retransmits) + t(' resent, ') +
+  cnt(r.sctp.abandoned) + t(' given up, ') + cnt(r.sctp.failures) + t(' lost') : '')];
 const R_KNOWN = 'name mode started port split modem_open radio_ready radio_error modem protocol radio requests no_reply refused bursts_heard state listening scanning status_misses queue_dropped keyed busy1 busy2 dropped jitter frequency colorCode hblink hblink_tx hblink_rx brandmeister mqtt heard sending channels'.split(' ');
 function roamerFull(r, either) {
   const w = either && waiting(r, 'the radio'), j = r.jitter, sl = r.split;
   return card(rname(r) + ' ' + rstate(r, either), kv(w || [
     radioRow(r),
-    ['Kind / protocol', esc(r.radio || '-') + ' / ' + r.protocol],
-    ['Channel', chan(r)],
-    ['Heard / sending', esc(r.heard || '-') + ' / ' + esc(r.sending || '-')],
-    ['Modem requests', num(r.requests) + ' (' + cnt(r.no_reply) + ' without a reply, ' + cnt(r.refused) + ' refused)'],
-    ['Bursts heard', num(r.bursts_heard)],
-    r.status_misses != null && ['Transceiver', cnt(r.status_misses) + ' status polls missed, ' + cnt(r.queue_dropped) + ' network bursts dropped'],
-    r.keyed != null && !S.s.apps && ['Repeater', 'slot 1 ' + (r.busy1 ? sp('ok', 'busy') : 'idle') + ', slot 2 ' + (r.busy2 ? sp('ok', 'busy') : 'idle') + ', ' + cnt(r.dropped) + ' bursts dropped'],
-    j && ['Jitter buffer', esc(j.mode) + ', target ' + j.target_ms + ' ms, jitter ' + j.jitter_ms + ' ms, late ' + j.late_ms + ' ms' +
-      (j.min_ms != null ? ' (' + j.min_ms + ' to ' + j.max_ms + ' ms)' : '') + '<br>' + num(j.streams) + ' streams, ' + cnt(j.underruns) +
-      ' underruns, ' + num(j.grown) + ' grown, ' + num(j.shrunk) + ' shrunk'],
-    sl && ['Split', yes(sl.ready) + ' epoch ' + sl.epoch + ', ' + num(sl.tx) + ' sent, ' + num(sl.rx) + ' received, ' + cnt(sl.dropped) + ' dropped, ' + cnt(sl.failed) + ' failed'],
+    [t('Kind / protocol'), esc(r.radio || '-') + ' / ' + r.protocol],
+    [t('Channel'), chan(r)],
+    [t('Heard / sending'), esc(r.heard || '-') + ' / ' + esc(r.sending || '-')],
+    [t('Modem requests'), num(r.requests) + t(' (') + cnt(r.no_reply) + t(' without a reply, ') + cnt(r.refused) + t(' refused)')],
+    [t('Bursts heard'), num(r.bursts_heard)],
+    r.status_misses != null && [t('Transceiver'), cnt(r.status_misses) + t(' status polls missed, ') + cnt(r.queue_dropped) + t(' network bursts dropped')],
+    r.keyed != null && !S.s.apps && [t('Repeater'), t('slot 1 ') + (r.busy1 ? sp('ok', 'busy') : t('idle')) + t(', slot 2 ') + (r.busy2 ? sp('ok', 'busy') : t('idle')) + t(', ') + cnt(r.dropped) + t(' bursts dropped')],
+    j && [t('Jitter buffer'), esc(j.mode) + t(', target ') + j.target_ms + t(' ms, jitter ') + j.jitter_ms + t(' ms, late ') + j.late_ms + t(' ms') +
+      (j.min_ms != null ? t(' (') + j.min_ms + t(' to ') + j.max_ms + t(' ms)') : '') + '<br>' + num(j.streams) + t(' streams, ') + cnt(j.underruns) +
+      t(' underruns, ') + num(j.grown) + t(' grown, ') + num(j.shrunk) + t(' shrunk')],
+    sl && [t('Split'), yes(sl.ready) + t(' epoch ') + sl.epoch + t(', ') + num(sl.tx) + t(' sent, ') + num(sl.rx) + t(' received, ') + cnt(sl.dropped) + t(' dropped, ') + cnt(sl.failed) + t(' failed')],
     has(S.s, 'links') && hbRow(r),
     has(S.s, 'links') && 'mqtt' in r && ['MQTT', up(r.mqtt)],
-    r.channels && ['Monitoring', r.channels.map(c => esc(c.id) + ' ' + (c.freq / 1e6).toFixed(5) + ' MHz, ' + num(c.bursts) + ' bursts' +
-      (c.rssi ? ', ' + c.rssi + ' dBm' : '') + ('hblink' in c ? ', HBlink4 ' + up(c.hblink) : '')).join('<br>')],
+    r.channels && [t('Monitoring'), r.channels.map(c => esc(c.id) + ' ' + (c.freq / 1e6).toFixed(5) + t(' MHz, ') + num(c.bursts) + t(' bursts') +
+      (c.rssi ? t(', ') + c.rssi + t(' dBm') : '') + ('hblink' in c ? t(', HBlink4 ') + up(c.hblink) : '')).join('<br>')],
   ]) + more(r, R_KNOWN, 'r:' + r.name));
 }
 const roamerBrief = (r, either) => card(rname(r) + ' ' + rstate(r, either), kv((either && waiting(r, 'the radio')) ||
-  [radioRow(r), ['Channel', chan(r)], ['Heard', esc(r.heard || '-')], ['Sending', esc(r.sending || '-')], has(S.s, 'links') && ('mqtt' in r ? ['HBlink4 / MQTT', hbUp(r) + ' / ' + up(r.mqtt)] : ['HBlink4', hbUp(r)])]));
+  [radioRow(r), [t('Channel'), chan(r)], [t('Heard'), esc(r.heard || '-')], [t('Sending'), esc(r.sending || '-')], has(S.s, 'links') && ('mqtt' in r ? [t('HBlink4 / MQTT'), hbUp(r) + ' / ' + up(r.mqtt)] : ['HBlink4', hbUp(r)])]));
 
 // ── the apps: every repeater, parrot and IP gateway the settings have, each with what it's doing ──
 const APP_KIND = {repeater: 'Repeater', parrot: 'Parrot', ipgw: 'IP gateway', trunk: 'Trunked site'};
 const A_KNOWN = 'name type in out cc net slots id group keyed heard bursts_heard bursts_sent dropped state replayed ignored cut src dst'.split(' ');
-const callText = h => h.src + ' to ' + (h.group ? 'TG ' : '') + h.dst;
+const callText = h => h.src + t(' to ') + (h.group ? t('TG ') : '') + h.dst;
 function appSlot(a, sl) {
   const h = (a.heard || []).find(x => x.slot == sl.slot);
-  return ['Slot ' + sl.slot, (h ? sp('ok', 'hearing') + ' ' + callText(h) : sl.sending ? sp('ok', 'sending') + ' a call from the network' : 'idle') +
-    ' <span class="mute">(' + esc(sl.path) + (sl.peer != null ? ', peer ' + sl.peer : '') + ')</span>'];
+  return [t('Slot ') + sl.slot, (h ? sp('ok', 'hearing') + ' ' + callText(h) : sl.sending ? sp('ok', 'sending') + t(' a call from the network') : t('idle')) +
+    ' <span class="mute">(' + esc(sl.path) + (sl.peer != null ? t(', peer ') + sl.peer : '') + ')</span>'];
 }
 function appState(a) {
   if (a.type == 'repeater') return a.keyed ? pill('ok', 'on air') : (a.heard || []).length ? pill('ok', 'hearing') : 'keyed' in a ? pill('ok', 'ready') : '';
-  return a.state ? pill(a.state == 'idle' ? 'ok' : 'warn', esc(a.state)) : '';
+  return a.state ? pill(a.state == 'idle' ? 'ok' : 'warn', esc(t(a.state))) : '';
 }
 function appRows(a) {
   if (a.type == 'repeater') return [
-    ['Frequencies', 'in ' + mhz(a.in) + ', out ' + mhz(a.out) + (a.cc != null ? ', CC' + a.cc : '')],
-    ['Network', a.net ? esc(a.net) : sp('mute', 'none: local only')],
+    [t('Frequencies'), t('in ') + mhz(a.in) + t(', out ') + mhz(a.out) + (a.cc != null ? ', CC' + a.cc : '')],
+    [t('Network'), a.net ? esc(a.net) : sp('mute', 'none: local only')],
     ...(a.slots || []).map(sl => appSlot(a, sl)),
-    a.bursts_heard != null && ['Bursts', num(a.bursts_heard) + ' heard' + (a.bursts_sent != null ? ', ' + num(a.bursts_sent) + ' sent, ' + cnt(a.dropped) + ' dropped' : '')],
+    a.bursts_heard != null && [t('Bursts'), num(a.bursts_heard) + t(' heard') + (a.bursts_sent != null ? t(', ') + num(a.bursts_sent) + t(' sent, ') + cnt(a.dropped) + t(' dropped') : '')],
   ];
   return [
-    a.id != null && ['Answers', (a.group ? 'TG ' : 'ID ') + a.id],
-    a.state && a.src && ['Call', callText({src: a.src, dst: a.dst, group: a.group})],
-    a.replayed != null && ['Calls', num(a.replayed) + ' replayed, ' + cnt(a.ignored) + ' ignored, ' + cnt(a.cut) + ' cut short'],
+    a.id != null && [t('Answers'), (a.group ? t('TG ') : t('ID ')) + a.id],
+    a.state && a.src && [t('Call'), callText({src: a.src, dst: a.dst, group: a.group})],
+    a.replayed != null && [t('Calls'), num(a.replayed) + t(' replayed, ') + cnt(a.ignored) + t(' ignored, ') + cnt(a.cut) + t(' cut short')],
   ];
 }
-const appCard = a => card(esc(APP_KIND[a.type] || a.type) + ' ' + esc(a.name) + ' ' + appState(a), kv(appRows(a)) + more(a, A_KNOWN, 'a:' + a.name));
+const appCard = a => card(esc(t(APP_KIND[a.type] || a.type)) + ' ' + esc(a.name) + ' ' + appState(a), kv(appRows(a)) + more(a, A_KNOWN, 'a:' + a.name));
 
 // ── the SDR ───────────────────────────────────────────────────────────────
 // What warming up is waiting on: each reading not yet 10 min long, or moving more than it may
 function settleWait(p) {
   const w = [];
-  if (p.die_c != null) w.push('die ' + p.die_c.toFixed(1) + ' C, ' + (p.die_spread == null ? 'under 10 min of readings' :
-    'moved ' + p.die_spread.toFixed(1) + ' C' + (p.die_spread > p.die_tol ? ' (more than ' + p.die_tol + ' C)' : ', held')));
+  if (p.die_c != null) w.push(t('die ') + p.die_c.toFixed(1) + t(' C, ') + (p.die_spread == null ? t('under 10 min of readings') :
+    t('moved ') + p.die_spread.toFixed(1) + t(' C') + (p.die_spread > p.die_tol ? t(' (more than ') + p.die_tol + t(' C)') : t(', held'))));
   const c = p.clock;
-  if (c) w.push('sample rate ' + (c.spread == null ? 'timed for ' + Math.round(c.span_s / 60) + ' min' +
-    (c.steps ? ' (fit started over ' + c.steps + ' times)' : '') :
-    'moved ' + c.spread.toFixed(2) + ' ppm' + (c.spread > c.spread_tol ? ' (more than ' + c.spread_tol + ')' : ', held')));
+  if (c) w.push(t('sample rate ') + (c.spread == null ? t('timed for ') + Math.round(c.span_s / 60) + t(' min') +
+    (c.steps ? t(' (fit started over ') + c.steps + t(' times)') : '') :
+    t('moved ') + c.spread.toFixed(2) + t(' ppm') + (c.spread > c.spread_tol ? t(' (more than ') + c.spread_tol + t(')') : t(', held'))));
   return w.length ? '(' + w.join('; ') + ')' : '';
 }
 function ppm(p) {
   if (!p) return '-';
   const f = (v, n) => v == null ? '-' : (v > 0 ? '+' : '') + v.toFixed(n);
-  let t = 'set to ' + p.rtl + (p.learned == null ? (p.learning ? ', learning' : ', learning off') :
-    ', learned ' + f(p.learned, 2) + ' (' + (p.by == 'clock' ? 'sample clock' : p.channels + ' channels\' AFC') + ')') +
-    (p.saved == null ? '' : ', saved ' + f(p.saved, 2)) + (p.sim == null ? '' : ', simulated ' + f(p.sim, 2)) +
-    (p.table && p.table.length ? '<br>Learned at: ' + p.table.map(e => e.c + ' C ' + f(e.ppm, 2) +
+  let out = t('set to ') + p.rtl + (p.learned == null ? (p.learning ? t(', learning') : t(', learning off')) :
+    t(', learned ') + f(p.learned, 2) + ' (' + (p.by == 'clock' ? t('sample clock') : p.channels + t(' channels\' AFC')) + ')') +
+    (p.saved == null ? '' : t(', saved ') + f(p.saved, 2)) + (p.sim == null ? '' : t(', simulated ') + f(p.sim, 2)) +
+    (p.table && p.table.length ? '<br>' + t('Learned at: ') + p.table.map(e => e.c + t(' C ') + f(e.ppm, 2) +
       (e.n > 1 ? ' (' + e.n + ')' : '')).join(', ') +
-      (p.expected == null ? '' : '; expects ' + f(p.expected, 2) + (p.die_c == null ? '' : ' at ' + p.die_c.toFixed(1) + ' C')) : '') +
-    (p.settled ? '' : '<br><span class="warn">Warming up</span>: nothing saved until the die' +
-      (p.clock ? ' and the sample rate hold' : ' holds') + ' for 10 min. ' + settleWait(p));
+      (p.expected == null ? '' : t('; expects ') + f(p.expected, 2) + (p.die_c == null ? '' : t(' at ') + p.die_c.toFixed(1) + t(' C'))) : '') +
+    (p.settled ? '' : '<br><span class="warn">' + t('Warming up') + '</span>' + t(': nothing saved until the die') +
+      (p.clock ? t(' and the sample rate hold') : t(' holds')) + t(' for 10 min. ') + settleWait(p));
   const c = p.clock;
-  if (c) t += '<br>Sample clock: ' + (c.board == null ? 'waiting for the board\'s clock rate' :
-    c.ppm == null ? 'timing (' + Math.round(c.span_s) + ' s)' :
-    f(c.ppm, 2) + ' &plusmn; ' + c.err.toFixed(2) + ' over ' + Math.round(c.span_s / 60) + ' min' +
-    (c.trusted ? '' : ' <span class="warn">(not yet trusted)</span>')) +
-    (c.steps ? ', ' + c.steps + ' restarts for lost samples' : '');
-  return t;
+  if (c) out += '<br>' + t('Sample clock: ') + (c.board == null ? t('waiting for the board\'s clock rate') :
+    c.ppm == null ? t('timing (') + Math.round(c.span_s) + t(' s)') :
+    f(c.ppm, 2) + ' &plusmn; ' + c.err.toFixed(2) + t(' over ') + Math.round(c.span_s / 60) + t(' min') +
+    (c.trusted ? '' : ' <span class="warn">' + t('(not yet trusted)') + '</span>')) +
+    (c.steps ? t(', ') + c.steps + t(' restarts for lost samples') : '');
+  return out;
 }
 /* UTC slot timing: the gate's state and source, how far off, holdover's age, the modem's last slot against the grid */
-function slotTiming(t) {
-  const cls = {aligned: 'ok', holdover: 'warn', free: 'warn', stopped: 'bad'}[t.state];
-  let v = '<span class="' + cls + '">' + esc(t.state) + '</span> on ' + esc(t.source || 'no clock') +
-    (t.err_us == null ? '' : ', within ' + Math.round(t.err_us) + ' us');
-  if (t.state == 'holdover') v += ', for ' + Math.round(t.holdover_s) + ' s';
-  if (t.phase_us != null) v += '; the last slot ' + t.phase_us.toFixed(1) + ' us off before steering (' + t.slips + ' samples slipped or inserted)';
-  if (t.why) v += '<br>' + esc(t.why);
+function slotTiming(tm) {
+  const cls = {aligned: 'ok', holdover: 'warn', free: 'warn', stopped: 'bad'}[tm.state];
+  let v = '<span class="' + cls + '">' + esc(t(tm.state)) + '</span>' + t(' on ') + esc(tm.source || t('no clock')) +
+    (tm.err_us == null ? '' : t(', within ') + Math.round(tm.err_us) + t(' us'));
+  if (tm.state == 'holdover') v += t(', for ') + Math.round(tm.holdover_s) + t(' s');
+  if (tm.phase_us != null) v += t('; the last slot ') + tm.phase_us.toFixed(1) + t(' us off before steering (') + tm.slips + t(' samples slipped or inserted)');
+  if (tm.why) v += '<br>' + esc(tm.why);
   return v;
 }
 // A board's front end by its kind; a host tool's device by its name
-const feRow = d => [{lr2021: 'LR2021', sx1255: 'SX1255', host: 'Device'}[d.frontend] || 'RTL-SDR', (d.sim ? '<span class="warn">none</span> ' : yes(d.rtl_open) + ' ') +
-  esc(d.rtl || 'not plugged in') + (d.rtl_error ? '<br>' + sp('bad', esc(d.rtl_error)) : '')];
-const rxRow = d => ['Receiving', yes(d.receiving) + (d.calibrating ? ' ' + sp('warn', 'calibrating (tuned to the TX LO)') :
-  d.center_hz ? ' at ' + (d.center_hz / 1e6).toFixed(5) + ' MHz' : '') + ', ' + d.sample_rate / 1000 + ' kS/s, gain ' +
-  (d.gain_db == null ? 'tuner AGC' : d.gain_db + ' dB' + (d.agc ? ' (AGC)' : ''))];
+const feRow = d => [{lr2021: 'LR2021', sx1255: 'SX1255', host: t('Device')}[d.frontend] || 'RTL-SDR', (d.sim ? '<span class="warn">' + t('none') + '</span> ' : yes(d.rtl_open) + ' ') +
+  esc(d.rtl || t('not plugged in')) + (d.rtl_error ? '<br>' + sp('bad', esc(d.rtl_error)) : '')];
+const rxRow = d => [t('Receiving'), yes(d.receiving) + (d.calibrating ? ' ' + sp('warn', 'calibrating (tuned to the TX LO)') :
+  d.center_hz ? t(' at ') + (d.center_hz / 1e6).toFixed(5) + t(' MHz') : '') + t(', ') + d.sample_rate / 1000 + t(' kS/s, gain ') +
+  (d.gain_db == null ? t('tuner AGC') : d.gain_db + t(' dB') + (d.agc ? t(' (AGC)') : ''))];
 function usbRow(d) {
   if (d.samples_expected_per_s != null) { // a host tool: samples a second against the rate, what the device dropped
     const r = d.samples_per_s == null ? null : d.samples_per_s / d.samples_expected_per_s;
-    return ['Samples', (r == null ? 'not yet measured' : (d.samples_per_s / 1000).toFixed(1) + ' of ' + d.samples_expected_per_s / 1000 + ' kS/s (' +
-      sp(r < 0.99 ? 'warn' : '', (100 * r).toFixed(1) + '%') + ')') + ', ' + cnt(d.read_errors) + ' errors, ' + cnt(d.overflows) + ' overflows' +
-      (d.lost_ms ? ', ' + sp('warn', d.lost_ms.toFixed(1) + ' ms lost') : '')];
+    return [t('Samples'), (r == null ? t('not yet measured') : (d.samples_per_s / 1000).toFixed(1) + t(' of ') + d.samples_expected_per_s / 1000 + ' kS/s (' +
+      sp(r < 0.99 ? 'warn' : '', (100 * r).toFixed(1) + '%') + ')') + t(', ') + cnt(d.read_errors) + t(' errors, ') + cnt(d.overflows) + t(' overflows') +
+      (d.lost_ms ? t(', ') + sp('warn', d.lost_ms.toFixed(1) + t(' ms lost')) : '')];
   }
   const r = d.usb_bytes_per_s == null ? null : d.usb_bytes_per_s / d.usb_expected_per_s;
-  const u = r == null ? '-' : Math.round(d.usb_bytes_per_s / 1000) + ' of ' + Math.round(d.usb_expected_per_s / 1000) + ' KB/s (' +
+  const u = r == null ? '-' : Math.round(d.usb_bytes_per_s / 1000) + t(' of ') + Math.round(d.usb_expected_per_s / 1000) + ' KB/s (' +
     sp(r < 0.99 ? 'warn' : '', (100 * r).toFixed(1) + '%') + ')';
-  return [d.sim ? 'Samples (simulated)' : d.frontend == 'lr2021' ? 'SPI samples' : 'USB samples', u + ', ' + cnt(d.usb_errors) + ' errors, ' +
-    cnt(d.ring_overflows) + (d.sim ? ' chunks dropped (late)' : ' ring overflows')];
+  return [d.sim ? t('Samples (simulated)') : d.frontend == 'lr2021' ? t('SPI samples') : t('USB samples'), u + t(', ') + cnt(d.usb_errors) + t(' errors, ') +
+    cnt(d.ring_overflows) + (d.sim ? t(' chunks dropped (late)') : t(' ring overflows'))];
 }
 const STAGE = {input: 'input', channelize: 'channelizer', demod: 'demods', track: 'trackers'};
-const loadRow = d => d.cpu_load != null && ['DSP load', sp(d.cpu_load > 0.9 ? 'bad' : d.cpu_load > 0.75 ? 'warn' : '', pct(d.cpu_load)) +
-  (d.load_of ? ' of ' + esc(d.load_of) : ' of core 1 (esp-dsp FFT ' + (d.esp_dsp_fft ? 'on' : 'off') + ', FIR ' + (d.esp_dsp_fir ? 'on' : 'off') + ')') +
-  (d.cpu_stages ? '<br><span class="mute">' + Object.entries(d.cpu_stages).map(([k, v]) => esc(STAGE[k] || k.replace(/_/g, ' ')) + ' ' + pct(v)).join(', ') +
+const loadRow = d => d.cpu_load != null && [t('DSP load'), sp(d.cpu_load > 0.9 ? 'bad' : d.cpu_load > 0.75 ? 'warn' : '', pct(d.cpu_load)) +
+  (d.load_of ? t(' of ') + esc(d.load_of) : t(' of core 1 (esp-dsp FFT ') + (d.esp_dsp_fft ? t('on') : t('off')) + t(', FIR ') + (d.esp_dsp_fir ? t('on') : t('off')) + t(')')) +
+  (d.cpu_stages ? '<br><span class="mute">' + Object.entries(d.cpu_stages).map(([k, v]) => esc(t(STAGE[k] || k.replace(/_/g, ' '))) + ' ' + pct(v)).join(', ') +
   '</span>' : '')];
 // A host tool's SDR that transmits too: its channel and LO, the gain, keyed or not
-const txRow = d => d.tx_hz != null && ['Transmitting', (d.tx_on ? sp('ok', 'keyed') : 'idle') + ' on ' + mhz(d.tx_hz) + ' (LO ' + mhz(d.tx_lo_hz) +
-  '), gain ' + d.tx_gain_db + ' dB, ' + cnt(d.tx_errors) + ' write errors'];
+const txRow = d => d.tx_hz != null && [t('Transmitting'), (d.tx_on ? sp('ok', 'keyed') : t('idle')) + t(' on ') + mhz(d.tx_hz) + t(' (LO ') + mhz(d.tx_lo_hz) +
+  t('), gain ') + d.tx_gain_db + t(' dB, ') + cnt(d.tx_errors) + t(' write errors')];
 const sstate = (d, either) => either && !d.started ? pill('warn', 'waiting') : d.rtl_error ? pill('bad', 'not receiving') :
   d.calibrating ? pill('warn', 'calibrating') : !d.receiving ? pill('bad', 'not receiving') : d.tx_on ? pill('ok', 'transmitting') : pill('ok', 'receiving');
 const S_KNOWN = ('name started rtl_open sim frontend rtl rtl_error receiving sample_rate center_hz gain_db cpu_load cpu_stages usb_bytes_per_s ' +
   'usb_expected_per_s usb_errors ring_overflows ppm mqtt mqtt_dropped hblink_peers hblink_up esp_dsp_fft esp_dsp_fir channels slot_timing ' +
   'calibrating agc samples_per_s samples_expected_per_s read_errors overflows lost_ms load_of tx_hz tx_lo_hz tx_gain_db tx_on tx_errors').split(' ');
 const busy = (radio, ch) => [...S.calls.values()].some(c => c.active && c.radio == radio && c.channel == ch);
-const mqttRow = d => 'mqtt' in d && ['MQTT', up(d.mqtt) + ', ' + cnt(d.mqtt_dropped) + ' posts dropped'];
-const peersRow = d => d.hblink_peers > 0 && ['HBlink4', sp(d.hblink_up < d.hblink_peers ? 'warn' : '', d.hblink_up + ' of ' + d.hblink_peers) + ' peers registered'];
+const mqttRow = d => 'mqtt' in d && ['MQTT', up(d.mqtt) + t(', ') + cnt(d.mqtt_dropped) + t(' posts dropped')];
+const peersRow = d => d.hblink_peers > 0 && ['HBlink4', sp(d.hblink_up < d.hblink_peers ? 'warn' : '', d.hblink_up + t(' of ') + d.hblink_peers) + t(' peers registered')];
 const sdrFull = (d, either) => card('SDR ' + esc(d.name) + ' ' + sstate(d, either), kv((either && waiting(d, 'an RTL-SDR')) || [
     feRow(d), rxRow(d), usbRow(d), txRow(d),
-    d.ppm && ['Tuner ppm', ppm(d.ppm)],
+    d.ppm && [t('Tuner ppm'), ppm(d.ppm)],
     loadRow(d),
-    d.slot_timing && d.slot_timing.mode == 'utc' && ['Slot timing', slotTiming(d.slot_timing)],
+    d.slot_timing && d.slot_timing.mode == 'utc' && [t('Slot timing'), slotTiming(d.slot_timing)],
     mqttRow(d), peersRow(d),
   ]) + more(d, S_KNOWN, 's:' + d.name));
 // Each SDR's channels: one table, or a table each under its name
 function chanTables(list) {
   $('chans').innerHTML = list.map(d => (list.length > 1 ? '<h3>SDR ' + esc(d.name) + '</h3>' : '') + chanTable(d.name, d.channels || [])).join('');
 }
-const chanTable = (radio, chans) => '<table><tr><th>Id</th><th>Name</th><th class="n">MHz</th><th>In window</th><th class="n">Bursts</th><th class="n">RSSI</th>' +
-    '<th class="n w">AFC Hz</th><th class="n w">Idle</th></tr>' + chans.map(c => '<tr' + (busy(radio, c.id) ? ' class="live"' : '') + '><td>' +
+const chanTable = (radio, chans) => '<table><tr><th>' + t('Id') + '</th><th>' + t('Name') + '</th><th class="n">MHz</th><th>' + t('In window') + '</th><th class="n">' + t('Bursts') + '</th><th class="n">RSSI</th>' +
+    '<th class="n w">AFC Hz</th><th class="n w">' + t('Idle') + '</th></tr>' + chans.map(c => '<tr' + (busy(radio, c.id) ? ' class="live"' : '') + '><td>' +
       esc(c.id) + '</td><td>' + esc(c.name) + '</td><td class="n">' + (c.freq / 1e6).toFixed(5) + '</td><td>' + yes(c.in) + '</td><td class="n">' +
-      num(c.bursts) + '</td><td class="n">' + (c.rssi ? c.rssi + ' dBm' : '-') + '</td><td class="n w">' + c.afc + '</td><td class="n w">' +
+      num(c.bursts) + '</td><td class="n">' + (c.rssi ? c.rssi + t(' dBm') : '-') + '</td><td class="n w">' + c.afc + '</td><td class="n w">' +
       (c.idle == null ? '-' : c.idle + '%') + '</td></tr>').join('') + '</table>';
 const sdrBrief = (d, either) => card('SDR ' + esc(d.name) + ' ' + sstate(d, either), kv((either && waiting(d, 'an RTL-SDR')) ||
-  [feRow(d), rxRow(d), usbRow(d), txRow(d), loadRow(d), d.channels && ['Channels', d.channels.filter(c => c.in).length + ' of ' + d.channels.length + ' in the window'],
-   ('mqtt' in d || d.hblink_peers > 0) && ['MQTT / HBlink4', ('mqtt' in d ? up(d.mqtt) : '-') + ' / ' + (d.hblink_peers > 0 ? d.hblink_up + ' of ' + d.hblink_peers + ' peers' : '-')]]));
+  [feRow(d), rxRow(d), usbRow(d), txRow(d), loadRow(d), d.channels && [t('Channels'), d.channels.filter(c => c.in).length + t(' of ') + d.channels.length + t(' in the window')],
+   ('mqtt' in d || d.hblink_peers > 0) && [t('MQTT / HBlink4'), ('mqtt' in d ? up(d.mqtt) : '-') + ' / ' + (d.hblink_peers > 0 ? d.hblink_up + t(' of ') + d.hblink_peers + t(' peers') : '-')]]));
 
 // ── a radio or modem a host tool drives on a port (a RadioFoundry radio's hotspot, an MMDVM) ──
 const M_KNOWN = 'name kind role port open ready version state error'.split(' ');
 const mstate = m => m.error ? pill('bad', 'failed') : !m.open ? pill('bad', 'not open') : !m.ready ? pill('warn', 'starting') : pill('ok', 'ready');
-const mrows = m => [['Port', yes(m.open) + ' ' + esc(m.port || '-') + (m.error ? '<br>' + sp('bad', esc(m.error)) : '')],
-  m.role && ['Role', esc(m.role)], ['Answers', esc(m.version || '-')], m.state && ['State', esc(m.state)]];
-const modemFull = m => card(esc(m.kind || 'Modem') + ' ' + esc(m.name) + ' ' + mstate(m), kv(mrows(m)) +
+const mrows = m => [[t('Port'), yes(m.open) + ' ' + esc(m.port || '-') + (m.error ? '<br>' + sp('bad', esc(m.error)) : '')],
+  m.role && [t('Role'), esc(m.role)], [t('Answers'), esc(m.version || '-')], m.state && [t('State'), esc(t(m.state))]];
+const modemFull = m => card(esc(m.kind || t('Modem')) + ' ' + esc(m.name) + ' ' + mstate(m), kv(mrows(m)) +
   fields(flat(m).filter(([k]) => !M_KNOWN.includes(k.split('.')[0]))));
-const modemBrief = m => card(esc(m.kind || 'Modem') + ' ' + esc(m.name) + ' ' + mstate(m), kv(mrows(m)));
+const modemBrief = m => card(esc(m.kind || t('Modem')) + ' ' + esc(m.name) + ' ' + mstate(m), kv(mrows(m)));
 
 // ── each tab, from the last status ────────────────────────────────────────
 function render() {
@@ -527,14 +533,14 @@ function render() {
   if (!s) return;
   const p = problems(s), nb = p.filter(x => x[0] == 'bad').length, h = $('health');
   h.className = 'pill ' + (nb ? 'bad' : p.length ? 'warn' : 'ok');
-  h.textContent = nb ? nb + (nb > 1 ? ' problems' : ' problem') : p.length ? p.length + (p.length > 1 ? ' warnings' : ' warning') : 'All good';
-  const t = S.tab, rs = radios(s), ds = sdrs(s);
-  if (t == 'overview') {
-    $('ov_health').innerHTML = '<h2>' + (has(s, 'coredump') ? 'Board ' : 'Program ') + (p.length ? '' : pill('ok', 'all good')) + '</h2>' + (p.length ? '<ul class="prob">' +
+  h.textContent = nb ? nb + (nb > 1 ? t(' problems') : t(' problem')) : p.length ? p.length + (p.length > 1 ? t(' warnings') : t(' warning')) : t('All good');
+  const tab = S.tab, rs = radios(s), ds = sdrs(s);
+  if (tab == 'overview') {
+    $('ov_health').innerHTML = '<h2>' + (has(s, 'coredump') ? t('Board ') : t('Program ')) + (p.length ? '' : pill('ok', 'all good')) + '</h2>' + (p.length ? '<ul class="prob">' +
       p.map(x => '<li class="' + x[0] + '">' + esc(x[1]) + '</li>').join('') + '</ul>' : '') + kv(boardRows(s));
     $('ov_cards').innerHTML = rs.map((r, i) => roamerBrief(r, s.usb_either && !i)).join('') + ds.map(d => sdrBrief(d, s.usb_either)).join('') +
       modems(s).map(modemBrief).join('');
-  } else if (t == 'radios') {
+  } else if (tab == 'radios') {
     $('apps').innerHTML = (s.apps || []).map(appCard).join('');
     $('radios').innerHTML = rs.map((r, i) => roamerFull(r, s.usb_either && !i)).join('');
     $('sdrs').innerHTML = ds.map(d => sdrFull(d, s.usb_either)).join('');
@@ -553,56 +559,71 @@ function render() {
       pick.value = spec.sdr;
     }
     $('noradio').hidden = !!(rs.length || ds.length || modems(s).length);
-  } else if (t == 'network') {
-    $('links').innerHTML = has(s, 'wifi') || has(s, 'links') ? card('Links', kv([has(s, 'wifi') && ['Wi-Fi', wifiText(s)], clockRow(s),
-      ...(has(s, 'links') ? rs.map(r => [esc(r.name), 'HBlink4 ' + hbUp(r) + ', MQTT ' + up(r.mqtt) + (r.sctp ? ', SCTP ' + esc(r.sctp.state) + ' (RTT ' + r.sctp.srtt_ms + ' ms)' : '')]) : []),
+  } else if (tab == 'network') {
+    $('links').innerHTML = has(s, 'wifi') || has(s, 'links') ? card(t('Links'), kv([has(s, 'wifi') && [t('Wi-Fi'), wifiText(s)], clockRow(s),
+      ...(has(s, 'links') ? rs.map(r => [esc(r.name), 'HBlink4 ' + hbUp(r) + t(', MQTT ') + up(r.mqtt) + (r.sctp ? t(', SCTP ') + esc(t(r.sctp.state)) + t(' (RTT ') + r.sctp.srtt_ms + t(' ms)') : '')]) : []),
       ...(has(s, 'links') ? ds.filter(d => 'mqtt' in d || d.hblink_peers > 0).map(d => [esc(d.name), ('mqtt' in d ? 'MQTT ' + up(d.mqtt) : '') +
-        ('mqtt' in d && d.hblink_peers > 0 ? ', ' : '') + (d.hblink_peers > 0 ? 'HBlink4 ' + d.hblink_up + ' of ' + d.hblink_peers + ' peers' : '')]) : [])])) : '';
+        ('mqtt' in d && d.hblink_peers > 0 ? t(', ') : '') + (d.hblink_peers > 0 ? 'HBlink4 ' + d.hblink_up + t(' of ') + d.hblink_peers + t(' peers') : '')]) : [])])) : '';
     if (has(s, 'os_clock')) $('osclock').innerHTML = osClockCard(s);
-  } else if (t == 'maint') {
-    $('m_board').innerHTML = '<h2>' + (has(s, 'coredump') ? 'Board' : 'Program') + '</h2>' + kv([buildRow(s), ['Up', dur(s.uptime_s)],
-      [has(s, 'coredump') ? 'Last reset' : 'Last start', esc(s.reset)], memRow(s), cpuRow(s), battRow(s),
-      has(s, 'coredump') && ['Built with', [s.build_roamer && 'roamer', s.build_sdr && 'SDR'].filter(Boolean).join(', ') || '-']]);
+  } else if (tab == 'maint') {
+    $('m_board').innerHTML = '<h2>' + (has(s, 'coredump') ? t('Board') : t('Program')) + '</h2>' + kv([buildRow(s), [t('Up'), dur(s.uptime_s)],
+      [has(s, 'coredump') ? t('Last reset') : t('Last start'), esc(s.reset)], memRow(s), cpuRow(s), battRow(s),
+      has(s, 'coredump') && [t('Built with'), [s.build_roamer && 'roamer', s.build_sdr && 'SDR'].filter(Boolean).join(', ') || '-']]);
     $('pwroff').hidden = !(s.power && s.power.key);
     $('m_more').innerHTML = extras(s).map(([k, v]) => card(esc(k.replace(/_/g, ' ')), v && typeof v == 'object' ? fields(flat(v)) : fv(k, v))).join('');
     const c = s.crash, x = s.last_exit;
-    if (has(s, 'crash')) $('m_crash').innerHTML = '<h2>Last exit ' + (x ? pill(x.signal ? 'bad' : 'warn', x.signal ? 'crashed' : 'stopped') : pill('ok', 'none')) +
-      '</h2>' + kv([['Last', exitText(x)], x && x.last_line && ['Its last line', '<code>' + esc(x.last_line) + '</code>']]) +
-      (x ? '<button type="button" class="sec" onclick="eraseExit()">Erase the record</button>' : '');
-    else $('m_crash').innerHTML = '<h2>Crash ' + (c ? pill('bad', 'core dump saved') : pill('ok', 'none')) + '</h2>' + kv([['Last', crashText(c)],
-      c && c.exccause != null && ['Cause', esc(c.cause) + ' (' + c.exccause + '), address ' + esc(c.excvaddr)],
-      c && c.backtrace && ['Backtrace', '<code>' + esc(c.backtrace) + '</code>' + (c.backtrace_corrupted ? ' ' + sp('warn', '(corrupted)') : '')],
-      c && ['Size', kb(c.size)]]) + (c ? '<button type="button" class="sec" onclick="eraseDump()">Erase the core dump</button>' : '');
+    if (has(s, 'crash')) $('m_crash').innerHTML = '<h2>' + t('Last exit') + ' ' + (x ? pill(x.signal ? 'bad' : 'warn', x.signal ? 'crashed' : 'stopped') : pill('ok', 'none')) +
+      '</h2>' + kv([[t('Last'), exitText(x)], x && x.last_line && [t('Its last line'), '<code>' + esc(x.last_line) + '</code>']]) +
+      (x ? '<button type="button" class="sec" onclick="eraseExit()">' + t('Erase the record') + '</button>' : '');
+    else $('m_crash').innerHTML = '<h2>' + t('Crash') + ' ' + (c ? pill('bad', 'core dump saved') : pill('ok', 'none')) + '</h2>' + kv([[t('Last'), crashText(c)],
+      c && c.exccause != null && [t('Cause'), esc(c.cause) + ' (' + c.exccause + t('), address ') + esc(c.excvaddr)],
+      c && c.backtrace && [t('Backtrace'), '<code>' + esc(c.backtrace) + '</code>' + (c.backtrace_corrupted ? ' ' + sp('warn', '(corrupted)') : '')],
+      c && [t('Size'), kb(c.size)]]) + (c ? '<button type="button" class="sec" onclick="eraseDump()">' + t('Erase the core dump') + '</button>' : '');
     $('m_mem').innerHTML = has(s, 'board_mem') ? memCard(s.memory) : hostMemCard(s);
     $('tests').hidden = !s.build_sdr;
-    if (s.build_sdr) $('tests_t').innerHTML = '<dt>Self-test</dt><dd>' + esc(s.selftest || 'not run') + '</dd><dt>USB spike</dt><dd>' + esc(s.spike || 'not run') + '</dd>';
+    if (s.build_sdr) $('tests_t').innerHTML = '<dt>' + t('Self-test') + '</dt><dd>' + esc(s.selftest || t('not run')) + '</dd><dt>' + t('USB spike') + '</dt><dd>' + esc(s.spike || t('not run')) + '</dd>';
   }
-  if (t == 'overview' || t == 'heard') renderHeard();
+  if (tab == 'overview' || tab == 'heard') renderHeard();
 }
 
 // ── last heard ────────────────────────────────────────────────────────────
+// a received level as an S-meter (S9 is -93 dBm, an S unit 6 dB, as above 30 MHz) and five bars: S9+20, S9, S7, S5, less
+function sMeter(dbm) {
+  const s = Math.max(0, Math.min(9, Math.round((dbm + 147) / 6))), over = Math.round(dbm + 93);
+  const n = dbm >= -73 ? 5 : dbm >= -93 ? 4 : dbm >= -105 ? 3 : dbm >= -117 ? 2 : 1;
+  return '<span class="bars" title="' + (over > 0 ? 'S9+' + over : 'S' + s) + ', ' + dbm + ' dBm">' +
+    [4, 6, 8, 10, 12].map((h, i) => '<i style="height:' + h + 'px"' + (i < n ? ' class="on"' : '') + '></i>').join('') + '</span>';
+}
+// a Tier III gateway or service address (361-4 annex A.4) by name, else the ID
+const T3_GW = {0xFFFEC0: 'Phone', 0xFFFEC1: 'PABX', 0xFFFEC2: 'Line gateway', 0xFFFEC3: 'IP gateway', 0xFFFEC6: 'Site (registration)',
+  0xFFFECA: 'Site', 0xFFFECB: 'Dispatcher', 0xFFFED0: 'Phone', 0xFFFED1: 'PABX', 0xFFFED2: 'Line gateway', 0xFFFED3: 'Dispatcher',
+  0xFFFED4: 'All radios', 0xFFFED5: 'IP gateway', 0xFFFED7: 'Site (talkgroup list)', 0xFFFFFD: 'All call (site)', 0xFFFFFE: 'All call (area)',
+  0xFFFFFF: 'All call'};
+const callee = c => T3_GW[c.dst] ? '<span title="' + c.dst + '">' + esc(L(T3_GW[c.dst])) + '</span>' : (c.group ? t('TG ') : '') + c.dst;
+const caller = c => T3_GW[c.src] ? '<span title="' + c.src + '">' + esc(L(T3_GW[c.src])) + '</span>' : c.src;
 function callRow(c, now, brief) {
   const a = (now - c.t0) / 1000, d = c.active ? a : c.duration;
-  const sig = [c.rssi != null && c.rssi + ' dBm', c.ber != null && c.ber.toFixed(1) + '% BER'].filter(Boolean).join(' · ');
-  const info = [c.kind == 'data' && 'data' + (c.frames != null ? ', ' + c.frames + ' blocks' : ''), c.kind == 'csbk' && esc(c.desc || 'CSBK'),
-    c.late && 'late entry', c.emergency && sp('bad', 'emergency'), c.encrypted && sp('warn', 'encrypted'),
-    c.end == 'lost' && sp('warn', 'lost')].filter(Boolean).join(', ');
+  const sig = [c.rssi != null && sMeter(c.rssi) + c.rssi + t(' dBm'), c.ber != null && c.ber.toFixed(1) + t('% BER')].filter(Boolean).join(' · ');
+  const info = [c.kind == 'data' && t('data') + (c.frames != null ? t(', ') + c.frames + t(' blocks') : ''), c.kind == 'csbk' && esc(c.desc || 'CSBK'),
+    c.late && t('late entry'), c.emergency && sp('bad', 'emergency'), c.encrypted && sp('warn', 'encrypted'),
+    c.end == 'lost' && sp('warn', 'lost')].filter(Boolean).join(t(', '));
   const tt = c.start_ms ? new Date(c.start_ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '';
-  return '<tr' + (c.active ? ' class="live"' : '') + '><td title="' + tt + '">' + (c.active ? sp('ok', '&#9679; live') : ago(a)) + '</td><td>' +
-    pill(c.dir, c.dir.toUpperCase()) + '</td><td class="n">' + c.src + '</td><td>' + (c.group ? 'TG ' : '') + c.dst + '</td>' +
+  return '<tr' + (c.active ? ' class="live"' : '') + '><td title="' + tt + '">' + (c.active ? sp('ok', '&#9679; ' + t('live')) : ago(a)) + '</td><td>' +
+    pill(c.dir, c.dir.toUpperCase()) + '</td><td class="n">' + caller(c) + '</td><td>' + callee(c) + '</td>' +
     (brief ? '' : '<td class="n">' + c.slot + '</td>') + '<td>' + esc(c.radio) + (c.channel ? ' / ' + esc(c.channel) : '') +
     (brief ? ' <span class="mute">TS' + c.slot + (c.freq ? ' ' + (c.freq / 1e6).toFixed(4) : '') + '</span>' : '') + '</td>' +
     (brief ? '' : '<td class="w">' + (c.freq ? (c.freq / 1e6).toFixed(5) : '') + (c.cc != null ? ' CC' + c.cc : '') + '</td>') +
-    '<td class="n">' + (c.kind == 'csbk' ? '' : dur(d)) + '</td>' + (brief ? '' : '<td class="w">' + sig + '</td><td>' + info + '</td>') + '</tr>';
+    '<td class="n">' + (c.kind == 'csbk' ? '' : dur(d)) + '</td>' + (brief ? '<td>' + (c.rssi != null ? sMeter(c.rssi) : '') + '</td>' :
+    '<td class="w">' + sig + '</td><td>' + info + '</td>') + '</tr>';
 }
 function renderHeard() {
   const now = Date.now(), all = [...S.calls.values()].sort((a, b) => b.id - a.id);
-  const head = brief => '<table><tr><th>When</th><th></th><th class="n">From</th><th>To</th>' + (brief ? '' : '<th class="n">Slot</th>') +
-    '<th>Radio</th>' + (brief ? '' : '<th class="w">MHz</th>') + '<th class="n">Length</th>' + (brief ? '' : '<th class="w">Signal</th><th></th>') + '</tr>';
-  const none = '<p class="mute">No calls yet.</p>';
+  const head = brief => '<table><tr><th>' + t('When') + '</th><th></th><th class="n">' + t('From') + '</th><th>' + t('To') + '</th>' + (brief ? '' : '<th class="n">' + t('Slot') + '</th>') +
+    '<th>' + t('Radio') + '</th>' + (brief ? '' : '<th class="w">MHz</th>') + '<th class="n">' + t('Length') + '</th>' + (brief ? '<th></th>' : '<th class="w">' + t('Signal') + '</th><th></th>') + '</tr>';
+  const none = '<p class="mute">' + t('No calls yet.') + '</p>';
   if (S.tab == 'overview') {
     const act = all.filter(c => c.active), rest = all.filter(c => !c.active).slice(0, Math.max(0, 6 - act.length));
-    $('ov_lhn').textContent = act.length ? act.length + ' active' : '';
+    $('ov_lhn').textContent = act.length ? act.length + t(' active') : '';
     $('ov_heard').innerHTML = all.length ? head(true) + act.concat(rest).map(c => callRow(c, now, true)).join('') + '</table>' : none;
   } else {
     const f = S.f, l = all.filter(c => f == 'all' || (f == 'live' ? c.active : c.dir == f));
@@ -623,7 +644,6 @@ $('lh_seg').onclick = e => { const f = e.target.dataset.f; if (!f) return; S.f =
   for (const b of $('lh_seg').children) b.classList.toggle('on', b == e.target); renderHeard(); };
 
 // ── a trunked site (GET /api/trunk): its registered radios, and what it heard and answered ──
-const L = s => window.rdofT ? window.rdofT(s) : s;
 const T3 = {d: null, at: 0, id: '', f: 'all'};
 async function trunk() {
   try { const r = await fetch('/api/trunk'); if (r.ok) { T3.d = await r.json(); T3.at = Date.now(); } } catch (e) {}
@@ -650,7 +670,7 @@ const T3_PDU = {C_ACKD: 'Acknowledged', C_NACKD: 'Refused', C_QACKD: 'Queued', C
 const T3_END = {hang: 'hang time over', timer: 'call time limit', disconnect: 'ended by the radio', command: 'cleared by a command',
   withdrawn: 'site off the air', preempted: 'pre-empted by an emergency call', interrupted: 'interrupted'};
 const T3_QUEUE = {queued: 'Call queued', dequeued: 'Left the queue', dropped: 'Dropped from the queue'};
-const t3Who = (id, group) => (group ? 'TG ' : '') + id;
+const t3Who = (id, group) => !group && T3_GW[id] ? caller({src: id}) : (group ? 'TG ' : '') + id;
 const t3Where = x => x.carrier ? ' <span class="mute">· ' + L('carrier') + ' ' + x.carrier + ', ' + L('slot') + ' ' + x.slot + '</span>' : '';
 const t3Id = id => '<a href="#site" class="id" data-id="' + id + '">' + id + '</a>';
 const t3Age = ms => { const d = T3.d; return ago((d.now - ms) / 1000 + (Date.now() - T3.at) / 1000); };
@@ -688,6 +708,13 @@ function t3Event(a) {
   if (T3_QUEUE[a.what])
     return [a.what == 'dropped' ? 'warn' : '', esc(L(T3_QUEUE[a.what])), t3Who(a.to, a.group) + (a.reason != null ? ', ' + t3Reason(a.reason) : ''), 'call'];
   if (a.what == 'refuse') return ['bad', esc(L('Request refused')), t3Reason(a.reason), 'call'];
+  if (a.what == 'phone') {
+    const T3_PHONE = {dial: ['', 'Phone call dialed'], connect: ['ok', 'Phone call connected'], alerting: ['', 'Phone call ringing'],
+      failed: ['bad', 'Phone call not made'], end: ['', 'Phone call ended'], cancel: ['warn', 'Phone call cancelled']};
+    const p = T3_PHONE[a.op] || ['', a.op];
+    return [p[0], esc(L(p[1])), t3Who(a.to) + (a.carrier ? t3Where(a) : '') + (a.reason ? ', ' + t3Reason(a.reason) : '') +
+      (T3_END[a.why] ? ', ' + esc(L(T3_END[a.why])) : ''), 'call'];
+  }
   if (a.what == 'end')
     return ['', esc(L('Call ended')), t3Who(a.to, a.group) + t3Where(a) + (T3_END[a.why] ? ', ' + esc(L(T3_END[a.why])) : ''), 'call'];
   return ['', esc(a.what), '', 'call'];
@@ -695,7 +722,7 @@ function t3Event(a) {
 function renderTrunk() {
   const d = T3.d;
   if (!d) { $('t3_site').innerHTML = '<h2>' + esc(L('Trunked site')) + '</h2><p class="mute">' + esc(L('Waiting for the site')) + '</p>'; return; }
-  const car = (d.carriers || []).map((c, i) => [esc(L('Carrier')) + ' ' + (i + 1), 'out ' + mhz(c.out) + ', in ' + mhz(c.in) +
+  const car = (d.carriers || []).map((c, i) => [esc(L('Carrier')) + ' ' + (i + 1), esc(L('out ')) + mhz(c.out) + esc(L(', in ')) + mhz(c.in) +
     (c.tscc ? ' <span class="mute">(' + esc(L('control channel')) + ')</span>' : '') + (c.enabled ? '' : ' ' + sp('warn', esc(L('Disabled'))))]);
   $('t3_site').innerHTML = '<h2>' + esc(L('Trunked site')) + '</h2>' + kv([[esc(L('Registered radios')), num(d.regs)],
     [esc(L('Requests heard')), num(d.rand) + ' <span class="mute">(' + cnt(d.collisions) + ' ' + esc(L('collided')) + ')</span>'],
@@ -733,30 +760,30 @@ async function status() {
     S.s = s;
     S.statusAt = Date.now();
     applyCaps(s);
-    $('title').textContent = 'RadioFoundry ' + S.s.name;
-    document.title = S.s.name + ' · RadioFoundry';
-  } catch (e) { $('health').className = 'pill bad'; $('health').textContent = 'no answer'; return; }
+    $('title').textContent = t('RadioFoundry ') + S.s.name;
+    document.title = S.s.name + t(' · RadioFoundry');
+  } catch (e) { $('health').className = 'pill bad'; $('health').textContent = t('no answer'); return; }
   render();
 }
 function clock() {
   const s = S.s, ms = S.now ? S.now + Date.now() - S.nowAt : 0;
   $('clock').innerHTML = [ms ? new Date(ms).toISOString().slice(11, 19) + ' UTC' : S.nowAt ? sp('warn', 'clock not set') : '',
-    s ? 'up ' + dur(s.uptime_s + (Date.now() - S.statusAt) / 1000).replace(/\.\d/, '') : ''].filter(Boolean).join(' · ');
+    s ? t('up ') + dur(s.uptime_s + (Date.now() - S.statusAt) / 1000).replace(/\.\d/, '') : ''].filter(Boolean).join(' · ');
 }
 let n = 0;
 async function tick() {
   if (document.hidden) return;
-  const t = S.tab, k = n++;
+  const tab = S.tab, k = n++;
   if (k % 2 == 0) await status();
-  if ((t == 'overview' || t == 'heard' || t == 'radios') ? k % 2 == 1 : k % 15 == 1) await heard();
-  if (t == 'overview' || t == 'heard') renderHeard();
-  if (t == 'maint' && $('logauto').checked && k % 5 == 0) loadLog();
-  if (t == 'site' && has(S.s, 'trunk')) { await trunk(); renderTrunk(); }
+  if ((tab == 'overview' || tab == 'heard' || tab == 'radios') ? k % 2 == 1 : k % 15 == 1) await heard();
+  if (tab == 'overview' || tab == 'heard') renderHeard();
+  if (tab == 'maint' && $('logauto').checked && k % 5 == 0) loadLog();
+  if (tab == 'site' && has(S.s, 'trunk')) { await trunk(); renderTrunk(); }
   clock();
 }
 function show() {
-  const t = (location.hash || '#overview').slice(1);
-  S.tab = document.querySelector('section[data-tab="' + t + '"]') ? t : 'overview';
+  const tab = (location.hash || '#overview').slice(1);
+  S.tab = document.querySelector('section[data-tab="' + tab + '"]') ? tab : 'overview';
   for (const x of document.querySelectorAll('section[data-tab]')) x.classList.toggle('on', x.dataset.tab == S.tab);
   for (const a of $('nav').children) a.classList.toggle('on', a.hash == '#' + S.tab);
   if (S.tab == 'settings' && !$('cfg').value) config();
@@ -775,14 +802,14 @@ function applyCaps(s) {
   for (const el of document.querySelectorAll('[data-cap]')) el.classList.toggle('nocap', !el.dataset.cap.split(' ').some(k => c[k]));
   for (const [k, src] of [['wifi', '/wifilist.js'], ['netclock', '/netclock.js']])
     if (c[k] && !loaded[k]) { loaded[k] = true; const e = document.createElement('script'); e.src = src; document.body.appendChild(e); }
-  $('fwh').textContent = c.ota ? 'Firmware update' : 'Restart';
+  $('fwh').textContent = c.ota ? t('Firmware update') : t('Restart');
   if (c.ota && !c.coredump) { /* a host program (rdofradio): its supervisor puts the new one in place */
     $('fw').accept = '';
-    $('otahelp').textContent = 'Upload a new program (the bundle\'s rdofradio.gz, or rdofradio): it stops, and its supervisor puts the new one in place and starts it.';
+    $('otahelp').textContent = t('Upload a new program (the bundle\'s rdofradio.gz, or rdofradio): it stops, and its supervisor puts the new one in place and starts it.');
   }
   $('cfg').readOnly = !c.settings_edit;
   $('cfgsrc').hidden = !s.settings_source && c.settings_edit;
-  $('cfgsrc').textContent = (c.settings_edit ? 'From ' : 'Read only here: ') + (s.settings_source || 'this program\'s command line');
+  $('cfgsrc').textContent = (c.settings_edit ? t('From ') : t('Read only here: ')) + (s.settings_source || t('this program\'s command line'));
   if (!c.ota && !c.coredump && !S.hostSeen) { S.hostSeen = true; $('logauto').checked = true; }
   const a = [...$('nav').children].find(x => x.hash == '#' + S.tab);
   if (a && a.classList.contains('nocap')) { history.replaceState(null, '', '#overview'); show(); }
@@ -810,16 +837,16 @@ async function loadLog() {
 async function tasks() {
   const r = await fetch('/api/tasks');
   $('tasks').hidden = false;
-  $('tasks').textContent = r.ok || r.status == 409 ? await r.text() : 'Not in this build (FreeRTOS run-time stats are off).';
+  $('tasks').textContent = r.ok || r.status == 409 ? await r.text() : t('Not in this build (FreeRTOS run-time stats are off).');
 }
-async function powerOff() { if (confirm('Turn the board off? Only its power key turns it on again.')) $('otamsg').textContent = await (await fetch('/api/power_off', {method: 'POST'})).text(); }
-async function restart() { if (confirm(has(S.s, 'coredump') ? 'Restart the board?' : 'Restart the program?')) $('otamsg').textContent = await (await fetch('/api/restart', {method: 'POST'})).text(); }
-async function eraseExit() { if (confirm('Erase the record of the last exit?')) { await fetch('/api/crash', {method: 'DELETE'}); status(); } }
-async function eraseDump() { if (confirm('Erase the saved core dump?')) { await fetch('/api/coredump', {method: 'DELETE'}); status(); } }
+async function powerOff() { if (confirm(t('Turn the board off? Only its power key turns it on again.'))) $('otamsg').textContent = await (await fetch('/api/power_off', {method: 'POST'})).text(); }
+async function restart() { if (confirm(has(S.s, 'coredump') ? t('Restart the board?') : t('Restart the program?'))) $('otamsg').textContent = await (await fetch('/api/restart', {method: 'POST'})).text(); }
+async function eraseExit() { if (confirm(t('Erase the record of the last exit?'))) { await fetch('/api/crash', {method: 'DELETE'}); status(); } }
+async function eraseDump() { if (confirm(t('Erase the saved core dump?'))) { await fetch('/api/coredump', {method: 'DELETE'}); status(); } }
 async function ota() {
   const f = $('fw').files[0];
   if (!f) return;
-  $('otamsg').textContent = 'uploading ' + f.name + ' (' + kb(f.size) + ')...';
+  $('otamsg').textContent = t('uploading ') + f.name + ' (' + kb(f.size) + t(')...');
   const r = await fetch('/api/ota', {method: 'POST', body: f});
   $('otamsg').innerHTML = r.ok ? sp('ok', esc(await r.text())) : sp('bad', esc(await r.text()));
 }
@@ -911,7 +938,7 @@ function drawSpec() {
   const y = d => h - (d - spec.lo) / (spec.hi - spec.lo) * h;
   g.strokeStyle = 'rgba(255,255,255,.12)'; g.fillStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1;
   for (let d = Math.ceil(spec.lo / 10) * 10; d < spec.hi; d += 10) {
-    g.beginPath(); g.moveTo(0, y(d)); g.lineTo(w, y(d)); g.stroke(); g.fillText(d + ' dB', 4 * dpr, y(d) + 2 * dpr);
+    g.beginPath(); g.moveTo(0, y(d)); g.lineTo(w, y(d)); g.stroke(); g.fillText(d + t(' dB'), 4 * dpr, y(d) + 2 * dpr);
   }
   if (spec.units) {                                                   // a line every 1, 2 or 5 x 10^k Hz, ~90 px apart
     const step = niceStep(90 * vw * spec.units / c.clientWidth), dp = Math.max(2, Math.min(5, Math.ceil(6 - Math.log10(step))));
@@ -921,8 +948,8 @@ function drawSpec() {
         const x = xf(f); if (x < 0 || x > w) continue;
         g.strokeStyle = 'rgba(255,255,255,.12)'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke();
         if (x >= free) {
-          const t = (f / 1e6).toFixed(dp); g.fillStyle = 'rgba(255,255,255,.5)'; g.fillText(t, x + 3 * dpr, h - 14 * dpr);
-          free = x + g.measureText(t).width + 10 * dpr;
+          const lbl = (f / 1e6).toFixed(dp); g.fillStyle = 'rgba(255,255,255,.5)'; g.fillText(lbl, x + 3 * dpr, h - 14 * dpr);
+          free = x + g.measureText(lbl).width + 10 * dpr;
         }
       }
   }
@@ -967,12 +994,12 @@ function drawSpec() {
   if (spec.hover != null && spec.last && segs.length) {
     const f = uToF(spec.v0 + spec.hover * vw), sg = segAt(f), right = spec.hover > 0.7;
     const p = spec.pieces.find(p => f >= p.lo && f < p.hi);
-    const t = sg.gap ? 'cut: ' + (sg.f0 / 1e6).toFixed(4) + ' - ' + (sg.f1 / 1e6).toFixed(4) + ' MHz, nothing received'
-      : (f / 1e6).toFixed(4) + ' MHz' + (p ? '  ' + (-spec.last[p.off + Math.floor((f - p.f0) / p.bw)] / 2).toFixed(1) + ' dBFS' +
-        (p.pass && Math.abs(f - p.mid) > p.pass ? ' (past the channel filter)' : '') : '');
+    const lbl = sg.gap ? t('cut: ') + (sg.f0 / 1e6).toFixed(4) + t(' - ') + (sg.f1 / 1e6).toFixed(4) + t(' MHz, nothing received')
+      : (f / 1e6).toFixed(4) + ' MHz' + (p ? '  ' + (-spec.last[p.off + Math.floor((f - p.f0) / p.bw)] / 2).toFixed(1) + t(' dBFS') +
+        (p.pass && Math.abs(f - p.mid) > p.pass ? t(' (past the channel filter)') : '') : '');
     g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 1; g.beginPath(); g.moveTo(spec.hover * w, 0); g.lineTo(spec.hover * w, h); g.stroke();
     g.fillStyle = '#fff'; g.textAlign = right ? 'right' : 'left';
-    g.fillText(t, spec.hover * w + (right ? -6 : 6) * dpr, 20 * dpr);
+    g.fillText(lbl, spec.hover * w + (right ? -6 : 6) * dpr, 20 * dpr);
     g.textAlign = 'left';
   }
 }
@@ -1005,7 +1032,7 @@ function setView(a, b, whole) {
   const w = Math.min(most, Math.max(spec.units ? 4 * bw / spec.units : 0.01, b - a));   // at most 4 bins across
   a = Math.max(-MARGIN, Math.min(1 + MARGIN - w, a));
   spec.v0 = a; spec.v1 = a + w;
-  $('specinfo').dataset.zoom = w < 1 ? ' Zoom ' + (1 / w).toFixed(1) + 'x.' : '';
+  $('specinfo').dataset.zoom = w < 1 ? t(' Zoom ') + (1 / w).toFixed(1) + t('x.') : '';
   drawSpec(); drawWf();
 }
 function specAll() { setView(-MARGIN, 1 + MARGIN, true); }
@@ -1093,15 +1120,19 @@ async function spectrum() {
     for (const r of d.rows) { const row = unb64(r); specRange(row); wfRow(row); spec.last = row; }
     if (d.rows.length) drawWf();
     spec.seq = d.seq;
-    $('specinfo').textContent = d.row_ms ? 'A row every ' + d.row_ms + ' ms, ' + (d.rate / d.bins).toFixed(0) +
-      ' Hz a bin.' + ($('specinfo').dataset.zoom || '') : 'Starting...';
-    if (d.pieces && d.row_ms) $('specinfo').textContent = 'A row every ' + d.row_ms + ' ms; each channel\'s own, ' +
-      d.pieces[0].bw.toFixed(0) + ' Hz a bin.' + ($('specinfo').dataset.zoom || '');
+    $('specinfo').textContent = d.row_ms ? t('A row every ') + d.row_ms + t(' ms, ') + (d.rate / d.bins).toFixed(0) +
+      t(' Hz a bin.') + ($('specinfo').dataset.zoom || '') : t('Starting...');
+    if (d.pieces && d.row_ms) $('specinfo').textContent = t('A row every ') + d.row_ms + t(' ms; each channel\'s own, ') +
+      d.pieces[0].bw.toFixed(0) + t(' Hz a bin.') + ($('specinfo').dataset.zoom || '');
     drawSpec();
   } catch (e) {}
   spec.busy = false;
 }
 setInterval(spectrum, 400);
+document.addEventListener('rdof-langchange', () => {
+  S.capsKey = ''; if (S.s) applyCaps(S.s);
+  render(); renderHeard(); if (S.tab == 'site') renderTrunk();
+});
 show(); tick(); setInterval(tick, 1000);
 </script>
 </body>

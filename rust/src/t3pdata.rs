@@ -953,6 +953,7 @@ impl Site {
     /// The radio layer heard data on channel ch (6.6.3.3.1.6 b): any burst holds the channel for the data hang
     /// time; the end of an unconfirmed single item clears it once repeated.
     pub fn rx_data(&mut self, ch: usize, what: u8, src: u32) {
+        self.clear_heard(ch);
         if self.withdrawn || ch >= CHANNELS || !Self::live(&self.chans[ch]) || self.chans[ch].flags & F_DATA == 0 {
             return;
         }

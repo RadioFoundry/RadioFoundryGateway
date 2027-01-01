@@ -284,6 +284,10 @@ size_t rdof_mn_record_json(const rdof_mn_record_t *r, char *out, size_t cap)
     rdof_json_str(&j, "at", t);
     iso(r->exp_ms, t);
     rdof_json_str(&j, "exp", t);
+    if (r->reg_ms > 0) {
+        iso(r->reg_ms, t);
+        rdof_json_str(&j, "reg", t);
+    }
     rdof_json_str(&j, "how", r->implicit ? "call" : "register");
     ids_raw(&j, "tg", r->tg, r->ntg);
     if (r->sub)
@@ -318,6 +322,11 @@ bool rdof_mn_record_parse(const char *json, size_t len, rdof_mn_record_t *r, cha
     }
     if (!exp || exp->type != RDOF_JSTR || !rdof_mn_iso_parse(exp->str, &r->exp_ms)) {
         seterr(err, cap, "exp: a UTC time");
+        return false;
+    }
+    const rdof_jnode_t *reg = jget(&P, root, "reg");
+    if (reg && (reg->type != RDOF_JSTR || !rdof_mn_iso_parse(reg->str, &r->reg_ms))) {
+        seterr(err, cap, "reg: a UTC time");
         return false;
     }
     const rdof_jnode_t *how = jget(&P, root, "how");
