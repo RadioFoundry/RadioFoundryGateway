@@ -182,11 +182,18 @@ impl Site {
     pub(super) fn tscc_heard(&mut self) {
         self.tscc.last_in_ms = self.now;
         self.tscc.notices = 0;
-        if self.tscc.hibernating {
+        let woke = self.tscc.hibernating;
+        if woke {
             self.tscc.hibernating = false;
             self.tscc.wakes += 1;
             self.log(format_args!("TSCC woken"));
         }
+        self.vid_heard(woke);
+    }
+
+    /// Whether the TSCC hibernates now.
+    pub(super) fn tscc_asleep(&self) -> bool {
+        self.tscc.hibernating
     }
 
     /// A good inbound CSBK of ours heard while the TSCC's carrier was down, with no slot to number it by (a
@@ -235,6 +242,10 @@ impl Site {
             return false;
         }
         if self.tscc.notices == 0 {
+            // an owed voice CW ID goes first: it ends the transmission (tier3.md 3.25)
+            if self.vid_before_sleep() {
+                return false;
+            }
             // 6.1.1.2: Gen_Site_Params with the Hibernating_Flag first, then quiet
             self.tscc.notices = HIB_NOTICES;
             let (reg, bo, sc) = (self.reg_bit(), self.backoff(), self.syscode);
@@ -247,6 +258,7 @@ impl Site {
         }
         if self.k >= self.tscc.quiet_k {
             self.tscc.hibernating = true;
+            self.vid_asleep();
             self.tscc.notices = 0;
             self.tscc.self_woke = false;
             self.tscc.keying = false;

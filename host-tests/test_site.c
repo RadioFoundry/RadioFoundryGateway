@@ -865,17 +865,18 @@ static void test_trunk(const char *dir)
     CHECK(!apply_text("{\"services\": {\"composite_tscc\": 1}}", "x", &c, &pol, err, sizeof err), "composite_tscc 1");
     rdof_t3cfg_default(&c, &pol);
     CHECK(!c.cwid_dmr && c.voice_id[0] == 0 && c.voice_id_every_s == 600 && c.voice_id_early_s == 0 &&
-              c.voice_id_tg == 9999999,
+              c.voice_id_tg == 9999999 && c.voice_id_sleep_s == 300,
           "no voice ID by default");
     CHECK(apply_text("{\"cwid\": \"W1AW\", \"cwid_every_s\": 8}", "x", &c, &pol, err, sizeof err) && !c.cwid_dmr &&
               c.voice_id[0] == 0,
           "the modem's CW: %s", err);
     CHECK(apply_text("{\"cwid_mode\": \"dmr\", \"cwid\": \"VE3/W1AW\", \"cwid_every_s\": 480, "
-                     "\"cwid_early_s\": 60, \"cwid_tg\": 77, \"cwid_src\": 312345}",
+                     "\"cwid_early_s\": 60, \"cwid_tg\": 77, \"cwid_src\": 312345, \"cwid_sleep_s\": 120}",
                      "x", &c, &pol, err, sizeof err) &&
               c.cwid_dmr && !strcmp(c.voice_id, "VE3/W1AW") && c.voice_id_every_s == 480 && c.voice_id_early_s == 60 &&
-              c.voice_id_tg == 77 && c.voice_id_src == 312345,
+              c.voice_id_tg == 77 && c.voice_id_src == 312345 && c.voice_id_sleep_s == 120,
           "cwid_mode dmr: %s", err);
+    CHECK(!apply_text("{\"cwid_sleep_s\": 481}", "x", &c, &pol, err, sizeof err), "sleep over every");
     CHECK(!apply_text("{\"cwid\": \"w1aw\"}", "x", &c, &pol, err, sizeof err) &&
               !strcmp(err, "x.cwid: with cwid_mode dmr, 1 to 12 of A-Z, 0-9, / and -"),
           "%s", err);

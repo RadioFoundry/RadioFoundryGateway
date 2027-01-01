@@ -98,6 +98,7 @@ typedef struct {
        cwid_early_s before that when the site is quiet */
     char cwid[41];
     double cwid_every_s, cwid_early_s;
+    double cwid_sleep_s; /* an owed ID goes before the TSCC hibernates if the last is this old (tier3-hat.md 3.9) */
     /* "phone" (tier3.md 3.23): phone calls' line; phone.on false: none */
     rdof_t3phone_cfg_t phone;
 } rdofradio_t3_cfg_t;

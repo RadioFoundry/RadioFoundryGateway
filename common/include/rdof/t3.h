@@ -116,6 +116,7 @@ typedef struct {
     uint32_t voice_id_early_s; /* a free slot this long before that takes it (cwid_early_s) */
     uint32_t voice_id_tg;      /* its group call's talkgroup */
     uint32_t voice_id_src;     /* and source: the site's DMR ID */
+    uint32_t voice_id_sleep_s; /* an owed ID goes before the TSCC hibernates if its last is this old (cwid_sleep_s) */
 } rdof_t3_cfg_t;
 
 #define RDOF_T3_AUTH_OFF 0          /* none */

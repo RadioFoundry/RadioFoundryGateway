@@ -93,7 +93,7 @@ pub use phone::{
 mod voiceid;
 pub use voiceid::{
     vid_bursts, vid_key, vid_text, vid_text_ok, vid_voice, VID_CUT, VID_END, VID_HEADERS, VID_IDLES, VID_LEAD,
-    VID_START, VID_TEXT, VID_TG,
+    VID_SLEEP_S, VID_START, VID_TEXT, VID_TG,
 };
 use pcheck::PaCheck;
 pub use intr::{ACT_INTR, INTR_ACCEPTED, INTR_CEASED, INTR_GAVE_UP, INTR_TALKS, STATUS_ALS_END, STATUS_INTERRUPT};
@@ -216,6 +216,7 @@ pub struct Cfg {
     pub voice_id_early_s: u32, // a free slot this long before that takes it (cwid_early_s)
     pub voice_id_tg: u32,  // its group call's talkgroup
     pub voice_id_src: u32, // and source: the site's DMR ID
+    pub voice_id_sleep_s: u32, // an owed ID goes before the TSCC hibernates if its last is this old (cwid_sleep_s)
 }
 
 #[repr(C)]
@@ -945,6 +946,7 @@ pub fn cfg_default() -> Cfg {
         packet_ms: 300_000,
         voice_id_every_s: 600,
         voice_id_tg: VID_TG,
+        voice_id_sleep_s: VID_SLEEP_S,
         ..Default::default()
     };
     c.carriers[0] = Carrier { tx_hz: 438_750_000, rx_hz: 438_250_000, chan: 1, tscc: 1, enabled: 1 };
@@ -1119,6 +1121,9 @@ fn check(c: &Cfg, err: &mut Buf) -> bool {
         }
         if c.voice_id_early_s >= c.voice_id_every_s {
             no!("cwid_early_s: 0 or more, less than cwid_every_s");
+        }
+        if c.voice_id_sleep_s > c.voice_id_every_s {
+            no!("cwid_sleep_s: 0 to cwid_every_s");
         }
         if !(1..=0xFF_FCDF).contains(&c.voice_id_tg) {
             no!("cwid_tg: 1 to 16776415");

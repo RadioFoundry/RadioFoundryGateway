@@ -401,7 +401,8 @@ right. The site then gets the burst as it was sent.
 ### 3.9 The CW ID
 
 The TSCC carrier is keyed all the time, so a site that must identify in CW stops the carrier for each ID. It is
-optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_every_s` (default 600 s; config-v3.md).
+optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_every_s` (default 600 s; config-v3.md), with
+`cwid_early_s` and `cwid_sleep_s` below.
 
 - Due `cwid_every_s` after the last ID, and at the start. The site sends it at the first time no channel has a call,
   call hang or clear, no call is queued and none of the site's packets is going (`rdof_t3unit_quiet`). A bench job
@@ -424,8 +425,10 @@ optional: the `tier3` app's `cwid` (the text, such as a callsign) and `cwid_ever
 - Only a site on an MMDVM modem sends its ID this way. Any site can send it in a DMR voice call instead, with
   `cwid_mode` `dmr` ([tier3.md](tier3.md) 3.25). A site on the SDR or on split halves with `cwid` set and no `dmr` mode
   doesn't start.
-- While the TSCC hibernates (3.10), an ID is due only if the carrier sent something since the last one sent: one goes
-  after the site last transmitted, none while it sleeps with nothing sent. One lost then is tried again as usual.
+- The TSCC's sleep (3.10) ends a transmission, and settles the ID it owes. As the carrier unkeys for the sleep, the ID
+  goes at once if the last went `cwid_sleep_s` ago (300 s, or `cwid_every_s` if that's less; 0: always). A newer one
+  covers the end, and none goes. The TSCC's notices go first, so radios know the carrier is stopping and don't hunt.
+- Asleep, the carrier sends nothing, so no ID falls due. One lost at the sleep is tried again as usual, still asleep.
 - Woken, the site sends no ID for 10 s: the radio that woke it gets its access answered first, as the ID would pause
   the site and place its slots anew before any Aloha.
 

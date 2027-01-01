@@ -568,6 +568,7 @@
         "cwid_every_s": {"type": "number", "exclusiveMinimum": 0},
         "cwid_early_s": {"type": "number", "minimum": 0},
         "cwid_mode": {"enum": ["cw", "dmr"]},
+        "cwid_sleep_s": {"type": "number", "minimum": 0},
         "cwid_tg": {"type": "integer", "minimum": 1, "maximum": 16776415},
         "cwid_src": {"type": "integer", "minimum": 1, "maximum": 16776415},
         "standby": {"oneOf": [{"type": "boolean"},

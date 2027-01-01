@@ -119,6 +119,9 @@ bool rdofradio_t3_hat_quiet(void);
 /* Whether a CW ID due may go: not while the TSCC sleeps with nothing sent since the last ID sent (an ID follows a
  * transmission), nor while it wakes or for a while after (the waking MS first). */
 bool rdofradio_t3_hat_id_wanted(void);
+/* Whether the TSCC sleeps with something sent since the last CW ID: that transmission has ended, so its ID goes now,
+ * or a recent one covers it (rdofradio_t3_hat_id_sent). */
+bool rdofradio_t3_hat_ended(void);
 /* A CW ID went out: asleep, the next waits for a transmission. */
 void rdofradio_t3_hat_id_sent(void);
 /* Whether the modem has been off the air some seconds at now (it started over, or doesn't answer): it wants its setup

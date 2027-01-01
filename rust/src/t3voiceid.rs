@@ -7,6 +7,8 @@
 //!
 //! A carrier owes an ID once it has sent since its last one. An ID must not run into a call, so it goes in the first
 //! free slot from `every` less the longest call before it is due: whatever call starts in that time ends before then.
+//! The TSCC's sleep ends a transmission and settles what is owed: an ID whose last went `cwid_sleep_s` ago goes first,
+//! and a newer last ID covers the end. A sleeping TSCC's carrier keyed for the other carriers (an SDR's) owes again.
 
 use super::*;
 
@@ -17,6 +19,7 @@ pub const VID_CUT: u8 = 3; // stop it now: an emergency waits, or it was turned 
 
 pub const VID_TEXT: usize = 12; // the longest text
 pub const VID_TG: u32 = 9_999_999;
+pub const VID_SLEEP_S: u32 = 300; // cwid_sleep_s's default
 
 /// The bursts around the Morse: idles while a carrier keys up, voice LC headers, and the terminator.
 pub const VID_IDLES: usize = 4;
@@ -29,6 +32,8 @@ const TAIL_K: i64 = 12;
 /// The first ID after a start, and another try after one that was cut or didn't all go out.
 const START_K: i64 = 5 * SECOND_K;
 const RETRY_K: i64 = 10 * SECOND_K;
+/// None this soon after the TSCC woke: the MS that woke it is answered first.
+const WAKE_K: i64 = 10 * SECOND_K;
 const SECOND_K: i64 = 33; // 30 ms slots, a little under a second
 
 /// A character's Morse, first element first ('.' and '-'); None: not one an ID may have.
@@ -99,15 +104,22 @@ pub fn vid_bursts(text: &[u8]) -> usize {
 
 #[derive(Clone, Copy, Default)]
 struct CarrierId {
-    known: bool, // due_k holds
-    sent: bool,  // the carrier has sent since its last ID
-    on: bool,    // the ID is on the air, on channel ch until end_k
-    late: bool,  // said it is late
+    known: bool,    // due_k holds
+    sent: bool,     // the carrier has sent since its last ID
+    on: bool,       // the ID is on the air, on channel ch until end_k
+    late: bool,     // said it is late
+    pre: bool,      // it goes before the TSCC hibernates, which waits for it
+    tried: bool,    // and went, or was cut: once until the TSCC hears an MS or sleeps
+    retry: bool,    // the last was cut or not all sent: it goes again
+    none_yet: bool, // no ID since the start: last_k is the start, and no ID covers a sleep
+    covered: bool,  // the transmission's end, no debt: the TSCC's bursts after the ID before the sleep, and after
+                    // the sleep the calls' clears still going
     ch: u8,
     start_k: i64,
     end_k: i64,
-    last_k: i64, // the last ID's start
-    due_k: i64,  // the first free slot from here takes the ID
+    last_k: i64,  // the last ID's start
+    due_k: i64,   // the first free slot from here takes the ID
+    keyed_k: i64, // the last slot the radio layer sent (vid_sent)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -152,8 +164,12 @@ impl Site {
         v.on = false;
         v.due_k = next;
         if op == VID_END {
-            (v.sent, v.late, v.last_k) = (false, false, v.start_k);
+            (v.sent, v.late, v.last_k, v.none_yet) = (false, false, v.start_k, false);
+            v.covered = v.pre;
         }
+        v.retry = op != VID_END;
+        v.tried |= v.pre;
+        v.pre = false; // cut: the sleep goes on without it, and the ID at its time
         let ch = v.ch;
         self.ev(Event { r#type: EV_VOICE_ID, ch, op, ..Default::default() });
     }
@@ -161,16 +177,24 @@ impl Site {
     /// The radio layer didn't send all of carrier c's last ID (its transmitter wasn't up): again soon.
     pub fn vid_again(&mut self, ch: usize) {
         if let Some(v) = self.vid.car.get_mut(ch / 2) {
-            v.sent = true;
+            (v.sent, v.retry, v.covered) = (true, true, false);
             v.due_k = self.k + RETRY_K;
         }
     }
 
     /// The radio layer sent a slot of carrier c: with no call on it too, for a transmitter that stays keyed.
     pub fn vid_sent(&mut self, c: usize) {
+        let k = self.k;
         if let Some(v) = self.vid.car.get_mut(c) {
-            v.sent |= !v.on;
+            v.sent |= !v.on && !v.covered;
+            v.keyed_k = k;
         }
+    }
+
+    /// Whether carrier c is up for an ID: a sleeping TSCC's carrier only while the radio layer keeps it keyed. Keyed
+    /// from cold for the ID alone, a front end that places its slots anew would lose its start.
+    fn vid_keyed(&self, c: usize) -> bool {
+        c != self.tscc_carrier || !self.tscc_asleep() || self.k - self.vid.car[c].keyed_k <= 2
     }
 
     /// Per slot: which carrier's ID starts, ends or is cut.
@@ -180,8 +204,10 @@ impl Site {
         let mut freed = false;
         for c in 0..CARRIERS {
             let there = c < usize::from(self.cfg.ncarriers) && self.cfg.carriers[c].enabled != 0;
-            let up = c == self.tscc_carrier
-                || (2 * c..2 * c + 2).any(|i| matches!(self.chans[i].r#use, USE_CALL | USE_HANG | USE_CLEAR));
+            let uses = |u: &[u8]| (2 * c..2 * c + 2).any(|i| u.contains(&self.chans[i].r#use));
+            let (calls, live) = (uses(&[USE_CALL, USE_HANG, USE_CLEAR]), uses(&[USE_CALL, USE_HANG]));
+            let asleep = self.tscc_asleep();
+            let tscc = c == self.tscc_carrier && !asleep; // asleep, the TSCC sends nothing
             let v = self.vid.car[c];
             if v.on {
                 let op = if !self.vid_on() || !there || self.emergency_waits() {
@@ -200,16 +226,19 @@ impl Site {
                 continue;
             }
             let v = &mut self.vid.car[c];
-            v.sent |= up;
+            v.covered &= !live && !(asleep && !calls); // a new call, or the last clear over
+            v.sent |= (calls || tscc) && !v.covered;
             if !v.known || v.due_k - k > every_k || k < v.last_k {
                 // the start, or the slot clock stepped back
-                *v = CarrierId { known: true, sent: v.sent, last_k: k, due_k: k + START_K, ..Default::default() };
+                let (sent, due_k) = (v.sent, k + START_K);
+                *v = CarrierId { known: true, sent, none_yet: true, last_k: k, due_k, ..Default::default() };
             }
         }
         // one at a time, the one due first
         if self.vid_on() && !self.vid.car.iter().any(|v| v.on) && !self.emergency_waits() {
             let first = (0..CARRIERS)
                 .filter(|&c| self.vid.car[c].known && self.vid.car[c].sent && k >= self.vid.car[c].due_k)
+                .filter(|&c| self.vid_keyed(c))
                 .filter_map(|c| self.vid_slot(c).map(|ch| (self.vid.car[c].due_k, c, ch)))
                 .min();
             if let Some((_, c, ch)) = first {
@@ -232,6 +261,46 @@ impl Site {
         if freed {
             self.serve_queue();
             self.pd_serve();
+        }
+    }
+
+    /// The TSCC would hibernate now: true while it waits for an ID first. Each carrier that owes one and last
+    /// identified cwid_sleep_s ago (or never) sends it now, one at a time.
+    pub(super) fn vid_before_sleep(&mut self) -> bool {
+        if !self.vid_on() {
+            return false;
+        }
+        let (k, sleep_k) = (self.k, i64::from(self.cfg.voice_id_sleep_s) * 1000 / 30);
+        let mut wait = false;
+        for v in self.vid.car.iter_mut() {
+            if v.on || v.pre {
+                wait = true;
+            } else if v.known && v.sent && !v.covered && !v.tried && (v.none_yet || k - v.last_k >= sleep_k) {
+                (v.pre, v.due_k) = (true, v.due_k.min(k));
+                wait = true;
+            }
+        }
+        wait
+    }
+
+    /// The TSCC hibernates: the transmission ended, with an ID just before or a newer one than cwid_sleep_s. Nothing
+    /// is owed but an ID to send again (vid_again), and what a carrier still keyed sends from here.
+    pub(super) fn vid_asleep(&mut self) {
+        for v in self.vid.car.iter_mut() {
+            v.sent &= v.retry;
+            (v.pre, v.tried, v.covered) = (false, false, !v.retry);
+        }
+    }
+
+    /// The TSCC heard an MS: it stays awake for more, which an ID before its sleep no longer covers. Woken (woke),
+    /// no ID for a while: the MS that woke it goes first.
+    pub(super) fn vid_heard(&mut self, woke: bool) {
+        let k = self.k;
+        for v in self.vid.car.iter_mut() {
+            (v.tried, v.covered) = (false, false);
+            if woke && v.known {
+                v.due_k = v.due_k.max(k + WAKE_K);
+            }
         }
     }
 

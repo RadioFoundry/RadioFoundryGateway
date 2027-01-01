@@ -2151,6 +2151,7 @@ static bool source_slotx(void *ctx, int64_t k, uint8_t burst[RDOF_BURST_BYTES], 
     const int64_t tk = trunk_k(&x->s, &x->m, k, x->c);
     const bool ok = rdof_t3unit_slot(T.u, x->c - 1, tk, burst, &control, at, slc28);
     rdof_t3unit_carrier_sent(T.u, x->c - 1); /* its modem holds the key between calls (key_carrier1) */
+    rdof_t3unit_carrier_sent(T.u, 0);        /* and carrier 1's with it, the TSCC asleep too */
     air_out(x->c - 1, tk, burst, ok);
     pthread_mutex_unlock(&T.mu);
     return ok;
@@ -3483,6 +3484,16 @@ bool rdofradio_t3_hat_id_wanted(void)
     const bool go = H.asleep ? H.aired : !H.woke && !H.keying && DEV.now() - H.woke_t >= HAT_ID_WAKE_S;
     pthread_mutex_unlock(&T.mu);
     return go;
+}
+
+bool rdofradio_t3_hat_ended(void)
+{
+    if (!H.on)
+        return false;
+    pthread_mutex_lock(&T.mu);
+    const bool end = H.asleep && H.aired;
+    pthread_mutex_unlock(&T.mu);
+    return end;
 }
 
 void rdofradio_t3_hat_id_sent(void)

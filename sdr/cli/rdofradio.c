@@ -9019,8 +9019,17 @@ static bool hat_cw_done(double t0)
 static void hat_cwid(double now)
 {
     const rdofradio_t3_cfg_t *t = &t3cfg.t;
-    if (!t->cwid[0] || RP.on || now - hat_last_id < t->cwid_every_s - t->cwid_early_s || !rdofradio_t3_hat_quiet()
-        || !rdofradio_t3_hat_id_wanted())
+    const double age = now - hat_last_id;
+    if (!t->cwid[0] || RP.on || !rdofradio_t3_hat_quiet())
+        return;
+    /* the TSCC gone to sleep ends a transmission: its ID goes now if the last is cwid_sleep_s old, and a newer one
+       covers it (a retry waits its time) */
+    const bool end = !hat_cw_retry && rdofradio_t3_hat_ended();
+    if (end && age < t->cwid_sleep_s) {
+        rdofradio_t3_hat_id_sent();
+        return;
+    }
+    if (!end && (age < t->cwid_every_s - t->cwid_early_s || !rdofradio_t3_hat_id_wanted()))
         return;
     hat_last_id = now;
     rdofradio_t3_hat_pause(true, "the CW ID");

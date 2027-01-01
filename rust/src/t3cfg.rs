@@ -513,6 +513,11 @@ impl<'a> Cx<'a> {
             return false;
         }
         cfg.voice_id_early_s = n as u32;
+        let mut n = f64::from(cfg.voice_id_sleep_s.min(cfg.voice_id_every_s));
+        if !self.num_in(obj, c"cwid_sleep_s", path, 0.0, f64::from(cfg.voice_id_every_s), false, &mut n) {
+            return false;
+        }
+        cfg.voice_id_sleep_s = n as u32;
         true
     }
 
