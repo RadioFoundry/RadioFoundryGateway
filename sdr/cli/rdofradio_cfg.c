@@ -43,6 +43,14 @@ static bool clock_settings(const rdof_plan_t *p, rdofradio_cfg_t *o, char *err, 
         return false;
     }
     o->own_clock = mode ? !strcmp(mode, "netclock") : o->ntp_servers[0] != 0;
+    const int tz = rdof_jget(d, rdof_plan_root(p), "time_zone");
+    const rdof_jnode_t *z = tz >= 0 ? rdof_jnode(d, tz) : NULL;
+    if (z && (z->type != RDOF_JSTR || !z->str[0] || strlen(z->str) >= sizeof o->time_zone)) {
+        snprintf(err, cap, "time_zone: a POSIX TZ string such as \"CST6CDT,M3.2.0,M11.1.0\", or a zone name such as "
+                           "\"America/Chicago\" where the OS has them; under 64 characters");
+        return false;
+    }
+    snprintf(o->time_zone, sizeof o->time_zone, "%s", z ? z->str : "");
     return true;
 }
 

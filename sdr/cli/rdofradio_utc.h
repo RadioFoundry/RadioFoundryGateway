@@ -54,5 +54,9 @@ rdof_gate_state_t rdofradio_utc_state(const char **why, double *ppm);
  * more for a step of tens of ms). ready NULL: always settled. */
 void rdofradio_utc_clock_ready(bool (*ready)(void));
 bool rdofradio_utc_clock_settled(void);
+/* Whether the host's clock (CLOCK_REALTIME) is UTC to half a second: the OS's NTP says so, or good() does (netclock,
+ * when it sets the OS clock: its own error estimate). */
+void rdofradio_utc_wall_hook(bool (*good)(double max_err_us));
+bool rdofradio_utc_wall_synced(void);
 
 #endif

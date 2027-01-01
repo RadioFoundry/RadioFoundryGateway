@@ -82,6 +82,7 @@ which frequency follows from each device's `hears` and `transmits`; a file only 
 | `oled` | object, `true`, `false` or `null` | §2.2 | the screen |
 | `slot_timing` | object | `free` | the UTC slot grid ([../slot-timing.md](../slot-timing.md)); inherited by a repeater on a split or the SDR |
 | `wifi`, `ntp` | object | | §2.2; the board keeps them apart (§16) |
+| `time_zone` | string, under 64 characters | the OS's | the host tools' local time zone: a POSIX TZ string (`"CST6CDT,M3.2.0,M11.1.0"`, which carries the daylight saving rule), or a zone name (`"America/Chicago"`) where the OS has the zone files (a Pluto doesn't). A Tier III site's Local_Time broadcasts give the local time and offset from it (tier3.md 3.2); a site on a modem takes it from the box's settings (`--config`), beside `ntp` |
 | `usb_hub` | bool | false | a hub on the board's USB port: every USB device at once (a build with hub support: `16mb`, the `hub` overlay; not `w12`, which has no USB host) |
 | `web_hosts` | string | `""` | more names the web page answers to, comma or space separated, under 128 characters (a `:port` is ignored); it always answers by address and local names ([interfaces-http.md](interfaces-http.md) §1). rdofradio reads it too |
 | `selftest_load` | object | `{"channels": 8, "rates": [288000]}` | the SDR self-test's load runs: `channels` 1..16, `rates` up to 4 sample rates |

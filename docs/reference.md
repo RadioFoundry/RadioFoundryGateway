@@ -1346,7 +1346,9 @@ rdofradio --soapy driver=plutosdr -r 2400000 --allow-tx --config example.json --
   (`echoes`). `"tx": false` on a frequency keeps every device off it.
 - **The clock:** with `ntp` servers it's netclock (`components/netclock`, `netclock_posix`) and the page's clock card
   is the board's; `ntp.clock` `"os"` leaves the time to the OS. `--clock-state FILE` keeps netclock's rate across
-  restarts; `--set-os-clock` steps the OS clock when it's 100 ms off (root).
+  restarts; `--set-os-clock` steps the OS clock when it's 100 ms off (root). `time_zone` (a POSIX TZ string, or a
+  zone name where the OS has the files) is the local time's zone: a Tier III site's Local_Time broadcasts, sent while
+  the clock is UTC to half a second ([spec/fw/tier3.md](spec/fw/tier3.md) 3.2).
 - **The crystal:** `--ppm` corrects the receiver's channels and the modulator's carrier; `--ppm-tol` is how far to
   trust it in the bench's reports. rdofradio doesn't learn it.
 - **The page:** with `--web`, the Settings tab edits the file. A save is checked by the same parser, written whole

@@ -303,6 +303,10 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
             add_test(NAME rdofradio_e2e_t3_hat_offset COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_offset.sh
                      $<TARGET_FILE_DIR:rdofradio>)
             set_tests_properties(rdofradio_e2e_t3_hat_offset PROPERTIES TIMEOUT 30)
+            # no RF: Local_Time from time_zone on the SDR's UTC grid and on the modem; none with the clock not synced
+            add_test(NAME rdofradio_e2e_t3_local_time COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_local_time.sh
+                     $<TARGET_FILE_DIR:rdofradio>)
+            set_tests_properties(rdofradio_e2e_t3_local_time PROPERTIES TIMEOUT 60)
         endif()
         # no RF: two sites, each its own login to fakebm (tier3.md 5.11): calls across, talkgroups keyed and dropped
         add_test(NAME rdofradio_e2e_t3_bm COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_bm.sh

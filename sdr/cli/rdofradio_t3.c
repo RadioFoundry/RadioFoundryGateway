@@ -2002,6 +2002,12 @@ static void air_out(int c, int64_t k, const uint8_t burst[RDOF_BURST_BYTES], boo
                  st.state < 4 ? air_state[st.state] : "?", st.registered ? ", registered" : "", st.ch,
                  (unsigned)st.calls_done, (unsigned)st.calls_failed, st.last_reason, (unsigned)st.heard_src,
                  (unsigned)st.heard_dst);
+        if (st.times && !l->times) { /* the first Local_Time (7.2.19.4 table 7.73) */
+            const uint32_t p1 = st.time_parms1, p2 = st.time_parms2;
+            tsay("air MS %u: Local_Time %02u:%02u:%02u UTC%c%02u:%02u", (unsigned)AM.id[i], (unsigned)(p2 >> 19),
+                 (unsigned)(p2 >> 13 & 63), (unsigned)(p2 >> 7 & 63), p1 & 1 ? '-' : '+', (unsigned)(p1 >> 1 & 15),
+                 (unsigned)(p2 >> 2 & 3) * 15);
+        }
         *l = st;
         air_inbox(i);
     }
@@ -4043,6 +4049,41 @@ static void sleep_carrier1(void)
     tsay("carrier 1: %s", off ? "unkeyed, the TSCC hibernates" : "keyed, the TSCC awake");
 }
 
+/* Local minus UTC at t, in minutes (daylight saving time included): the TZ environment variable's zone, else the
+ * OS's. */
+static int utc_offset_min(time_t t)
+{
+    struct tm l, g;
+    if (!localtime_r(&t, &l) || !gmtime_r(&t, &g))
+        return 0;
+    int off = (l.tm_hour - g.tm_hour) * 60 + (l.tm_min - g.tm_min);
+    if (l.tm_year != g.tm_year || l.tm_yday != g.tm_yday) /* across midnight UTC */
+        off += (l.tm_year > g.tm_year || (l.tm_year == g.tm_year && l.tm_yday > g.tm_yday)) ? 1440 : -1440;
+    return off;
+}
+
+/* The wall clock for Local_Time (tier3.md 3.2), once a second: synced to UTC, the local offset now, and carrier 1's
+ * slots on the UTC grid (each block then says the time it goes on the air); told when it changes. T.mu held. */
+static void clock_poll(int64_t now_ms)
+{
+    static int64_t next;
+    static int said = -1, said_off, said_grid;
+    if (now_ms < next && next - now_ms <= 1000) /* or the clock stepped back */
+        return;
+    next = now_ms + 1000;
+    const bool ok = rdofradio_utc_wall_synced(), grid = !H.on && A.s.placed && A.s.on_grid;
+    const int off = utc_offset_min((time_t)(now_ms / 1000));
+    rdof_t3unit_clock(T.u, ok, off, grid);
+    if (ok == said && (!ok || (off == said_off && grid == said_grid)))
+        return;
+    said = ok, said_off = off, said_grid = grid;
+    if (ok)
+        tsay("Local_Time: UTC%c%02d:%02d, %s", off < 0 ? '-' : '+', abs(off) / 60, abs(off) % 60,
+             grid ? "each at its slot's UTC time" : "from the synced host clock");
+    else
+        tsay("Local_Time: none until the host clock is synced to UTC");
+}
+
 void rdofradio_t3_poll(void)
 {
     if (!T.on)
@@ -4069,6 +4110,7 @@ void rdofradio_t3_poll(void)
     pthread_mutex_lock(&T.mu);
     sleep_carrier1();
     poll_locked(wall_ms());
+    clock_poll(wall_ms());
     if (H.on)
         hat_poll(DEV.now());
     splits_poll(DEV.now());

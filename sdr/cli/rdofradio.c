@@ -1700,6 +1700,20 @@ static void net_close(void)
 static const char *clock_state;
 static bool set_os_clock, clock_on;
 
+/* time_zone (config-v3 §2): the local time's zone (a Tier III site's Local_Time, tier3.md 3.2), else the OS's */
+static void time_zone_start(void)
+{
+    if (rcfg.time_zone[0])
+        setenv("TZ", rcfg.time_zone, 1);
+    tzset();
+    const time_t t = time(NULL);
+    struct tm l;
+    char now[48] = "";
+    if (localtime_r(&t, &l))
+        strftime(now, sizeof now, "%Z, UTC%z", &l);
+    fprintf(stderr, "time zone: %s (%s now)\n", rcfg.time_zone[0] ? rcfg.time_zone : "the OS's", now);
+}
+
 #ifdef RDOF_NETCLOCK
 #ifdef RDOF_HOST_WEB
 static const char *clk_source(void) { return netclock_source_name(netclock_posix_source()); }
@@ -1712,8 +1726,20 @@ static size_t clk_settings(char *out, size_t cap)
 }
 #endif
 
+#ifdef RDOF_TIER3
+/* the slot grid waits for netclock's first fix when netclock sets the OS clock; Local_Time for it to half a second
+ * (rdofradio_utc.h) */
+static bool clock_ready(void) { return netclock_posix_synced(); }
+static bool clock_good(double max_err_us)
+{
+    double err = NAN;
+    return netclock_posix_quality(NULL, &err) && err <= max_err_us;
+}
+#endif
+
 static void clock_start(void)
 {
+    time_zone_start();
     if (!rcfg.own_clock)
         return;
     const netclock_posix_opts_t o = {.mode = NETCLOCK_POSIX_DISCIPLINE, .servers = rcfg.ntp_servers,
@@ -1724,6 +1750,10 @@ static void clock_start(void)
         return;
     }
     clock_on = true;
+#ifdef RDOF_TIER3
+    if (set_os_clock)
+        rdofradio_utc_wall_hook(clock_good);
+#endif
 #ifdef RDOF_HOST_WEB
     static const rdof_hostweb_clock_t hc = {clk_source, clk_json, clk_set, clk_settings};
     rdof_hostweb_clock(&hc);
@@ -1731,11 +1761,6 @@ static void clock_start(void)
     fprintf(stderr, "clock: netclock from %s%s\n", rcfg.ntp_servers[0] ? rcfg.ntp_servers : "the browser only",
             set_os_clock ? ", setting the OS clock" : "");
 }
-
-#ifdef RDOF_TIER3
-/* the slot grid waits for netclock's first fix when netclock sets the OS clock (rdofradio_utc.h) */
-static bool clock_ready(void) { return netclock_posix_synced(); }
-#endif
 
 static void clock_stop(void)
 {
@@ -1747,6 +1772,7 @@ static void clock_stop(void)
 #else
 static void clock_start(void)
 {
+    time_zone_start();
     if (rcfg.own_clock)
         fprintf(stderr, "clock: netclock isn't built in here: the OS's clock\n");
 }

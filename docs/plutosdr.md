@@ -135,6 +135,9 @@ runs anyway.
   page's crash card.
 - **The clock:** the Pluto starts in 1970. With `ntp` servers in the settings, `rdofradio` sets it
   (`--set-os-clock`); with no route to them, opening the page sets it from the browser.
+- **Local time:** a Tier III site sends it to the radios (Local_Time) once the clock is good to half a second. The
+  Pluto has no zone files: give `time_zone` as a POSIX TZ string, e.g. `"CST6CDT,M3.2.0,M11.1.0"` (US Central, with
+  daylight saving time) ([config-v3.md](spec/fw/config-v3.md) §2). Without it, the OS's zone (usually UTC).
 - **Keep it from starting:** `touch /mnt/jffs2/rdof/disabled`, then reboot.
 - **The chip left in alert:** the AD9363's driver can leave its state machine in `alert` after an LO or rate change
   (a large TX LO jump during a raw capture, 2026-12-06): the receiver reads zeros and the log fills with "the loop

@@ -159,6 +159,15 @@ Carrier A TS1 sends a CSBK or MBC block every slot (every 60 ms). The controller
    every `adjacent_s` (default 5 s), Chan_Freq every `chan_freq_s` (the site's carriers and the neighbors' TSCC
    channels in one rotation), Local_Time every `local_time_s` (default 6 s)
    when the clock is synchronized, Gen_Site_Params every 10 s.
+
+   Local_Time (7.2.19.4) carries the local day, month, time of day, weekday and the offset from UTC (to 15 minutes,
+   up to 14 hours). rdofradio sends it only while the host's clock is UTC to half a second: the OS's NTP says so
+   (`ntp_adjtime`, its estimated error), or netclock, which sets the OS clock (`--set-os-clock`), does (its own
+   estimate, from a server or the browser). Neither: no Local_Time, rather than a wrong time. The local time and
+   offset come from `time_zone` (config-v3.md §2), daylight saving time included, checked each second. On the UTC
+   slot grid each block says its own slot's start time, so a radio reads it to within a slot; otherwise it says the
+   host clock's time when it is built, a few slots before it airs. rdofradio logs the clock state when it changes
+   (`Local_Time: UTC-06:00, ...`). Tests: `local_time_follows_the_clock` (rust t3tests), `e2e_t3_local_time.sh`.
 5. C_ALOHA, Mask 0, address ADRNULL.
 
 At least one C_ALOHA goes out every 4 TSCC slots whatever else is due (an MS waits for an Aloha before it accesses,

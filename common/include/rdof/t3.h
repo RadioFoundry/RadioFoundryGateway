@@ -537,6 +537,7 @@ typedef struct {
     uint8_t state, registered, last_reason, ch;
     uint32_t grants, calls_done, calls_failed, ahoys, clears;
     uint32_t heard_src, heard_dst; /* the last call followed */
+    uint32_t times, time_parms1, time_parms2; /* Local_Time heard: how many, the last one's Parms1 and Parms2 */
 } rdof_t3ms_status_t;
 
 typedef struct rdof_t3ms rdof_t3ms_t;

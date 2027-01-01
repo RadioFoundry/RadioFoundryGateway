@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 The RadioFoundry Gateway authors
+# No RF: a Tier III site's Local_Time (tier3.md 3.2). On the SDR, on the UTC slot grid, with the host clock synced
+# (RDOF_SIM_CLOCK=1) and a time_zone with daylight saving time, an air MS hears the local time and offset the host
+# itself gives. With the clock not synced there is none. On the modem (time_zone in the box's settings, beside
+# ntp), from the synced host clock.
+#
+#   sh host-tests/e2e_t3_local_time.sh <dir with rdofradio>
+set -u
+BIN=$1
+D=$(mktemp -d "${TMPDIR:-/tmp}/rdof-t3time.XXXXXX")
+trap 'rm -rf "$D"' EXIT
+TZS="EST5EDT,M3.2.0,M11.1.0"
+cat > "$D/sdr.json" <<J
+{"version": 3, "name": "t3time", "id": 9990124, "callsign": "N0CALL", "defaults": {"cc": 2}, "time_zone": "$TZS",
+ "devices": [{"name": "sdr", "kind": "sdr", "driver": "iio", "match": {"uri": "local:"}, "tx": {}, "transmits": ["OUT"]}],
+ "frequencies": [{"name": "OUT", "freq": 438.25}, {"name": "IN", "freq": 433.25, "tx": false}],
+ "apps": [{"name": "SITE", "type": "tier3", "system": {"model": "small", "net": 5, "site": 1, "par": "ab"},
+           "carriers": [{"out": "OUT", "in": "IN", "chan": 1, "tscc": true}], "registration": "open",
+           "broadcast": {"local_time_s": 1}}]}
+J
+cat > "$D/site.json" <<J
+{"version": 3, "name": "t3hat", "id": 9990123, "callsign": "N0CALL", "defaults": {"cc": 2},
+ "devices": [{"name": "hat", "kind": "modem", "type": "mmdvm_hs", "port": {"path": "sim-hat"}, "transmits": ["OUT"]}],
+ "frequencies": [{"name": "OUT", "freq": 438.75}, {"name": "IN", "freq": 438.25, "tx": false}],
+ "apps": [{"name": "SITE", "type": "tier3", "system": {"model": "small", "net": 5, "site": 2, "par": "ab"},
+           "carriers": [{"out": "OUT", "in": "IN", "chan": 1, "tscc": true}], "registration": "open"}]}
+J
+cat > "$D/box.json" <<J
+{"version": 3, "name": "hatbox", "id": 9800100, "callsign": "N0CALL", "defaults": {"cc": 2}, "time_zone": "$TZS",
+ "devices": [{"name": "hat", "kind": "modem", "type": "mmdvm_hs", "port": {"path": "sim-hat"}}],
+ "frequencies": [438.5]}
+J
+sdr() {
+    "$BIN/rdofradio" --file /dev/zero,/dev/null -r 288000 --allow-tx --config "$D/sdr.json" --air-ms 1 \
+        --seconds 8 > "$D/$1" 2>&1
+}
+# the offset as the site says it (UTC-04:00) and HH:MM, by the host's own zone code, before and after the run
+off() { TZ=$TZS date +%z | sed 's/^\(...\)\(..\)$/\1:\2/'; }
+hm0=$(TZ=$TZS date +%H:%M)
+o0=$(off)
+RDOF_SIM_CLOCK=1 sdr log
+hm1=$(TZ=$TZS date +%H:%M)
+o1=$(off)
+RDOF_SIM_CLOCK=0 sdr log2
+RDOF_SIM_CLOCK=1 "$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box.json" --tier3 "$D/site.json" \
+    --seconds 5 > "$D/log3" 2>&1
+fail=0
+grep -q "time zone: $TZS (E[SD]T, UTC-0[45]00 now)" "$D/log" || { echo "FAIL: time_zone not taken"; fail=1; }
+grep -q "Local_Time: UTC$o0, each at its slot's UTC time\|Local_Time: UTC$o1, each at its slot's UTC time" "$D/log" ||
+    { echo "FAIL: the SDR site's Local_Time not on the grid's time, UTC$o0"; fail=1; }
+l=$(grep -o "air MS 1000001: Local_Time [0-9:]* UTC.*" "$D/log")
+case "$l" in
+*" $hm0:"??" UTC$o0" | *" $hm1:"??" UTC$o1") ;;
+*) echo "FAIL: the air MS heard '$l', not $hm0 or $hm1 UTC$o0"; fail=1 ;;
+esac
+grep -q "Local_Time: none until the host clock is synced to UTC" "$D/log2" ||
+    { echo "FAIL: not synced not said"; fail=1; }
+grep -q "air MS 1000001: Local_Time" "$D/log2" && { echo "FAIL: a Local_Time with the clock not synced"; fail=1; }
+grep -q "Local_Time: UTC-0[45]:00, from the synced host clock" "$D/log3" ||
+    { echo "FAIL: the modem site's Local_Time"; fail=1; }
+[ $fail = 0 ] && echo "a site's Local_Time: all passed" && exit 0
+for f in log log2 log3; do echo "== $f"; grep -i "time\|slot grid\|air MS\|tier3:" "$D/$f" | head -20; done
+exit 1

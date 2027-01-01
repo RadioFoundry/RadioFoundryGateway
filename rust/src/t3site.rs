@@ -788,6 +788,14 @@ struct Counters {
     events_lost: u32,
 }
 
+/// The wall clock as the radio layer knows it (Site::set_clock).
+#[derive(Clone, Copy, Default)]
+struct WallClock {
+    ok: bool,
+    utc_offset_min: i16,
+    slot_utc: bool,
+}
+
 pub struct Site {
     auth: authsite::Auth,
     cfg: Cfg,
@@ -824,6 +832,7 @@ pub struct Site {
     next_chan_freq_ms: i64,
     chan_freq_idx: usize,
     next_local_time_ms: i64,
+    clock: WallClock, // the radio layer's (set_clock): over cfg.clock_ok and utc_offset_min when ok
     next_gen_site_ms: i64,
     // calls
     chans: [Chan; CHANNELS],
@@ -1463,10 +1472,15 @@ impl Site {
             let ap = BcAp { chan, tx_hz: rx_hz, rx_hz: tx_hz };
             return Some((h.encode(), DT_MBC_HDR, Some(ap.encode())));
         }
-        if self.cfg.local_time_ms > 0 && self.cfg.clock_ok != 0 && now >= self.next_local_time_ms {
+        let (clock_ok, off) = match self.clock {
+            WallClock { ok: true, utc_offset_min, .. } => (true, i64::from(utc_offset_min)),
+            _ => (self.cfg.clock_ok != 0, i64::from(self.cfg.utc_offset_min)),
+        };
+        if self.cfg.local_time_ms > 0 && clock_ok && now >= self.next_local_time_ms {
             self.next_local_time_ms = now + self.cfg.local_time_ms as i64;
-            let off = self.cfg.utc_offset_min as i64;
-            let t = civil_from_ms(now + off * 60_000);
+            // the time the block goes on the air: on the UTC slot grid, its slot's start exactly
+            let at = if self.clock.ok && self.clock.slot_utc { self.k * 30 } else { now };
+            let t = civil_from_ms(at + off * 60_000);
             let b = Bcast::local_time(reg, bo, sc, &t, Some(off as i32));
             return Some((b.encode(), DT_CSBK, None));
         }
@@ -3544,6 +3558,12 @@ impl Site {
             self.net_private(stream, src, dst);
         }
     }
+    /// The wall clock for Local_Time (tier3.md 3.2), from the radio layer: ok, synced to UTC; utc_offset_min, local
+    /// minus UTC now (daylight saving time included); slot_utc, slot k starts at UTC k * 30 ms (the UTC slot grid).
+    pub fn set_clock(&mut self, ok: bool, utc_offset_min: i16, slot_utc: bool) {
+        self.clock = WallClock { ok, utc_offset_min: utc_offset_min.clamp(-14 * 60, 14 * 60), slot_utc };
+    }
+
     pub fn set_link(&mut self, c: bool) {
         self.link(c);
     }

@@ -78,6 +78,21 @@ static bool (*clock_ready)(void);
 void rdofradio_utc_clock_ready(bool (*ready)(void)) { clock_ready = ready; }
 bool rdofradio_utc_clock_settled(void) { return !clock_ready || clock_ready(); }
 
+#define WALL_ERR_US 500000.0 /* Local_Time counts whole seconds */
+static bool (*wall_good)(double max_err_us);
+void rdofradio_utc_wall_hook(bool (*good)(double max_err_us)) { wall_good = good; }
+
+bool rdofradio_utc_wall_synced(void)
+{
+#ifdef RDOF_SIM
+    const char *e = getenv("RDOF_SIM_CLOCK"); /* tests: "1" synced, "0" not */
+    if (e)
+        return *e == '1';
+#endif
+    double err;
+    return (host_synced(NULL, &err) && err <= WALL_ERR_US) || (wall_good && wall_good(WALL_ERR_US));
+}
+
 static void gate_tick(double now_s)
 {
     double err = NAN;

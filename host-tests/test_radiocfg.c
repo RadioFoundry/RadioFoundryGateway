@@ -62,6 +62,25 @@ int main(void)
         CHECK(parse(example));
     }
 
+    /* time_zone: the local time's zone (a Tier III site's Local_Time), a string under 64 characters; "" the OS's */
+    {
+        char doc[1200];
+        const char *tail = strrchr(example, '}');
+        CHECK(C.time_zone[0] == 0);
+        snprintf(doc, sizeof doc, "%.*s, \"time_zone\": \"CST6CDT,M3.2.0,M11.1.0\"}\n", (int)(tail - example), example);
+        CHECK(parse(doc) && !strcmp(C.time_zone, "CST6CDT,M3.2.0,M11.1.0"));
+        snprintf(doc, sizeof doc, "%.*s, \"time_zone\": -6}\n", (int)(tail - example), example);
+        CHECK(!parse(doc) && strstr(err, "time_zone"));
+        snprintf(doc, sizeof doc, "%.*s, \"time_zone\": \"\"}\n", (int)(tail - example), example);
+        CHECK(!parse(doc) && strstr(err, "time_zone"));
+        char zone[80];
+        memset(zone, 'A', 64);
+        zone[64] = 0;
+        snprintf(doc, sizeof doc, "%.*s, \"time_zone\": \"%s\"}\n", (int)(tail - example), example, zone);
+        CHECK(!parse(doc) && strstr(err, "time_zone"));
+        CHECK(parse(example) && C.time_zone[0] == 0);
+    }
+
     /* the unit's own HBlink peer: none when its path is on MQTT and the HBlink network has a peer a path (the
        monitored frequencies keep theirs); the box's one peer carries it with identity single; its own when its
        path is on the HBlink network */
