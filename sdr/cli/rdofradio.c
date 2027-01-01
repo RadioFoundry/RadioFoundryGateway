@@ -167,8 +167,13 @@
 #ifdef RDOF_TIER3
 #include "rdofradio_t3.h"
 #endif
+/* RDOF_BENCH 0 (a Pluto's SPI flash build): --bench's port answers with an error (bench_none), and the bench's library
+ * is left out at the link */
+#ifndef RDOF_BENCH
+#define RDOF_BENCH 1
+#endif
 /* the bench's site op: a specialized one, in the tier3 build with the full measure op */
-#if defined(RDOF_TIER3) && RDOF_MEAS_FULL
+#if defined(RDOF_TIER3) && RDOF_MEAS_FULL && RDOF_BENCH
 #define RDOF_BENCH_SITE 1
 #else
 #define RDOF_BENCH_SITE 0
@@ -3630,7 +3635,7 @@ static bool owner_pending(double now)
 {
     if (!RP.pending || RP.busy)
         return false;
-    const int wanted = rdof_bl_modem_wanted(BL.bl);
+    const int wanted = RDOF_BENCH ? rdof_bl_modem_wanted(BL.bl) : 0;
     if (wanted > 0) /* the grace counts from the hold's end */
         RP.done_at = now;
     if (now - RP.done_at < OWNER_GRACE_S || wanted < 0) /* not known: asked again next turn */
@@ -4670,7 +4675,7 @@ static void bench_feed(const rdof_cf_t *in, int n, bool fresh, bool filler)
 static void bench_burst_of(const rdof_sdr_rx_t *rx, int c, int ch, int64_t pos0, double base_hz,
                            const rdof_sdr_burst_t *b)
 {
-    if (!BL.bl || !rdof_bl_wants_bursts(BL.bl))
+    if (!RDOF_BENCH || !BL.bl || !rdof_bl_wants_bursts(BL.bl))
         return;
     rdof_bl_burst_t o = {0};
     o.ch = ch;
@@ -4970,6 +4975,13 @@ static bool bl_site(void *ctx, const char *action, const char *req, size_t len, 
         snprintf(out, cap, "%s", why);
         return false;
     }
+#ifndef RDOF_SIM
+    if (st.air_ms > 0) { /* the air MSs are a simulator: the start would refuse them (air_start), over and over */
+        *code = "unsupported";
+        snprintf(out, cap, "air_ms: this rdofradio is built without the simulators (RDOF_SIM)");
+        return false;
+    }
+#endif
     site_path(SITE.path, sizeof SITE.path);
     char tmp[310];
     snprintf(tmp, sizeof tmp, "%s.new", SITE.path);
@@ -5092,10 +5104,73 @@ static int site_after(int argc, char **argv, int rc)
     return 1;
 }
 
+#if !RDOF_BENCH
+#include <netdb.h>
+#include <sys/socket.h>
+
+/* Built without the bench: the port still answers, with the reason, so a client sees more than a refused connection */
+static const char bench_none[] = "{\"error\": \"this rdofradio is built without the bench (a Pluto's SPI flash build): "
+                                 "run the full build\", \"code\": \"unsupported\"}\n";
+
+static void *bench_none_thread(void *arg)
+{
+    const int ls = (int)(intptr_t)arg;
+    for (;;) {
+        const int c = accept(ls, NULL, NULL);
+        if (c < 0) {
+            if (errno == EINTR || errno == ECONNABORTED)
+                continue;
+            return NULL;
+        }
+        (void)!write(c, bench_none, sizeof bench_none - 1);
+        /* read the request to its end before the close: unread data would reset the connection, losing the line */
+        shutdown(c, SHUT_WR);
+        const struct timeval tv = {.tv_sec = 1};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        char b[256];
+        while (read(c, b, sizeof b) > 0) {
+        }
+        close(c);
+    }
+}
+
+static void bench_none_start(void)
+{
+    char port[8];
+    snprintf(port, sizeof port, "%d", bench_port);
+    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE}, *ai = NULL;
+    int ls = -1;
+    if (getaddrinfo(bench_addr, port, &hints, &ai) == 0 && ai) {
+        ls = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        const int one = 1;
+        if (ls >= 0)
+            setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        if (ls >= 0 && (bind(ls, ai->ai_addr, ai->ai_addrlen) || listen(ls, 4)))
+            close(ls), ls = -1;
+    }
+    if (ai)
+        freeaddrinfo(ai);
+    pthread_t th;
+    if (ls < 0 || pthread_create(&th, NULL, bench_none_thread, (void *)(intptr_t)ls)) {
+        fprintf(stderr, "bench: %s:%d: %s\n", bench_addr, bench_port, strerror(errno));
+        if (ls >= 0)
+            close(ls);
+        return;
+    }
+    pthread_detach(th);
+}
+#endif
+
 static void bench_start(void)
 {
     if (bench_port < 0)
         return;
+#if !RDOF_BENCH
+    fprintf(stderr, "bench: this rdofradio is built without the bench (RDOF_BENCH): %s:%d answers each request "
+                    "with an error\n", bench_addr, bench_port);
+    bench_none_start();
+    return;
+#endif
     /* --fpga-chz has no wideband I/Q to keep: a short ring of filler, which counts the samples. An MMDVM modem with
      * no SDR keeps none: its jobs transmit, nothing receives for the bench */
     /* two ports with --fpga-chz: a tune can switch to them, the histories kept for then */
@@ -5227,7 +5302,7 @@ static void bench_start(void)
 
 static void bench_stop(void)
 {
-    if (!BL.bl)
+    if (!RDOF_BENCH || !BL.bl)
         return;
     rdof_bnet_stop(BL.net);
     rdof_bl_free(BL.bl);
@@ -9834,6 +9909,10 @@ static int run(int argc, char **argv)
             if (!rdofradio_t3_standby(&rcfg, &stop)) /* a standby box: not until the active one is gone */
                 return 0;
             if (to.sim_n > 0 || (to.sim_script && to.air_ms <= 0) || to.sim_ext) {
+#ifndef RDOF_SIM
+                fprintf(stderr, "--sim-air: this rdofradio is built without the simulators (RDOF_SIM)\n");
+                return 2;
+#endif
                 const int rc = rdofradio_t3_sim(&rcfg, &to, &stop);
                 return rdofradio_t3_fenced() ? 75 : rc;
             }

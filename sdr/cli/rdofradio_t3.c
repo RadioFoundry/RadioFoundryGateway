@@ -44,7 +44,10 @@
 #include "rdofradio_net.h"
 #include "rdofradio_serial.h"
 #include "rdofradio_simext.h"
-#ifndef RDOF_SIM
+#ifdef RDOF_SIM
+#define T3_SIM 1
+#else
+#define T3_SIM 0 /* --sim-air and --air-ms refused: the MS simulator is left out at the link */
 /* Built without the simulators (RDOF_SIM off): --sim-ext is refused. */
 static bool no_simext(char *err, size_t cap)
 {
@@ -1693,6 +1696,10 @@ static bool air_start(const rdofradio_t3_opts_t *o, char *err, size_t cap)
 {
     if (o->air_ms <= 0 && !o->sim_script)
         return true;
+    if (!T3_SIM) {
+        snprintf(err, cap, "--air-ms: this rdofradio is built without the simulators (RDOF_SIM)");
+        return false;
+    }
     const int64_t t0 = wall_ms();
     if (o->sim_script && (AM.nacts = script_read(o->sim_script, t0, AM.acts, ACTS)) < 0) {
         snprintf(err, cap, "%s: a bad script", o->sim_script);
@@ -1742,6 +1749,8 @@ static bool air_start(const rdofradio_t3_opts_t *o, char *err, size_t cap)
 
 static void air_do(const act_t *a, int64_t now)
 {
+    if (!T3_SIM)
+        return;
     const int i = air_find(a->id);
     if (i < 0) {
         tsay("air MSs: no %u here", (unsigned)a->id);
@@ -1915,7 +1924,7 @@ static bool carrier1_asleep(void);
 
 static void air_in(int64_t k)
 {
-    if (!AM.n || k <= AM.last_k)
+    if (!T3_SIM || !AM.n || k <= AM.last_k)
         return;
     AM.last_k = k;
     if (rdof_t3unit_mc(T.u)->changes != air_cfg_changes)

@@ -171,7 +171,7 @@ if(TARGET rdofradio)
     target_sources(rdofradio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fake_radio.c)
     target_include_directories(rdofradio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(rdofradio PRIVATE RDOF_SIM_SPLIT)
-    if(RDOF_TIER3 AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
+    if(RDOF_TIER3 AND RDOF_SIM AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
         # no RF: a two-carrier site, both carriers on simulated split TX halves, the SDR receiving only
         add_test(NAME rdofradio_e2e_t3_split COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/e2e_t3_split.sh
                  $<TARGET_FILE_DIR:rdofradio>)
@@ -327,9 +327,10 @@ if(RDOF_SANITIZE AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
 endif()
 add_test(NAME rdof_iio_tests COMMAND rdof_iio_tests)
 
-# rdofradio --mmdvm --sim-sdr --bench against fakemodem: the MMDVM + SDR bench end to end, no RF.
+# rdofradio --mmdvm --sim-sdr --bench against fakemodem: the MMDVM + SDR bench end to end, no RF. Each needs the
+# simulators, and all but tx_ring_e2e the bench: none in a build without them (RDOF_SIM, RDOF_BENCH)
 find_package(Python3 COMPONENTS Interpreter QUIET)
-if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
+if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND AND RDOF_SIM AND RDOF_BENCH)
     add_test(NAME mmdvm_bench_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_mmdvm_bench.py
              $<TARGET_FILE:rdofradio> $<TARGET_FILE:fakemodem>)
     set_tests_properties(mmdvm_bench_tests PROPERTIES TIMEOUT 180)
@@ -353,7 +354,7 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(tap_share_e2e PROPERTIES TIMEOUT 120)
     # the site op: a Tier III site the bench asks for runs in place of the settings, then the settings again
-    if(RDOF_SIM AND RDOF_TIER3 AND RDOF_MEAS STREQUAL "full")
+    if(RDOF_TIER3 AND RDOF_MEAS STREQUAL "full")
         add_test(NAME bench_site_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_site.py
                  $<TARGET_FILE:rdofradio>)
         set_tests_properties(bench_site_e2e PROPERTIES TIMEOUT 150)
@@ -379,15 +380,17 @@ if(TARGET rdofradio AND TARGET fakemodem AND Python3_Interpreter_FOUND)
     add_test(NAME measure_ch_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_measure_ch.py
              $<TARGET_FILE:rdofradio>)
     set_tests_properties(measure_ch_e2e PROPERTIES TIMEOUT 120)
-    # the transmit ring after a writer stall, half duplex (--sim-tx-stall): the excess taken out once unkeyed
-    add_test(NAME tx_ring_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx_ring.py
-             $<TARGET_FILE:rdofradio>)
-    set_tests_properties(tx_ring_e2e PROPERTIES TIMEOUT 60)
     # the Pluto's FPGA channelizer (--sim-sdr's block) with a USB radio transmitting: --split-tx, two split
     # repeaters from a --config, --mmdvm; e2e_288k.cu8 heard through the block
     add_test(NAME fpga_usb_tx_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fpga_usb_tx.py
              $<TARGET_FILE:rdofradio> $<TARGET_FILE:fakemodem> ${RDOF_SDR_GEN}/sdr-data/e2e_288k.cu8)
     set_tests_properties(fpga_usb_tx_e2e PROPERTIES TIMEOUT 180)
+endif()
+if(TARGET rdofradio AND Python3_Interpreter_FOUND AND RDOF_SIM)
+    # the transmit ring after a writer stall, half duplex (--sim-tx-stall): the excess taken out once unkeyed
+    add_test(NAME tx_ring_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tx_ring.py
+             $<TARGET_FILE:rdofradio>)
+    set_tests_properties(tx_ring_e2e PROPERTIES TIMEOUT 60)
     # no RF: a composite TSCC on the simulated Pluto (--sim-sdr --fpga-chz --fpga-duc): the lend, and in what it
     # sent (rdofsdr) both slots on the grid, the short LC's P_SYS_Parms for the lend; the lend count from the MQTT
     # status through a broker on this host when there is one

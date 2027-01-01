@@ -469,6 +469,9 @@ shares its parts: the sessions, the burst feed, the I/Q history and the transmit
   daemon's `deadlock`. A wait is reported as the daemon's: `{"state": "queued", "kind", "eta_s", "worst_s",
   "ahead", "blockers"}`, then `{"state": "granted", "kind", "waited_s"}`. `{"note": "text"}` is for the user.
 - At most 8 connections at a time on a board, 32 on rdofradio; one more is answered with `busy` and closed.
+- An rdofradio built without the bench (CMake `RDOF_BENCH` off: a Pluto's SPI flash build) still listens on
+  `--bench`'s port and answers every connection with `{"error": "...", "code": "unsupported"}`, the text saying it
+  has no bench, then closes. It isn't listed by DNS-SD.
 
 ### 14.2 Ops
 
@@ -1931,12 +1934,10 @@ Closing the connection stops the plan after the capture in progress; the receive
 The build: `RDOF_MEAS` (CMake; `full` by default) picks the analyses. `full` has them all (Rust feature `meas_full`).
 `basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). `full`
 also has the specialized ops, which a test bench needs and a user's gateway doesn't: the `p25` signal mode (section
-14.6), `fsk4`'s `air` on a modem and the `site` op (section 14.13). The
-analyses are in `rust/src/meas.rs` (C API `sdr/include/rdof/sdr/meas.h`); the Pluto's image takes `RDOF_PLUTO_MEAS`
-(`tools/pluto/build.sh`, `off` by default): `basic` adds 12 KB of xz and `full` 19 KB. With the simulators out
-(2026-11-30), a `basic` image fits the 605 KiB the Pluto's flash holds, with 2 KB to spare; a `full` one is 5 KB past
-it (a full image there left 68 KB free, and the next write failed), so it runs from RAM. The host test is
-`measure_e2e` (`host-tests/test_measure.py`).
+14.6), `fsk4`'s `air` on a modem and the `site` op (section 14.13). The analyses are in `rust/src/meas.rs` (C API
+`sdr/include/rdof/sdr/meas.h`). The Pluto's SPI flash build has no bench at all (`RDOF_PLUTO_BENCH`: section
+14.1); its full build (`tools/pluto/build.sh full`, run from the SD card or RAM) has the `full` measure op. The host
+test is `measure_e2e` (`host-tests/test_measure.py`).
 
 ### 14.13 Site: a test site in place of the settings
 
@@ -1961,7 +1962,8 @@ rdofradio without them, answers `unsupported`).
 - Fields: `kind` (`t3`, the default; a P25 site is the `tx` op's `p25` mode with `carriers`, section 14.6);
   `carriers`, 1 to 4: `out`, `in` (MHz), `chan` (1 to 4095; the carrier's place by default), `tscc` (the first carrier
   when none says); `cc` (the settings' `defaults.cc`, else 1); `seconds` (1800; 10 to 14400); `air_ms` (0 to 64: the
-  simulated MSs on carrier 1, rdofradio's `--air-ms`), `air_id` (1000001: the first one's ID, the rest follow) and
+  simulated MSs on carrier 1, rdofradio's `--air-ms`; above 0 is `unsupported` in a build without the simulators,
+  `RDOF_SIM`), `air_id` (1000001: the first one's ID, the rest follow) and
   `air_tg` (1: their talkgroup; each registers with it a few seconds in), `air_ambe_hex` (their voice: AMBE+2
   frames of 9 octets in hex, up to 4096, looped through each call; near-silence without it); `tier3`: the app's other settings as
   tier3.md section 4 has them (`system`, `registration`, `services`, `timers`, `tg`, ...; `system` is small, net 5,

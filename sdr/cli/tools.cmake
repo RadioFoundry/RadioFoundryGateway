@@ -174,6 +174,10 @@ if(RDOF_RADIO_DEFS AND NOT WIN32)
     else()
         message(STATUS "rdofradio without the trunked site (RDOF_TIER3 off or no cargo)")
     endif()
+    # RDOF_BENCH: --bench, the bench's line protocol (docs/spec/bench-api.md 14). Off in a Pluto's SPI flash build,
+    # for room
+    option(RDOF_BENCH "rdofradio --bench: the bench's line protocol" ON)
+    target_compile_definitions(rdofradio PRIVATE RDOF_BENCH=$<BOOL:${RDOF_BENCH}>)
     option(RDOF_HOST_WEB "Link the web page server into the host tools (rdofradio --web [ADDR:]PORT)" OFF)
     if(RDOF_HOST_WEB)
         target_link_libraries(rdofradio PRIVATE rdof_hostweb)
@@ -210,12 +214,15 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
                  $<TARGET_FILE_DIR:rdofradio> 47011 ${RDOF_CLI}/../../config/examples)
         set_tests_properties(rdofradio_e2e_ipgw PROPERTIES TIMEOUT 90)
         # no RF, no network: each of config/examples as written, on simulated hardware, its clock, bench and network
-        add_test(NAME rdofradio_e2e_examples COMMAND ${RDOF_PYTHON3} ${RDOF_CLI}/../../host-tests/test_examples.py
-                 $<TARGET_FILE:rdofradio> $<TARGET_FILE:fakemodem> $<TARGET_FILE:fakebm>
-                 ${RDOF_CLI}/../../config/examples)
-        set_tests_properties(rdofradio_e2e_examples PROPERTIES TIMEOUT 300)
+        if(RDOF_SIM AND RDOF_BENCH)
+            add_test(NAME rdofradio_e2e_examples COMMAND ${RDOF_PYTHON3} ${RDOF_CLI}/../../host-tests/test_examples.py
+                     $<TARGET_FILE:rdofradio> $<TARGET_FILE:fakemodem> $<TARGET_FILE:fakebm>
+                     ${RDOF_CLI}/../../config/examples)
+            set_tests_properties(rdofradio_e2e_examples PROPERTIES TIMEOUT 300)
+        endif()
     endif()
-    if(RDOF_TIER3 AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
+    # the Tier III tests' MSs are simulated (--air-ms, --sim-air, sim-hat): none without RDOF_SIM
+    if(RDOF_TIER3 AND RDOF_SIM AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
         # no RF: a Tier III site on a file device with simulated MSs beside the air (--air-ms)
         add_test(NAME rdofradio_e2e_t3_airms COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_airms.sh
                  $<TARGET_FILE_DIR:rdofradio>)
@@ -268,7 +275,7 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         # The sim keeps its slot clock on the wall clock and the test allows no late burst: it runs alone (RUN_SERIAL),
         # as other tests' load makes bursts late. Not on macOS: a GitHub macOS runner falls behind the slot writes
         # (32 of 326 skipped as too late, Null short LCs), where a Linux host skips none
-        if(RDOF_SIM AND NOT APPLE)
+        if(NOT APPLE)
             add_test(NAME rdofradio_e2e_t3_hat COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat.sh
                      $<TARGET_FILE_DIR:rdofradio>)
             set_tests_properties(rdofradio_e2e_t3_hat PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
@@ -291,18 +298,7 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
                 set_tests_properties(rdofradio_e2e_t3_hat_faults PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
             endif()
         endif()
-        # no RF: what the Pluto's build leaves out (the site on a modem alone, the simulated modem) is refused, with why
-        if(NOT RDOF_SIM)
-            set(rdof_t3_hat_off sim)
-        elseif(NOT RDOF_T3_ALONE)
-            set(rdof_t3_hat_off alone)
-        endif()
-        if(rdof_t3_hat_off)
-            add_test(NAME rdofradio_e2e_t3_hat_off COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_off.sh
-                     $<TARGET_FILE_DIR:rdofradio> ${rdof_t3_hat_off})
-            set_tests_properties(rdofradio_e2e_t3_hat_off PROPERTIES TIMEOUT 30)
-        endif()
-        if(RDOF_SIM AND RDOF_T3_ALONE)
+        if(RDOF_T3_ALONE)
             # no RF: a site's modem is tuned with --config's offsets, and those in the --tier3 file draw a warning
             add_test(NAME rdofradio_e2e_t3_hat_offset COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_offset.sh
                      $<TARGET_FILE_DIR:rdofradio>)
@@ -328,7 +324,7 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_t3_parrot COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_parrot.sh
                  $<TARGET_FILE_DIR:rdofradio> 47023)
         set_tests_properties(rdofradio_e2e_t3_parrot PROPERTIES TIMEOUT 60)
-        if(RDOF_SIM AND RDOF_T3_ALONE)
+        if(RDOF_T3_ALONE)
             # no RF: config/examples' Tier III duplex hotspot on BrandMeister, the hat simulated, against fakebm (alone,
             # as e2e_t3_hat)
             add_test(NAME rdofradio_e2e_t3_hat_bm COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_bm.sh
@@ -337,6 +333,19 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         endif()
     endif()
     if(RDOF_TIER3 AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
+        # no RF: what the Pluto's build leaves out (the site on a modem alone, the simulated modem) is refused, with why
+        if(NOT RDOF_SIM)
+            set(rdof_t3_hat_off sim)
+        elseif(NOT RDOF_T3_ALONE)
+            set(rdof_t3_hat_off alone)
+        endif()
+        if(rdof_t3_hat_off)
+            add_test(NAME rdofradio_e2e_t3_hat_off COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_hat_off.sh
+                     $<TARGET_FILE_DIR:rdofradio> ${rdof_t3_hat_off})
+            set_tests_properties(rdofradio_e2e_t3_hat_off PROPERTIES TIMEOUT 30)
+        endif()
+    endif()
+    if(RDOF_TIER3 AND RDOF_SIM AND NOT RDOF_T3_LIB STREQUAL "NOTFOUND")
         # no RF: a site with --state-dir keeps its registrations through a restart
         add_test(NAME rdofradio_e2e_t3_records COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_records.sh
                  $<TARGET_FILE_DIR:rdofradio>)
@@ -354,7 +363,7 @@ if(TARGET rdofradio AND TARGET fakemodem AND UNIX)
         add_test(NAME rdofradio_e2e_mqttnet COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_mqttnet.sh
                  $<TARGET_FILE_DIR:rdofradio> ${MOSQUITTO_BROKER} 18873)
         set_tests_properties(rdofradio_e2e_mqttnet PROPERTIES TIMEOUT 60)
-        if(RDOF_TIER3)
+        if(RDOF_TIER3 AND RDOF_SIM)
             # no RF: a standby pair of Tier III boxes through a crash and a hung broker (tier3.md 6.2)
             add_test(NAME rdofradio_e2e_t3_standby COMMAND sh ${RDOF_CLI}/../../host-tests/e2e_t3_standby.sh
                      $<TARGET_FILE_DIR:rdofradio> ${MOSQUITTO_BROKER} 18874)
