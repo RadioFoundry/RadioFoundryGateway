@@ -1720,12 +1720,12 @@ static bool zone_known(const char *z)
     return access(path, R_OK) == 0;
 }
 
+static bool tz_done;
 static void time_zone_start(void)
 {
-    static bool done;
-    if (done)
+    if (tz_done)
         return;
-    done = true;
+    tz_done = true;
     /* the TZ it was started with, kept across its own restarts (execvp: the bench site and back) */
     const char *os = getenv("RDOF_TZ_OS");
     if (!os) {
@@ -10248,6 +10248,16 @@ static int run(int argc, char **argv)
             fprintf(stderr, "--tier3 %s: %s\n", t3_path,
                     !ok ? err : !t3cfg.tier3 ? "no tier3 app in it" : "the site's carrier is a modem's (--mmdvm PORT)");
             return 2;
+        }
+        if (t3cfg.time_zone[0] && strcmp(t3cfg.time_zone, rcfg.time_zone)) { /* --config's first, as ntp */
+            if (rcfg.time_zone[0]) {
+                fprintf(stderr, "WARNING: --tier3 %s: its time_zone is not used; the --config file's is (%s)\n", t3_path,
+                        rcfg.time_zone);
+            } else { /* still no thread */
+                snprintf(rcfg.time_zone, sizeof rcfg.time_zone, "%s", t3cfg.time_zone);
+                tz_done = false;
+                time_zone_start();
+            }
         }
         if (t3cfg.t.mmdvm_dev[0]) /* the modem is set up from --config's (rdofradio_cfg_radio) */
             fprintf(stderr, "WARNING: --tier3 %s: the \"mmdvm\" settings of device %s (offsets, levels) are not used "

@@ -54,7 +54,12 @@ TZ=$TZS RDOF_TZ_OS="=UTC0" RDOF_SIM_CLOCK=1 "$BIN/rdofradio" --allow-tx --mmdvm 
 sed 's|"time_zone": "[^"]*"|"time_zone": "Nowhere/Town"|' "$D/box.json" > "$D/box3.json"
 RDOF_SIM_CLOCK=1 "$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box3.json" --tier3 "$D/site.json" \
     --seconds 2 > "$D/log5" 2>&1
+# no --config: the --tier3 file's time_zone
+sed 's|"callsign": "N0CALL",|"callsign": "N0CALL", "time_zone": "UTC0",|' "$D/site.json" > "$D/site6.json"
+RDOF_SIM_CLOCK=1 "$BIN/rdofradio" --allow-tx --mmdvm sim-hat --rx 438.5 --tx 438.5 --tier3 "$D/site6.json" \
+    --seconds 2 > "$D/log6" 2>&1
 fail=0
+grep -q "time zone: UTC0 (" "$D/log6" || { echo "FAIL: the --tier3 file's time_zone not taken"; fail=1; }
 grep -q "WARNING: time_zone \"Nowhere/Town\" isn't known here" "$D/log5" ||
     { echo "FAIL: unknown zone not said"; fail=1; }
 grep -q "Local_Time: none: time_zone isn't known here" "$D/log5" ||
@@ -74,5 +79,5 @@ grep -q "air MS 1000001: Local_Time" "$D/log2" && { echo "FAIL: a Local_Time wit
 grep -q "Local_Time: UTC-0[45]:00, from the synced host clock" "$D/log3" ||
     { echo "FAIL: the modem site's Local_Time"; fail=1; }
 [ $fail = 0 ] && echo "a site's Local_Time: all passed" && exit 0
-for f in log log2 log3 log4 log5; do echo "== $f"; grep -i "time\|slot grid\|air MS\|tier3:" "$D/$f" | head -20; done
+for f in log log2 log3 log4 log5 log6; do echo "== $f"; grep -i "time\|slot grid\|air MS\|tier3:" "$D/$f" | head -20; done
 exit 1
