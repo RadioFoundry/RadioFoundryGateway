@@ -4063,7 +4063,10 @@ static int utc_offset_min(time_t t)
 }
 
 /* The wall clock for Local_Time (tier3.md 3.2), once a second: synced to UTC, the local offset now, and carrier 1's
- * slots on the UTC grid (each block then says the time it goes on the air); told when it changes. T.mu held. */
+ * slots on the UTC grid (each block then says the time it goes on the air); told when it changes. On the grid only
+ * while carrier 1's slots start within GRID_NS of it: a grid placed on the host's own time is still steering there
+ * after NTP steps the clock. T.mu held. */
+#define GRID_NS 50000000LL
 static void clock_poll(int64_t now_ms)
 {
     static int64_t next;
@@ -4071,7 +4074,9 @@ static void clock_poll(int64_t now_ms)
     if (now_ms < next && next - now_ms <= 1000) /* or the clock stepped back */
         return;
     next = now_ms + 1000;
-    const bool ok = rdofradio_utc_wall_synced(), grid = !H.on && A.s.placed && A.s.on_grid;
+    const bool ok = rdofradio_utc_wall_synced();
+    const bool grid = !H.on && M && A.s.placed && A.s.on_grid && rdofradio_utc_state(NULL, NULL) == RDOF_GATE_ALIGNED &&
+                      rdofradio_utc_clock_settled() && llabs(M->grid_err_ns) <= GRID_NS;
     const int off = utc_offset_min((time_t)(now_ms / 1000));
     rdof_t3unit_clock(T.u, ok, off, grid);
     if (ok == said && (!ok || (off == said_off && grid == said_grid)))

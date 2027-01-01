@@ -46,7 +46,12 @@ o1=$(off)
 RDOF_SIM_CLOCK=0 sdr log2
 RDOF_SIM_CLOCK=1 "$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box.json" --tier3 "$D/site.json" \
     --seconds 5 > "$D/log3" 2>&1
+# restarted (execvp) from a run with a time_zone, into one without: the zone it first started with, not the last
+sed 's/, "time_zone": "[^"]*"//' "$D/box.json" > "$D/box2.json"
+TZ=$TZS RDOF_TZ_OS="=UTC0" RDOF_SIM_CLOCK=1 "$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box2.json" \
+    --tier3 "$D/site.json" --seconds 2 > "$D/log4" 2>&1
 fail=0
+grep -q "time zone: the OS's (UTC, UTC+0000 now)" "$D/log4" || { echo "FAIL: the first zone not restored"; fail=1; }
 grep -q "time zone: $TZS (E[SD]T, UTC-0[45]00 now)" "$D/log" || { echo "FAIL: time_zone not taken"; fail=1; }
 grep -q "Local_Time: UTC$o0, each at its slot's UTC time\|Local_Time: UTC$o1, each at its slot's UTC time" "$D/log" ||
     { echo "FAIL: the SDR site's Local_Time not on the grid's time, UTC$o0"; fail=1; }
@@ -61,5 +66,5 @@ grep -q "air MS 1000001: Local_Time" "$D/log2" && { echo "FAIL: a Local_Time wit
 grep -q "Local_Time: UTC-0[45]:00, from the synced host clock" "$D/log3" ||
     { echo "FAIL: the modem site's Local_Time"; fail=1; }
 [ $fail = 0 ] && echo "a site's Local_Time: all passed" && exit 0
-for f in log log2 log3; do echo "== $f"; grep -i "time\|slot grid\|air MS\|tier3:" "$D/$f" | head -20; done
+for f in log log2 log3 log4; do echo "== $f"; grep -i "time\|slot grid\|air MS\|tier3:" "$D/$f" | head -20; done
 exit 1

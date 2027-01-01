@@ -1704,8 +1704,21 @@ static bool set_os_clock, clock_on;
  * once, before any thread starts. */
 static void time_zone_start(void)
 {
+    /* the TZ it was started with, kept across its own restarts (execvp: the bench site and back) */
+    const char *os = getenv("RDOF_TZ_OS");
+    if (!os) {
+        const char *tz = getenv("TZ");
+        char v[80];
+        snprintf(v, sizeof v, "%s%s", tz ? "=" : "", tz ? tz : ""); /* "=TZ" set, "" not */
+        setenv("RDOF_TZ_OS", v, 1);
+        os = getenv("RDOF_TZ_OS");
+    }
     if (rcfg.time_zone[0])
         setenv("TZ", rcfg.time_zone, 1);
+    else if (os && os[0] == '=')
+        setenv("TZ", os + 1, 1);
+    else
+        unsetenv("TZ");
     tzset();
     const time_t t = time(NULL);
     struct tm l;
