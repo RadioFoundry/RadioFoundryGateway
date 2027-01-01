@@ -55,8 +55,10 @@ sed 's|"time_zone": "[^"]*"|"time_zone": "Nowhere/Town"|' "$D/box.json" > "$D/bo
 RDOF_SIM_CLOCK=1 "$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box3.json" --tier3 "$D/site.json" \
     --seconds 2 > "$D/log5" 2>&1
 fail=0
-grep -q "WARNING: time_zone \"Nowhere/Town\" isn't known here" "$D/log5" || { echo "FAIL: unknown zone not said"; fail=1; }
-grep -q "Local_Time: none: time_zone isn't known here" "$D/log5" || { echo "FAIL: Local_Time with an unknown zone"; fail=1; }
+grep -q "WARNING: time_zone \"Nowhere/Town\" isn't known here" "$D/log5" ||
+    { echo "FAIL: unknown zone not said"; fail=1; }
+grep -q "Local_Time: none: time_zone isn't known here" "$D/log5" ||
+    { echo "FAIL: Local_Time with an unknown zone"; fail=1; }
 grep -q "time zone: the OS's (UTC, UTC+0000 now)" "$D/log4" || { echo "FAIL: the first zone not restored"; fail=1; }
 grep -q "time zone: $TZS (E[SD]T, UTC-0[45]00 now)" "$D/log" || { echo "FAIL: time_zone not taken"; fail=1; }
 grep -q "Local_Time: UTC$o0, each at its slot's UTC time\|Local_Time: UTC$o1, each at its slot's UTC time" "$D/log" ||
