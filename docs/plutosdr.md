@@ -28,7 +28,7 @@ it.
 Or build them, on an x86_64 machine with Docker:
 
 ```sh
-tools/pluto/build.sh          # the flash build
+tools/pluto/build.sh          # the SPI flash build (spi-flash)
 tools/pluto/build.sh full     # the full build
 ```
 

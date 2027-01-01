@@ -1620,7 +1620,7 @@ PlutoSDR's firmware has libiio and libad9361, so a build for its ARM runs on a s
 (on ADI's firmware) with nothing installed. `ip:192.168.2.1` or `usb:` reach a Pluto from a host. Setting one up
 step by step: [plutosdr.md](plutosdr.md).
 
-**Build:** `tools/pluto/build.sh [flash|full]` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older
+**Build:** `tools/pluto/build.sh [spi-flash|full]` (an x86_64 host with Docker) builds in Debian 9, whose glibc is older
 than the firmware's, against ADI's v0.38 sysroot. The programs need only libiio, libad9361 and libc. Two builds, each
 with its installer (below); each GitHub release has both bundles:
 

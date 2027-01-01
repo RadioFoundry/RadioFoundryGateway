@@ -8,7 +8,7 @@
 # else), and libmosquitto 2.1 (EPL-2.0 / EDL-1.0) built here and linked in statically, without TLS (the firmware has
 # no OpenSSL), with the cJSON its build needs (MIT). With pffft, the web page, MQTT, no SoapySDR.
 #
-#   tools/pluto/build.sh [flash|full]     on an x86_64 host with Docker; output in build/pluto/
+#   tools/pluto/build.sh [spi-flash|full]     on an x86_64 host with Docker; output in build/pluto/
 #
 # Two builds, each with its own install bundle (tools/pluto/bundle/README.md):
 # - flash (the default): fits the Pluto's settings flash. The repeater, the transceiver and the trunked site, with the
@@ -31,11 +31,11 @@
 # - RDOF_PLUTO_LANGS: the web page's languages besides English (all, or codes: "zh es"; docs/translating.md).
 # The bench is most of the difference: rdofradio.xz 671 KB with it and the simulators, 531 KB without either.
 set -euo pipefail
-KIND=${1:-flash}
+KIND=${1:-spi-flash}
 case $KIND in
-flash) SFX= DEF_ON=OFF DEF_MEAS=off DEF_LANGS=none ;;
+spi-flash) SFX= DEF_ON=OFF DEF_MEAS=off DEF_LANGS=none ;;
 full) SFX=-full DEF_ON=ON DEF_MEAS=full DEF_LANGS=all ;;
-*) echo "usage: $0 [flash|full]" >&2; exit 2 ;;
+*) echo "usage: $0 [spi-flash|full]" >&2; exit 2 ;;
 esac
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$ROOT/build/pluto
@@ -155,10 +155,10 @@ xz --check=crc32 --lzma2=preset=9e,lc=3,lp=1,pb=1 -c "$BIN/rdofradio" > "$OUT/$B
 # image; a 632,560 B one left 68 KB and the install failed half-done). full: the SD card's RDOF partition (4 MiB at
 # least) holds the new image beside the old while an update writes it. RDOF_PLUTO_MAX_XZ for a build that only runs
 # from RAM
-MAX=${RDOF_PLUTO_MAX_XZ:-$([ $KIND = flash ] && echo 619520 || echo 1800000)}
+MAX=${RDOF_PLUTO_MAX_XZ:-$([ $KIND = spi-flash ] && echo 619520 || echo 1800000)}
 XZ=$(wc -c < "$OUT/$B/rdofradio.xz")
 if [ "$XZ" -gt "$MAX" ]; then
-    echo "rdofradio.xz is $XZ bytes, over $MAX: too big for the Pluto's $([ $KIND = flash ] && echo flash || echo "SD card partition")" >&2
+    echo "rdofradio.xz is $XZ bytes, over $MAX: too big for the Pluto's $([ $KIND = spi-flash ] && echo flash || echo "SD card partition")" >&2
     exit 1
 fi
 echo "$VERSION" > "$OUT/$B/VERSION"
