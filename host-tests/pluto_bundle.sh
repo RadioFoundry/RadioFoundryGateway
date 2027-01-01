@@ -60,7 +60,7 @@ is() { # place $2 holds program $3 with sequence number $4
     [ "$(cat $P/seq 2> /dev/null)" = "$4" ] || no "$1: $2's sequence number $(cat $P/seq 2> /dev/null), not $4"
 }
 
-for p in A B C; do prog $p; done
+for p in A B C D; do prog $p; done
 
 # the newer runs: the SD card's
 fresh newer; have A flash 1; have B sd 2; stop 1; run; ran newer B
@@ -99,13 +99,18 @@ fresh ramold; have A flash 3; have B sd 1; have C ram 2; stop 1; run; ran ramold
 fresh ramsd; have A flash 1; have B sd 3; have C ram 2; stop 1; run; ran ramsd B
 # RAM gone (a reboot) with nothing in the flash: run.sh stops
 fresh ramboot; run 1000 $R/nosd; ran ramboot ""
-# an update that fits nowhere, while RAM's runs: in RAM; the flash keeps its own
+# an update while RAM's runs: in RAM; the flash keeps its own
 fresh ramota; have A flash 1; have B ram 2; ota 1 C; stop 2; run 0 $R/nosd; ran ramota "B C"
 is ramota ram C 3; is ramota flash A 1
 grep -q "until the next reboot" $R/tmp/rdof/log || no "ramota: not in the log"
-# one that fits the flash goes there, numbered past RAM's, and runs
+# one that would fit the flash, or the SD card: in RAM all the same, the flash's and the card's untouched
 fresh ramfits; have A flash 1; have B ram 2; ota 1 C; stop 2; run 1000 $R/nosd; ran ramfits "B C"
-is ramfits flash C 3; is ramfits ram B 2
+is ramfits ram C 3; is ramfits flash A 1
+fresh ramsdota; have A flash 1; have B sd 2; have C ram 3; ota 1 D; stop 2; run 0 $R/sd; ran ramsdota "C D"
+is ramsdota ram D 4; is ramsdota sd B 2; is ramsdota flash A 1
+# and it ends in error at once: RAM's goes back, the flash's is still there for the next reboot
+fresh ramfitsroll; have A flash 1; have B ram 2; ota 1 C; act 2 "RC=1"; stop 3; run 1000 $R/nosd
+ran ramfitsroll "B C B"; is ramfitsroll ram B 3; is ramfitsroll flash A 1
 # the update in RAM ends in error at once: the one before goes back there
 fresh ramroll; have A flash 1; have B ram 2; ota 1 C; act 2 "RC=1"; stop 3; run 0 $R/nosd; ran ramroll "B C B"
 is ramroll ram B 3

@@ -1962,7 +1962,8 @@ rdofradio without them, answers `unsupported`).
 - Fields: `kind` (`t3`, the default; a P25 site is the `tx` op's `p25` mode with `carriers`, section 14.6);
   `carriers`, 1 to 4: `out`, `in` (MHz), `chan` (1 to 4095; the carrier's place by default), `tscc` (the first carrier
   when none says); `cc` (the settings' `defaults.cc`, else 1); `seconds` (1800; 10 to 14400); `air_ms` (0 to 64: the
-  simulated MSs on carrier 1, rdofradio's `--air-ms`), `air_id` (1000001: the first one's ID, the rest follow) and
+  simulated MSs on carrier 1, rdofradio's `--air-ms`; above 0 is `unsupported` in a build without the simulators,
+  `RDOF_SIM`), `air_id` (1000001: the first one's ID, the rest follow) and
   `air_tg` (1: their talkgroup; each registers with it a few seconds in), `air_ambe_hex` (their voice: AMBE+2
   frames of 9 octets in hex, up to 4096, looped through each call; near-silence without it); `tier3`: the app's other settings as
   tier3.md section 4 has them (`system`, `registration`, `services`, `timers`, `tg`, ...; `system` is small, net 5,

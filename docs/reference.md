@@ -1695,7 +1695,7 @@ starts `rdofradio` again 5 s after it exits.
   until a genuine card goes in. Bulk reads of that card while rdofradio ran rebooted the Pluto twice.
 - **RAM:** `install.sh --ram` puts the program in `/tmp/rdof/ram`: it runs until the next reboot, which starts the
   one installed in the flash or on the SD card (the newest by sequence number). The settings and `run.sh` still go
-  in the flash. An update from the page while it runs from RAM goes in RAM when it fits neither the flash nor a card.
+  in the flash. An update from the page while it runs from RAM goes in RAM too, the flash's and the card's untouched.
   The way to run the full build on a Pluto with no SD card.
 - **Size:** the flash (`mtd2`, jffs2, 896 KB) holds the program and the settings, about 690 KB of program at most.
   The bundle's program is xz (`xz -9e --check=crc32`, `lc=3,lp=1,pb=1` for Thumb-2; no BCJ filter, which busybox's

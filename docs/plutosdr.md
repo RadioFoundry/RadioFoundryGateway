@@ -107,7 +107,7 @@ tar -xzf rdof-pluto-full-bundle-VERSION.tar.gz && cd rdof-pluto-full-bundle-VERS
 - The settings, the flags and `run.sh` go in the flash as for any install, so a reboot starts the program installed
   in the flash or on the SD card, with the same settings. With none installed, nothing starts until the next install.
 - The program in the flash or on the SD card isn't touched. Run `./install.sh --ram` again after each reboot.
-- An update from the page while it runs from RAM stays in RAM when it fits neither the flash nor a card (section 5).
+- An update from the page while it runs from RAM goes in RAM too (section 5).
 - `--ram` works with the SPI flash bundle too: a way to try a version without replacing the one installed.
 
 - `my.json` is a settings file with an `iio` device ([settings.md](settings.md); start from `config.example.json` or
@@ -149,8 +149,9 @@ runs anyway.
 - `run.sh` checks the new one runs, puts it in flash in place of the old, and puts the old one back if the new one
   fails within 30 s.
 - A program too big for the flash goes on the SD card, on a partition `install.sh` makes once after the boot
-  partition: [the bundle's README](../tools/pluto/bundle/README.md). Running from RAM (`install.sh --ram`), an
-  update that fits neither stays in RAM until the next reboot.
+  partition: [the bundle's README](../tools/pluto/bundle/README.md).
+- Running from RAM (`install.sh --ram`), an update goes in RAM too, until the next reboot; the programs in the flash
+  and on the SD card aren't touched.
 - `./install.sh` with no options upgrades too: it keeps the settings and flags, and also updates `run.sh` and
   `VERSION`. An update from the page doesn't.
 - `./install.sh --uninstall` removes it.

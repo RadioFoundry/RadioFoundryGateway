@@ -88,8 +88,9 @@ The page's Firmware update (Logs & maintenance), or `curl --data-binary @rdofrad
 sends a new `rdofradio`: the bundle's `rdofradio.xz`, `rdofradio` gzipped, or an uncompressed ELF for the Pluto's ARM.
 
 - `rdofradio` stops; `run.sh` checks that the new one unpacks and runs, puts it in flash in place of the old one (or
-  on the SD card's `RDOF` partition when it doesn't fit there, leaving the flash's as it was; or, when the one
-  running came from RAM, in RAM) and starts it.
+  on the SD card's `RDOF` partition when it doesn't fit there, leaving the flash's as it was) and starts it.
+- When the one running came from RAM (`--ram`), the new one goes in RAM too, and the flash's and the card's stay as
+  they are for the next reboot.
 - The flash has no room for both, so the old one stays in RAM until the next boot: if the new one ends in error within
   30 s of its first start, the old one goes back where the new one went.
 - `install.sh` updates `run.sh` and `VERSION` too; an update from the page doesn't (the page shows the program's own

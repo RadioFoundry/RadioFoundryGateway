@@ -4975,6 +4975,13 @@ static bool bl_site(void *ctx, const char *action, const char *req, size_t len, 
         snprintf(out, cap, "%s", why);
         return false;
     }
+#ifndef RDOF_SIM
+    if (st.air_ms > 0) { /* the air MSs are a simulator: the start would refuse them (air_start), over and over */
+        *code = "unsupported";
+        snprintf(out, cap, "air_ms: this rdofradio is built without the simulators (RDOF_SIM)");
+        return false;
+    }
+#endif
     site_path(SITE.path, sizeof SITE.path);
     char tmp[310];
     snprintf(tmp, sizeof tmp, "%s.new", SITE.path);

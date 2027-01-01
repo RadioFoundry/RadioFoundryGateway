@@ -13,8 +13,8 @@
 # one in /tmp/rdof/ram instead, which a reboot clears. Each place has a sequence number (seq beside the image): the
 # newest image runs, the others are the fallbacks when it won't unpack.
 # The web page's update (POST /api/ota) leaves the new program in /tmp/rdof/rdofradio.ota (xz, gzip, or an ELF) and
-# rdofradio stops: it's checked, put in the flash if it fits there, else on the SD card, else in RAM when the one
-# running came from RAM, and started. The flash has no room for two (about 900 KB in all), so the one it replaces
+# rdofradio stops: it's checked, put in the flash if it fits there, else on the SD card (in RAM when the one running
+# came from RAM), and started. The flash has no room for two (about 900 KB in all), so the one it replaces
 # stays in RAM until the next boot: a new one that ends in error within 30 s of its first start is put back where the
 # new one went.
 # RDOF_RUN_ROOT, RDOF_RUN_SD, RDOF_RUN_ROOM_KB and RDOF_RUN_PAUSE are for the host test (host-tests/pluto_bundle.sh).
@@ -149,13 +149,14 @@ take_update() {
         cp $P $T/prev.${P##*.}
         F=$(img_in $D) && cp $F $T/flash.${F##*.}
         W=
-        if fits $N && put $N $D $Q; then W=$D
+        # the one running came from RAM (install.sh --ram): the update stays in RAM, and the flash's and the card's
+        # programs are what a reboot starts, untouched (a rollback from the flash would put RAM's there, or nothing)
+        if [ "${P%/*}" = $M ]; then put $N $M $Q && W=$M
+        elif fits $N && put $N $D $Q; then W=$D
         else
             F=$(ls $T/flash.xz $T/flash.gz 2> /dev/null | head -n 1)
             [ -n "$F" ] && ! img_in $D > /dev/null && put $F $D $(seq_of $D)
             sd_ok && put $N $S/rdof $Q && W=$S/rdof
-            # neither, while the one running came from RAM (install.sh --ram): in RAM too
-            [ -z "$W" ] && [ "${P%/*}" = $M ] && put $N $M $Q && W=$M
         fi
         rm -f $T/flash.gz $T/flash.xz
         if [ -n "$W" ]; then

@@ -265,7 +265,6 @@ else
     [ -x $D/run.sh ] && [ -f $D/config.json ] && start
     exit 1
 fi
-rm -f $D/rdofradio.gz # from before the bundle used xz: no room for both
 if ! put rdofradio.xz $TO $Q; then
     echo "writing the program to $TO failed" >&2
     exit 1
