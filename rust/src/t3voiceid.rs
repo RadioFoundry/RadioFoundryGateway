@@ -118,6 +118,8 @@ struct CarrierId {
     start_k: i64,
     end_k: i64,
     last_k: i64,  // the last ID's start
+    prev_k: i64,  // and the one before, with prev_none: the last again if it wasn't all sent (vid_again)
+    prev_none: bool,
     due_k: i64,   // the first free slot from here takes the ID
     keyed_k: i64, // the last slot the radio layer sent (vid_sent)
 }
@@ -152,6 +154,8 @@ impl Site {
             && v.known
             && v.sent
             && self.k >= v.due_k
+            && self.vid_keyed(ch / 2)
+            && !self.about_to_hibernate()
             && !self.vid.car.iter().any(|v| v.on)
             && !self.emergency_waits()
     }
@@ -164,6 +168,7 @@ impl Site {
         v.on = false;
         v.due_k = next;
         if op == VID_END {
+            (v.prev_k, v.prev_none) = (v.last_k, v.none_yet);
             (v.sent, v.late, v.last_k, v.none_yet) = (false, false, v.start_k, false);
             v.covered = v.pre;
         }
@@ -178,6 +183,7 @@ impl Site {
     pub fn vid_again(&mut self, ch: usize) {
         if let Some(v) = self.vid.car.get_mut(ch / 2) {
             (v.sent, v.retry, v.covered) = (true, true, false);
+            (v.last_k, v.none_yet) = (v.prev_k, v.prev_none); // not an ID
             v.due_k = self.k + RETRY_K;
         }
     }
@@ -235,7 +241,9 @@ impl Site {
             }
         }
         // one at a time, the one due first
-        if self.vid_on() && !self.vid.car.iter().any(|v| v.on) && !self.emergency_waits() {
+        // not while the TSCC's notices go: it would sleep in the middle (an owed one went before them)
+        let waits = self.emergency_waits() || self.about_to_hibernate();
+        if self.vid_on() && !self.vid.car.iter().any(|v| v.on) && !waits {
             let first = (0..CARRIERS)
                 .filter(|&c| self.vid.car[c].known && self.vid.car[c].sent && k >= self.vid.car[c].due_k)
                 .filter(|&c| self.vid_keyed(c))

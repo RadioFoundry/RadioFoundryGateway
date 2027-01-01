@@ -70,9 +70,10 @@ impl DxGrant {
 }
 
 impl Site {
-    /// A carrier with both slots free (so not the TSCC's): its first channel.
+    /// A carrier with both slots free (so not the TSCC's), neither kept for a voice CW ID: its first channel.
     fn free_carrier(&self) -> Option<usize> {
-        (0..CHANNELS).step_by(2).find(|&i| self.chans[i].r#use == USE_IDLE && self.chans[i + 1].r#use == USE_IDLE)
+        let free = |i: usize| self.chans[i].r#use == USE_IDLE && !self.vid_holds(i);
+        (0..CHANNELS).step_by(2).find(|&i| free(i) && free(i + 1))
     }
 
     /// C_RAND, Service_Kind 1010b (6.6.9.1).

@@ -51,6 +51,7 @@ run site.json script 32 log &
 run site2.json script2 40 log2 &
 RDOF_SIM_HAT="restart=10" run site.json script3 36 log3 &
 RDOF_SIM_HAT="cwlost=2" run site3.json none 24 log4 &
+RDOF_SIM_HAT="cwlost=2,cwlostn=2" run site3.json none 18 log10 &
 RDOF_SIM_HAT="offtune=1,idletag=2" run site.json script 32 log5 &
 run site4.json none 20 log6 &
 run site5.json none 20 log7 &
@@ -94,6 +95,10 @@ check log4 "tier3: CW ID: the modem didn't key for it; again in" "an ID lost"
 sed -n "/the modem didn't key for it/,\$p" "$D/log4" > "$D/after"
 grep -q "tier3: CW ID N0CALL" "$D/after" && ! grep -q "keying, the TSCC awake" "$D/after" ||
     { echo "FAIL (log4): the lost ID not tried again while asleep"; fail=1; }
+# the ID at the sleep and its retry lost: the next waits the whole period (past the run's end), not sent again at once
+check log10 "tier3: CW ID: the modem didn't key for it$" "the retry lost too"
+sed -n "/the modem didn't key for it\$/,\$p" "$D/log10" | grep -q "tier3: CW ID N0CALL\|the CW ID: paused" &&
+    { echo "FAIL (log10): an ID again at once after the retry failed"; fail=1; }
 # the sleep ends a transmission: with the last ID 2 s old, the next goes as the TSCC sleeps, then none while asleep;
 # with it newer than 10 s, it covers the sleep: none at the sleep, nor at 12 s while asleep
 sed -n '/unkeyed, the TSCC hibernates/,$p' "$D/log6" > "$D/after6"
@@ -110,4 +115,4 @@ for l in log8 log9; do
         { echo "FAIL ($l): not one voice ID before the sleep and the modem unkeyed after"; fail=1; }
 done
 [ $fail = 0 ] && echo "hibernating TSCC on a modem: all passed" ||
-    { for l in log log2 log3 log4 log5 log6 log7 log8 log9; do echo "== $l"; grep "air MS 100000[12]: \|TSCC\|carrier 1 (modem): [a-z]\|CW ID\|voice ID\|exited" "$D/$l" | head -40; done; exit 1; }
+    { for l in log log2 log3 log4 log5 log6 log7 log8 log9 log10; do echo "== $l"; grep "air MS 100000[12]: \|TSCC\|carrier 1 (modem): [a-z]\|CW ID\|voice ID\|exited" "$D/$l" | head -40; done; exit 1; }

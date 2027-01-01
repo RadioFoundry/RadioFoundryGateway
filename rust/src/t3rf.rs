@@ -534,6 +534,11 @@ pub(crate) fn id_push(t: &mut T3rf, ch: c_int, control: u8, b: &Burst) -> bool {
     }
 }
 
+/// Whether channel ch is open for a call.
+pub(crate) fn is_open(t: &T3rf, ch: c_int) -> bool {
+    is_payload(t, ch) && t.ch[ch as usize].open
+}
+
 /// Bursts still to go out on channel ch.
 pub(crate) fn queued(t: &T3rf, ch: c_int) -> c_int {
     t.ch[ch as usize].qn

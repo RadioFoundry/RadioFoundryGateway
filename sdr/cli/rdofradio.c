@@ -8994,6 +8994,7 @@ static bool hat_modem_up(void)
 #define HAT_CW_RETRY_S 30.0 /* an ID that didn't go out: tried again this much later, once a period */
 static double hat_last_id = -INFINITY;
 static bool hat_cw_retry; /* the ID now due is that retry */
+static bool hat_cw_failed; /* the retry failed too: the next waits the whole period, not taken as sent at a sleep */
 
 static bool hat_cw_done(double t0)
 {
@@ -9024,7 +9025,7 @@ static void hat_cwid(double now)
         return;
     /* the TSCC gone to sleep ends a transmission: its ID goes now if the last is cwid_sleep_s old, and a newer one
        covers it (a retry waits its time) */
-    const bool end = !hat_cw_retry && rdofradio_t3_hat_ended();
+    const bool end = !hat_cw_retry && !hat_cw_failed && rdofradio_t3_hat_ended();
     if (end && age < t->cwid_sleep_s) {
         rdofradio_t3_hat_id_sent();
         return;
@@ -9037,9 +9038,9 @@ static void hat_cwid(double now)
     bool ok = rdof_modem_dmr_start(&R.client, false) && mm_unkey();
     const double sent = now_s();
     if (ok && rdof_modem_send_cwid_unacked(&R.client, t->cwid) && hat_cw_done(sent))
-        say("tier3: CW ID %s\n", t->cwid), hat_cw_retry = false, rdofradio_t3_hat_id_sent();
+        say("tier3: CW ID %s\n", t->cwid), hat_cw_retry = hat_cw_failed = false, rdofradio_t3_hat_id_sent();
     else if (retry) /* the second in a row: the usual period on, so a modem that never sends doesn't pause the site */
-        say("tier3: CW ID: %s\n", R.client.error), hat_cw_retry = false;
+        say("tier3: CW ID: %s\n", R.client.error), hat_cw_retry = false, hat_cw_failed = true;
     else {
         const double wait = t->cwid_every_s - t->cwid_early_s;
         hat_last_id = now - wait + fmin(HAT_CW_RETRY_S, wait); /* not sent: again soon, not a whole period on */

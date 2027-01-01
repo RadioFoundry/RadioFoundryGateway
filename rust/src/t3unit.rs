@@ -1607,7 +1607,9 @@ unsafe fn vid_event(u: *mut Unit, e: &Event) {
     }
     (*v).on = false;
     let whole = (*v).pos == (*v).n && crate::t3rf::queued(&*rf(u), (*v).ch) == 0;
-    rdof_t3rf_close(rf(u), (*v).ch);
+    if !crate::t3rf::is_open(&*rf(u), (*v).ch) {
+        rdof_t3rf_close(rf(u), (*v).ch); // the ID's still: a call opened on it has it now
+    }
     if e.op == t3::VID_END && !whole {
         (*(*u).site).vid_again(usize::from(e.ch));
     }
@@ -1749,8 +1751,8 @@ pub unsafe extern "C" fn rdof_t3unit_carrier_sent(u: *mut Unit, c: c_int) {
 /// stop for a while (a CW ID, tier3-hat.md 3.9) without cutting anything.
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_quiet(u: *const Unit) -> bool {
-    if u.is_null() || (*u).dl.on {
-        return false;
+    if u.is_null() || (*u).dl.on || (*u).vid.on {
+        return false; // a voice CW ID on the air is sent whole
     }
     let mut s = Status::default();
     t3::rdof_t3_status((*u).site, &mut s);

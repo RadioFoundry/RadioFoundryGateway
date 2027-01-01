@@ -1532,8 +1532,13 @@ static void test_voice_id(void)
     for (int64_t end_ = k + (msec) / 30; k < end_; k++)                                                            \
     rdof_t3sim_slot(&sim, k, T0 + k * 30)
     const uint32_t tscc0 = rdof_t3unit_rf(u)->tscc_sent;
-    RUN(20000);
+    int busy = 0; /* slots not quiet, with no calls: the ID's (a pause for a job or a CW ID would cut it) */
+    for (int i = 0; i < 20000 / 30; i++) {
+        RUN(30);
+        busy += !rdof_t3unit_quiet(u);
+    }
     CHECK(V[0].ids == 1 && !strcmp(V[0].text, "Q4ABC/R"), "the TSCC's carrier: %d, %s", V[0].ids, V[0].text);
+    CHECK(busy >= 100, "not quiet while the ID is on (%d slots)", busy);
     CHECK(V[0].src == 312345 && V[0].dst == 9999999, "from %u to %u", V[0].src, V[0].dst);
     CHECK(V[1].ids == 0, "carrier 2 has sent nothing: no ID");
     CHECK(rdof_t3unit_rf(u)->tscc_sent - tscc0 >= 20000 / 60 - 2, "the TSCC never stopped (%u)",
