@@ -1700,6 +1700,61 @@ static void net_close(void)
 static const char *clock_state;
 static bool set_os_clock, clock_on;
 
+/* time_zone (config-v3 §2): the local time's zone (a Tier III site's Local_Time, tier3.md 3.2), else the OS's. Set
+ * once, before any thread starts. */
+static bool zone_known(const char *z)
+{
+    if (*z == ':')
+        z++;
+    if (*z == '<') /* POSIX, a quoted name: "<+0530>-5:30" */
+        return strchr(z, '>') != NULL;
+    const size_t n = strspn(z, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+    if (n >= 3 && (z[n] == '+' || z[n] == '-' || (z[n] >= '0' && z[n] <= '9'))) /* POSIX: "CST6CDT,..." */
+        return true;
+    if (!strcmp(z, "UTC") || !strcmp(z, "GMT"))
+        return true;
+    char path[320];
+    const char *dir = getenv("TZDIR");
+    snprintf(path, sizeof path, "%s%s%s", *z == '/' ? "" : dir && *dir ? dir : "/usr/share/zoneinfo",
+             *z == '/' ? "" : "/", z);
+    return access(path, R_OK) == 0;
+}
+
+static bool tz_done;
+static void time_zone_start(void)
+{
+    if (tz_done)
+        return;
+    tz_done = true;
+    /* the TZ it was started with, kept across its own restarts (execvp: the bench site and back) */
+    const char *os = getenv("RDOF_TZ_OS");
+    if (!os) {
+        const char *tz = getenv("TZ");
+        char v[80];
+        snprintf(v, sizeof v, "%s%s", tz ? "=" : "", tz ? tz : ""); /* "=TZ" set, "" not */
+        setenv("RDOF_TZ_OS", v, 1);
+        os = getenv("RDOF_TZ_OS");
+    }
+    if (rcfg.time_zone[0])
+        setenv("TZ", rcfg.time_zone, 1);
+    else if (os && os[0] == '=')
+        setenv("TZ", os + 1, 1);
+    else
+        unsetenv("TZ");
+    tzset();
+    const time_t t = time(NULL);
+    struct tm l;
+    char now[48] = "";
+    if (localtime_r(&t, &l))
+        strftime(now, sizeof now, "%Z, UTC%z", &l);
+    fprintf(stderr, "time zone: %s (%s now)\n", rcfg.time_zone[0] ? rcfg.time_zone : "the OS's", now);
+    if (rcfg.time_zone[0] && !zone_known(rcfg.time_zone)) { /* the C library takes it as UTC: not a local time */
+        fprintf(stderr, "WARNING: time_zone \"%s\" isn't known here (no zone file; a POSIX TZ string such as "
+                        "\"CST6CDT,M3.2.0,M11.1.0\" always is): no Local_Time\n", rcfg.time_zone);
+        rdofradio_utc_zone_unknown();
+    }
+}
+
 #ifdef RDOF_NETCLOCK
 #ifdef RDOF_HOST_WEB
 static const char *clk_source(void) { return netclock_source_name(netclock_posix_source()); }
@@ -1709,6 +1764,23 @@ static size_t clk_settings(char *out, size_t cap)
 {
     const int n = snprintf(out, cap, "{\"servers\":\"%s\",\"poll_s\":%u}", rcfg.ntp_servers, rcfg.ntp_poll_s);
     return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1;
+}
+#endif
+
+#ifdef RDOF_TIER3
+/* the slot grid waits for netclock's first fix when netclock sets the OS clock; Local_Time for it to half a second
+ * (rdofradio_utc.h) */
+static bool clock_ready(void) { return netclock_posix_synced(); }
+static bool clock_good(double max_err_us)
+{
+    double err = NAN;
+    if (!netclock_posix_quality(NULL, &err) || !(err <= max_err_us))
+        return false;
+    /* and the OS clock follows it: setting it fails without root, and netclock then only logs it */
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    const int64_t os = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    return fabs((double)(netclock_posix_now_ns() - os)) / 1e3 + err <= max_err_us;
 }
 #endif
 
@@ -1724,6 +1796,10 @@ static void clock_start(void)
         return;
     }
     clock_on = true;
+#ifdef RDOF_TIER3
+    if (set_os_clock)
+        rdofradio_utc_wall_hook(clock_good);
+#endif
 #ifdef RDOF_HOST_WEB
     static const rdof_hostweb_clock_t hc = {clk_source, clk_json, clk_set, clk_settings};
     rdof_hostweb_clock(&hc);
@@ -1731,11 +1807,6 @@ static void clock_start(void)
     fprintf(stderr, "clock: netclock from %s%s\n", rcfg.ntp_servers[0] ? rcfg.ntp_servers : "the browser only",
             set_os_clock ? ", setting the OS clock" : "");
 }
-
-#ifdef RDOF_TIER3
-/* the slot grid waits for netclock's first fix when netclock sets the OS clock (rdofradio_utc.h) */
-static bool clock_ready(void) { return netclock_posix_synced(); }
-#endif
 
 static void clock_stop(void)
 {
@@ -9884,6 +9955,7 @@ static int run(int argc, char **argv)
             snprintf(why, sizeof why, "%s: %s", config_path, err);
             return hold(argc, argv, why);
         }
+        time_zone_start(); /* before any thread, and before the Tier III paths that return below */
 #ifdef RDOF_HOST_WEB
         rdof_hostweb_hosts(rcfg.web_hosts);
 #endif
@@ -10161,6 +10233,7 @@ static int run(int argc, char **argv)
         rcfg.parrot = R.parrot ? R.parrot->id : 0;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    time_zone_start(); /* before any thread: setenv isn't safe beside a getenv or localtime_r */
     if (t3_path) {
 #ifdef RDOF_TIER3
         size_t len;
@@ -10175,6 +10248,16 @@ static int run(int argc, char **argv)
             fprintf(stderr, "--tier3 %s: %s\n", t3_path,
                     !ok ? err : !t3cfg.tier3 ? "no tier3 app in it" : "the site's carrier is a modem's (--mmdvm PORT)");
             return 2;
+        }
+        if (t3cfg.time_zone[0] && strcmp(t3cfg.time_zone, rcfg.time_zone)) { /* --config's first, as ntp */
+            if (rcfg.time_zone[0]) {
+                fprintf(stderr, "WARNING: --tier3 %s: its time_zone is not used; the --config file's is (%s)\n",
+                        t3_path, rcfg.time_zone);
+            } else { /* still no thread */
+                snprintf(rcfg.time_zone, sizeof rcfg.time_zone, "%s", t3cfg.time_zone);
+                tz_done = false;
+                time_zone_start();
+            }
         }
         if (t3cfg.t.mmdvm_dev[0]) /* the modem is set up from --config's (rdofradio_cfg_radio) */
             fprintf(stderr, "WARNING: --tier3 %s: the \"mmdvm\" settings of device %s (offsets, levels) are not used "

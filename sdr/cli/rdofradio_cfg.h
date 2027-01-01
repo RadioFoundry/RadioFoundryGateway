@@ -118,6 +118,7 @@ typedef struct {
     bool own_clock;
     char ntp_servers[256];
     unsigned ntp_poll_s; /* 0: netclock's default */
+    char time_zone[64];  /* time_zone: TZ for the local time (a Tier III site's Local_Time); "": the OS's */
     bool has_hblink;    /* an hblink network: a peer of cfg.master_host */
     bool unit_hblink;   /* the unit itself is a peer there (its path is on it, or the box has one identity) */
     /* the SDR's receive channels, as the board's SDR resolves them: its receiver's frequencies, then the units'

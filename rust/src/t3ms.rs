@@ -118,6 +118,9 @@ pub struct MsStatus {
     pub clears: u32,
     pub heard_src: u32,
     pub heard_dst: u32,
+    pub times: u32,
+    pub time_parms1: u32,
+    pub time_parms2: u32,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -218,6 +221,7 @@ pub struct Ms {
     mass_until: i64,
     mass_regs: u32,
     bcasts: [u32; 8], // C_BCASTs heard, by Announcement_type
+    time: (u16, u32), // the last Local_Time's Parms1 and Parms2
     // the asynchronous TSCC (6.1.1.2) and C_MOVE (6.3.3.1 e)
     site_hibernates: bool, // Gen_Site_Params said so: no C_ALOHA is no reason to hunt
     tscc_rev: bool, // its TSCC's CACH says P_SYS_Parms, composite (5.3.2): the TSCC carries a call, it comes back
@@ -1126,6 +1130,9 @@ impl Ms {
         self.bcasts[usize::from(b.ann & 7)] += 1;
         if b.ann == BC_CALL_TIMERS {
             self.timers = call_timers_of(b);
+        }
+        if b.ann == BC_LOCAL_TIME {
+            self.time = (b.parms1, b.parms2);
         }
         if b.ann == BC_GEN_SITE_PARAMS {
             self.site_hibernates = b.parms2 >> 22 & 1 != 0; // Hibernating_Flag (7.2.40)
@@ -2382,6 +2389,9 @@ impl Ms {
             clears: self.clears,
             heard_src: self.pay_src,
             heard_dst: self.pay_dst,
+            times: self.bcasts[usize::from(BC_LOCAL_TIME)],
+            time_parms1: self.time.0.into(),
+            time_parms2: self.time.1,
         }
     }
 }
