@@ -79,6 +79,9 @@ void rdofradio_utc_clock_ready(bool (*ready)(void)) { clock_ready = ready; }
 bool rdofradio_utc_clock_settled(void) { return !clock_ready || clock_ready(); }
 
 #define WALL_ERR_US 500000.0 /* Local_Time counts whole seconds */
+/* The kernel's maximum error grows 500 ppm a second while no server answers (the estimate doesn't: timesyncd leaves
+ * it 0); this bound outlasts a 2048 s poll and drops the clock within an hour of the last answer. */
+#define WALL_MAX_US 1500000.0
 static bool (*wall_good)(double max_err_us);
 void rdofradio_utc_wall_hook(bool (*good)(double max_err_us)) { wall_good = good; }
 
@@ -89,8 +92,15 @@ bool rdofradio_utc_wall_synced(void)
     if (e)
         return *e == '1';
 #endif
-    double err;
-    return (host_synced(NULL, &err) && err <= WALL_ERR_US) || (wall_good && wall_good(WALL_ERR_US));
+    double err, max = NAN;
+#if defined(__linux__) || defined(__APPLE__)
+    struct timex t;
+    memset(&t, 0, sizeof t);
+    if (ntp_adjtime(&t) >= 0)
+        max = (double)t.maxerror;
+#endif
+    return (host_synced(NULL, &err) && err <= WALL_ERR_US && max <= WALL_MAX_US) ||
+           (wall_good && wall_good(WALL_ERR_US));
 }
 
 static void gate_tick(double now_s)

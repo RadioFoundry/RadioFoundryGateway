@@ -1700,7 +1700,8 @@ static void net_close(void)
 static const char *clock_state;
 static bool set_os_clock, clock_on;
 
-/* time_zone (config-v3 §2): the local time's zone (a Tier III site's Local_Time, tier3.md 3.2), else the OS's */
+/* time_zone (config-v3 §2): the local time's zone (a Tier III site's Local_Time, tier3.md 3.2), else the OS's. Set
+ * once, before any thread starts. */
 static void time_zone_start(void)
 {
     if (rcfg.time_zone[0])
@@ -1733,13 +1734,18 @@ static bool clock_ready(void) { return netclock_posix_synced(); }
 static bool clock_good(double max_err_us)
 {
     double err = NAN;
-    return netclock_posix_quality(NULL, &err) && err <= max_err_us;
+    if (!netclock_posix_quality(NULL, &err) || !(err <= max_err_us))
+        return false;
+    /* and the OS clock follows it: setting it fails without root, and netclock then only logs it */
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    const int64_t os = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    return fabs((double)(netclock_posix_now_ns() - os)) / 1e3 + err <= max_err_us;
 }
 #endif
 
 static void clock_start(void)
 {
-    time_zone_start();
     if (!rcfg.own_clock)
         return;
     const netclock_posix_opts_t o = {.mode = NETCLOCK_POSIX_DISCIPLINE, .servers = rcfg.ntp_servers,
@@ -1772,7 +1778,6 @@ static void clock_stop(void)
 #else
 static void clock_start(void)
 {
-    time_zone_start();
     if (rcfg.own_clock)
         fprintf(stderr, "clock: netclock isn't built in here: the OS's clock\n");
 }
@@ -10187,6 +10192,7 @@ static int run(int argc, char **argv)
         rcfg.parrot = R.parrot ? R.parrot->id : 0;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    time_zone_start(); /* before any thread: setenv isn't safe beside a getenv or localtime_r */
     if (t3_path) {
 #ifdef RDOF_TIER3
         size_t len;

@@ -162,8 +162,9 @@ Carrier A TS1 sends a CSBK or MBC block every slot (every 60 ms). The controller
 
    Local_Time (7.2.19.4) carries the local day, month, time of day, weekday and the offset from UTC (to 15 minutes,
    up to 14 hours). rdofradio sends it only while the host's clock is UTC to half a second: the OS's NTP says so
-   (`ntp_adjtime`, its estimated error), or netclock, which sets the OS clock (`--set-os-clock`), does (its own
-   estimate, from a server or the browser). Neither: no Local_Time, rather than a wrong time. The local time and
+   (`ntp_adjtime`: its estimated error, and its maximum error, which grows while no server answers, within 1.5 s),
+   or netclock, which sets the OS clock (`--set-os-clock`), does by its own estimate (from a server or the
+   browser), with the OS clock following it. Neither: no Local_Time, rather than a wrong time. The local time and
    offset come from `time_zone` (config-v3.md §2), daylight saving time included, checked each second. On the UTC
    slot grid each block says its own slot's start time, so a radio reads it to within a slot; otherwise it says the
    host clock's time when it is built, a few slots before it airs. rdofradio logs the clock state when it changes
