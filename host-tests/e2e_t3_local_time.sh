@@ -79,5 +79,8 @@ grep -q "air MS 1000001: Local_Time" "$D/log2" && { echo "FAIL: a Local_Time wit
 grep -q "Local_Time: UTC-0[45]:00, from the synced host clock" "$D/log3" ||
     { echo "FAIL: the modem site's Local_Time"; fail=1; }
 [ $fail = 0 ] && echo "a site's Local_Time: all passed" && exit 0
-for f in log log2 log3 log4 log5 log6; do echo "== $f"; grep -i "time\|slot grid\|air MS\|tier3:" "$D/$f" | head -20; done
+for f in log log2 log3 log4 log5 log6; do
+    echo "== $f"
+    grep -i "time\|slot grid\|air MS\|tier3:" "$D/$f" | head -20
+done
 exit 1

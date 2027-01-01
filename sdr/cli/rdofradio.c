@@ -10251,8 +10251,8 @@ static int run(int argc, char **argv)
         }
         if (t3cfg.time_zone[0] && strcmp(t3cfg.time_zone, rcfg.time_zone)) { /* --config's first, as ntp */
             if (rcfg.time_zone[0]) {
-                fprintf(stderr, "WARNING: --tier3 %s: its time_zone is not used; the --config file's is (%s)\n", t3_path,
-                        rcfg.time_zone);
+                fprintf(stderr, "WARNING: --tier3 %s: its time_zone is not used; the --config file's is (%s)\n",
+                        t3_path, rcfg.time_zone);
             } else { /* still no thread */
                 snprintf(rcfg.time_zone, sizeof rcfg.time_zone, "%s", t3cfg.time_zone);
                 tz_done = false;
