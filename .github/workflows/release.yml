@@ -1,7 +1,7 @@
 name: Release
 
 # A tag v1.2.3: the rdofradio packages (amd64, arm64, armhf), each installed and run on every release it's for, the
-# PlutoSDR bundles (tools/pluto: the flash build and the full one) and the W12 firmware (a full image for USB at 0x0,
+# PlutoSDR bundles (tools/pluto: the SPI flash build and the full one) and the W12 firmware (a full image for USB at 0x0,
 # an app image for /api/ota), on the GitHub release, and the apt repository at apt.radiofoundry.org
 # (tools/deb/README.md) with this release's and the two before it. A pull request that changes the packaging: the
 # packages built and tested, the bundles and the firmware built; nothing published.

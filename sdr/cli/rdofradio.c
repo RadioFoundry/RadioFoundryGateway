@@ -167,7 +167,8 @@
 #ifdef RDOF_TIER3
 #include "rdofradio_t3.h"
 #endif
-/* RDOF_BENCH 0 (a Pluto's flash build): --bench is ignored, and the bench's library is left out at the link */
+/* RDOF_BENCH 0 (a Pluto's SPI flash build): --bench's port answers with an error (bench_none), and the bench's library
+ * is left out at the link */
 #ifndef RDOF_BENCH
 #define RDOF_BENCH 1
 #endif
@@ -5096,14 +5097,73 @@ static int site_after(int argc, char **argv, int rc)
     return 1;
 }
 
+#if !RDOF_BENCH
+#include <netdb.h>
+#include <sys/socket.h>
+
+/* Built without the bench: the port still answers, with the reason, so a client sees more than a refused connection */
+static const char bench_none[] = "{\"error\": \"this rdofradio is built without the bench (a Pluto's SPI flash build): "
+                                 "run the full build\", \"code\": \"unsupported\"}\n";
+
+static void *bench_none_thread(void *arg)
+{
+    const int ls = (int)(intptr_t)arg;
+    for (;;) {
+        const int c = accept(ls, NULL, NULL);
+        if (c < 0) {
+            if (errno == EINTR || errno == ECONNABORTED)
+                continue;
+            return NULL;
+        }
+        (void)!write(c, bench_none, sizeof bench_none - 1);
+        /* read the request to its end before the close: unread data would reset the connection, losing the line */
+        shutdown(c, SHUT_WR);
+        const struct timeval tv = {.tv_sec = 1};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        char b[256];
+        while (read(c, b, sizeof b) > 0) {
+        }
+        close(c);
+    }
+}
+
+static void bench_none_start(void)
+{
+    char port[8];
+    snprintf(port, sizeof port, "%d", bench_port);
+    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE}, *ai = NULL;
+    int ls = -1;
+    if (getaddrinfo(bench_addr, port, &hints, &ai) == 0 && ai) {
+        ls = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        const int one = 1;
+        if (ls >= 0)
+            setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        if (ls >= 0 && (bind(ls, ai->ai_addr, ai->ai_addrlen) || listen(ls, 4)))
+            close(ls), ls = -1;
+    }
+    if (ai)
+        freeaddrinfo(ai);
+    pthread_t th;
+    if (ls < 0 || pthread_create(&th, NULL, bench_none_thread, (void *)(intptr_t)ls)) {
+        fprintf(stderr, "bench: %s:%d: %s\n", bench_addr, bench_port, strerror(errno));
+        if (ls >= 0)
+            close(ls);
+        return;
+    }
+    pthread_detach(th);
+}
+#endif
+
 static void bench_start(void)
 {
     if (bench_port < 0)
         return;
-    if (!RDOF_BENCH) {
-        fprintf(stderr, "bench: this rdofradio is built without the bench (RDOF_BENCH): --bench ignored\n");
-        return;
-    }
+#if !RDOF_BENCH
+    fprintf(stderr, "bench: this rdofradio is built without the bench (RDOF_BENCH): %s:%d answers each request "
+                    "with an error\n", bench_addr, bench_port);
+    bench_none_start();
+    return;
+#endif
     /* --fpga-chz has no wideband I/Q to keep: a short ring of filler, which counts the samples. An MMDVM modem with
      * no SDR keeps none: its jobs transmit, nothing receives for the bench */
     /* two ports with --fpga-chz: a tune can switch to them, the histories kept for then */

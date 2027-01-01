@@ -21,7 +21,8 @@
 #   cd /tmp && gunzip -c rdof-pluto.tar.gz | tar -xf - && ./rdofradio --iio local: --allow-tx ... --web 0.0.0.0:8080
 # VERSION is $RDOF_VERSION, else git describe, else "dev". Each part can be set apart from the build's choice:
 # - RDOF_PLUTO_WEB=OFF leaves the web page out (--web is then accepted and ignored).
-# - RDOF_PLUTO_BENCH: the bench's line protocol, --bench (docs/spec/bench-api.md 14); without it --bench is ignored.
+# - RDOF_PLUTO_BENCH: the bench's line protocol, --bench (docs/spec/bench-api.md 14); without it --bench's port answers
+#   every request with an error.
 # - RDOF_PLUTO_MEAS (off, basic or full): the bench's measure op (14.12). Basic measures power, fm and cal; full adds
 #   acp, spurs, harmonics, sweep and ramp, and the bench's specialized ops: the p25 mode, fsk4's air on a modem and
 #   the site op.

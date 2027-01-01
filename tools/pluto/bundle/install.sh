@@ -260,7 +260,7 @@ elif fits rdofradio.xz; then TO=$D
 elif sd_ok; then TO=$S/rdof
 else
     echo "no room for the program in $D ($(df -k $D | awk 'NR == 2 {print $4}') KB free), and no SD card" \
-        "partition (RDOF): nothing changed. Install the flash bundle (rdof-pluto-bundle), add an SD card, or run" \
+        "partition (RDOF): nothing changed. Install the SPI flash bundle (rdof-pluto-bundle), add an SD card, or run" \
         "this one from RAM until the next reboot (--ram)" >&2
     [ -x $D/run.sh ] && [ -f $D/config.json ] && start
     exit 1

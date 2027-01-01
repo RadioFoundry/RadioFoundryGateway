@@ -469,6 +469,9 @@ shares its parts: the sessions, the burst feed, the I/Q history and the transmit
   daemon's `deadlock`. A wait is reported as the daemon's: `{"state": "queued", "kind", "eta_s", "worst_s",
   "ahead", "blockers"}`, then `{"state": "granted", "kind", "waited_s"}`. `{"note": "text"}` is for the user.
 - At most 8 connections at a time on a board, 32 on rdofradio; one more is answered with `busy` and closed.
+- An rdofradio built without the bench (CMake `RDOF_BENCH` off: a Pluto's SPI flash build) still listens on
+  `--bench`'s port and answers every connection with `{"error": "...", "code": "unsupported"}`, the text saying it
+  has no bench, then closes. It isn't listed by DNS-SD.
 
 ### 14.2 Ops
 
@@ -1932,9 +1935,9 @@ The build: `RDOF_MEAS` (CMake; `full` by default) picks the analyses. `full` has
 `basic` has `power`, `fm` and `cal` (`meas`), and `off` has no `measure` (`features.measure` is `false`). `full`
 also has the specialized ops, which a test bench needs and a user's gateway doesn't: the `p25` signal mode (section
 14.6), `fsk4`'s `air` on a modem and the `site` op (section 14.13). The analyses are in `rust/src/meas.rs` (C API
-`sdr/include/rdof/sdr/meas.h`). The Pluto's flash build has no bench at all (`RDOF_PLUTO_BENCH`); its full build
-(`tools/pluto/build.sh full`, run from the SD card or RAM) has the `full` measure op. The host test is `measure_e2e`
-(`host-tests/test_measure.py`).
+`sdr/include/rdof/sdr/meas.h`). The Pluto's SPI flash build has no bench at all (`RDOF_PLUTO_BENCH`: section
+14.1); its full build (`tools/pluto/build.sh full`, run from the SD card or RAM) has the `full` measure op. The host
+test is `measure_e2e` (`host-tests/test_measure.py`).
 
 ### 14.13 Site: a test site in place of the settings
 

@@ -1634,14 +1634,15 @@ with its installer (below); each GitHub release has both bundles:
   free past them (an image that left 68 KB failed half-installed).
 - **full:** runs from the SD card's RDOF partition or from RAM (`install.sh --ram`). Its limit leaves room on the
   smallest partition (4 MiB) for an update beside the program it replaces.
-- What the flash build leaves out, each its own switch: the bench's line protocol (CMake `RDOF_BENCH`,
-  `RDOF_PLUTO_BENCH`; `--bench` is then ignored, so an old `flags` still starts), most of the difference; the
+- What the SPI flash build leaves out, each its own switch: the bench's line protocol (CMake `RDOF_BENCH`,
+  `RDOF_PLUTO_BENCH`; `--bench`'s port then answers each request with an `unsupported` error saying why, and an old
+  `flags` still starts), most of the difference; the
   simulators for tests (`--sim-sdr`, `--sim-ext`, `--sim-air`, `--air-ms`, `--mmdvm sim-hat`: `RDOF_SIM`,
   `RDOF_PLUTO_SIM`); the trunked site on an MMDVM modem with no SDR (`RDOF_T3_ALONE`, `RDOF_PLUTO_T3_ALONE`); the
   measure op (`RDOF_PLUTO_MEAS`); the page's languages (`RDOF_PLUTO_LANGS`, [translating.md](translating.md)). A
   site on a modem with the Pluto's receiver hearing its carrier runs. Both keep the web page (`RDOF_PLUTO_WEB`) and
   the trunked site (`RDOF_PLUTO_TIER3`, CMake `RDOF_TIER3`); either can be turned off.
-- Leaving the bench out took the flash build from 671 KB to 531 KB of xz; LTO for the C made it 1 KB bigger.
+- Leaving the bench out took the SPI flash build from 671 KB to 531 KB of xz; LTO for the C made it 1 KB bigger.
 
 **Run** from `/tmp` (RAM):
 
@@ -1698,7 +1699,7 @@ starts `rdofradio` again 5 s after it exits.
   The way to run the full build on a Pluto with no SD card.
 - **Size:** the flash (`mtd2`, jffs2, 896 KB) holds the program and the settings, about 690 KB of program at most.
   The bundle's program is xz (`xz -9e --check=crc32`, `lc=3,lp=1,pb=1` for Thumb-2; no BCJ filter, which busybox's
-  `unxz` can't decode), with its Rust at opt-level "z": the flash build 531 KB, the full one 762 KB. Keep about 70 KB
+  `unxz` can't decode), with its Rust at opt-level "z": the SPI flash build 531 KB, the full one 762 KB. Keep about 70 KB
   of the flash free: near 60 KB jffs2 refuses small writes (settings, `netclock.state`). A bundle from before xz
   installed `rdofradio.gz`; `install.sh` replaces it, and `run.sh` runs either.
 - The Pluto makes a new ssh host key at every boot, so the script doesn't check it.

@@ -4,13 +4,17 @@
 Pluto+ on ADI's firmware v0.3x as it comes. Nothing else to install on the Pluto: it uses the firmware's
 own libiio and libad9361.
 
-Two bundles, the same scripts:
+Two bundles, the same scripts and options:
 
-- `rdof-pluto-bundle`: fits the Pluto's flash. The repeater, the transceiver and the Tier III site, with the web page
-  (in English) and MQTT.
-- `rdof-pluto-full-bundle`: all of that, and the SDR bench (`--bench`), the test simulators, the Tier III site on an
-  MMDVM modem alone and the web page's other languages. Too big for the flash: it goes on the SD card, or runs from
-  RAM (`--ram`).
+- `rdof-pluto-bundle` (the SPI flash build): fits the Pluto's flash. The repeater, the transceiver and the Tier III
+  site, with the web page (in English) and MQTT.
+- `rdof-pluto-full-bundle` (the full build): all of that, and the SDR bench (`--bench`, with the `full` measure op),
+  the test simulators, the Tier III site on an MMDVM modem alone and the web page's other languages. Too big for the
+  flash: it goes on the SD card, or runs from RAM (`./install.sh --ram`).
+
+In the SPI flash build, `--bench`'s port answers every request with an error saying the build has no bench, so the
+same `flags` file starts either one.
+
 The guide, from building to the FPGA channelizer: [docs/plutosdr.md](../../../docs/plutosdr.md).
 
 ## Install
