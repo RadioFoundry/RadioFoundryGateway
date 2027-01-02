@@ -1373,6 +1373,54 @@ fn broadcasts() {
     assert!(gen);
 }
 
+/// Local_Time: only while the radio layer's clock is synced; its offset (daylight saving time from the layer); on the
+/// UTC slot grid, its slot's start time, else the time it's built.
+#[test]
+fn local_time_follows_the_clock() {
+    let mut s = site_with(|c| {
+        two_carriers(c);
+        c.local_time_ms = 1000;
+    });
+    let hms = |ms: i64| {
+        let t = civil_from_ms(ms);
+        (u32::from(t.hour), u32::from(t.minute), u32::from(t.second))
+    };
+    // (hour, minute, second, offset field) of each Local_Time from k0 for n slots
+    let run = |s: &mut Site, k0: i64, n: i64, late_ms: i64| {
+        let mut v = Vec::new();
+        for k in k0..k0 + n {
+            let o = s.slot(k, k * 30 + late_ms);
+            if k & 1 == 0 && o.tscc_dt == DT_CSBK {
+                if let Some(b) = Bcast::decode(&o.tscc_pdu).filter(|b| b.ann == BC_LOCAL_TIME) {
+                    let p2 = b.parms2;
+                    v.push((p2 >> 19, (p2 >> 13) & 63, (p2 >> 7) & 63, u32::from(b.parms1) & 0x1F, (p2 >> 2) & 3, k));
+                }
+            }
+        }
+        v
+    };
+    let k0 = T0 / 30 + 1; // 21:04:11.030 UTC
+    assert!(run(&mut s, k0, 200, 0).is_empty(), "no Local_Time before the clock is known good");
+    // synced, 5 h behind (daylight saving time), on the grid: each says its slot's start
+    s.set_clock(true, -300, true);
+    let v = run(&mut s, k0 + 200, 200, 990);
+    assert!(v.len() >= 4, "one a second: {v:?}");
+    for &(h, m, sec, off, frac, k) in &v {
+        assert_eq!(((h, m, sec), off, frac), (hms(k * 30 - 300 * 60_000), (5 << 1) | 1, 0));
+    }
+    assert_eq!(v[0].0, 16);
+    // off the grid: the time it's built (the slot's now)
+    s.set_clock(true, 330, false);
+    let v = run(&mut s, k0 + 400, 200, 990);
+    assert!(!v.is_empty());
+    for &(h, m, sec, off, frac, k) in &v {
+        assert_eq!(((h, m, sec), off, frac), (hms(k * 30 + 990 + 330 * 60_000), 5 << 1, 2));
+    }
+    // sync lost: none
+    s.set_clock(false, -300, true);
+    assert!(run(&mut s, k0 + 600, 200, 0).is_empty());
+}
+
 #[test]
 fn withdraw_and_restore() {
     let mut s = site_with(|_| {});

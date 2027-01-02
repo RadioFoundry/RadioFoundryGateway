@@ -237,6 +237,9 @@ size_t rdof_t3unit_web_json(const rdof_t3unit_t *u, char *out, size_t cap);
 
 /* The wall clock in ms for what follows (rdof_t3unit_slot and rdof_t3unit_split_pump keep the last one given). */
 void rdof_t3unit_set_now(rdof_t3unit_t *u, int64_t now_ms);
+/* The wall clock for the site's Local_Time broadcasts (tier3.md 3.2): ok, synced to UTC; utc_offset_min, local minus
+ * UTC now; slot_utc, slot k starts at UTC k * 30 ms (the UTC slot grid), so each says the time it goes on the air. */
+void rdof_t3unit_clock(rdof_t3unit_t *u, bool ok, int utc_offset_min, bool slot_utc);
 /* The short LC goes out up to slots behind the site's own: what waits for a power save frame goes that much later. */
 void rdof_t3unit_slc_late(rdof_t3unit_t *u, int slots);
 /* The settings that run (provisioning over the settings file's). */

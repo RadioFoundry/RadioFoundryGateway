@@ -17,7 +17,7 @@ trap '[ -n "${KEEP:-}" ] || rm -rf "$D"' EXIT
 fail=0
 run() { # $1: the RX half's port; $2: how its bursts are placed
     cat > "$D/site.json" <<J
-{"version": 3, "name": "t3radios", "id": 9990124, "callsign": "N0CALL", "defaults": {"cc": 2},
+{"version": 3, "name": "t3radios", "id": 9990124, "callsign": "N0CALL", "defaults": {"cc": 2}, "time_zone": "UTC0",
  "devices": [{"name": "txa", "kind": "modem", "type": "radio_hotspot", "port": {"path": "sim-split-tx"},
               "hears": false, "transmits": ["A-OUT"]},
              {"name": "rxa", "kind": "modem", "type": "radio_hotspot", "port": {"path": "$1"},
@@ -37,6 +37,7 @@ J
     }
     check "carrier 1: split TX half on sim-split-tx, RX half on $1 (tx 438.75000, rx 438.25000 MHz, the CACH with each burst; each burst's slot $2)" "$1" "carrier 1 on two radios"
     check "every carrier on two radios, a split TX half and a split RX half; no SDR" "$1" "the site without an SDR"
+    check "time zone: UTC0 (" "$1" "its time_zone for Local_Time"
     for id in 1000001 1000002 1000003; do
         check "air MS $id: .*registered" "$1" "$id registers through the RX half"
     done

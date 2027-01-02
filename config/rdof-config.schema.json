@@ -713,6 +713,10 @@
         "pc_hold_s": {"type": "integer", "minimum": 0},
         "wifi": {"$ref": "#/$defs/wifi"},
         "ntp": {"$ref": "#/$defs/ntp"},
+        "time_zone": {
+          "type": "string", "minLength": 1, "maxLength": 63,
+          "description": "Host tools: the local time's zone, a POSIX TZ string (\"CST6CDT,M3.2.0,M11.1.0\") or a zone name where the OS has them (\"America/Chicago\"); daylight saving time follows it. A Tier III site's Local_Time broadcasts use it. Default: the OS's."
+        },
         "oled": {"$ref": "#/$defs/oled"},
         "slot_timing": {"$ref": "#/$defs/slot_timing"},
         "usb_hub": {"$ref": "#/$defs/usb_hub"},

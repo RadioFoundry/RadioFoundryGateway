@@ -3289,6 +3289,13 @@ pub unsafe extern "C" fn rdof_t3unit_set_now(u: *mut Unit, now_ms: i64) {
     advance(u, now_ms);
 }
 
+/// The wall clock for the site's Local_Time broadcasts (Site::set_clock).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_clock(u: *mut Unit, ok: bool, utc_offset_min: c_int, slot_utc: bool) {
+    let off = utc_offset_min.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+    (*(*u).site).set_clock(ok, off, slot_utc);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_slc_late(u: *mut Unit, slots: c_int) {
     (*(*u).site).set_slc_late(i64::from(slots));
