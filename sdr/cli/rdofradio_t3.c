@@ -2156,6 +2156,9 @@ static bool source_slotx(void *ctx, int64_t k, uint8_t burst[RDOF_BURST_BYTES], 
     rdof_t3unit_set_now(T.u, wall_ms());
     const int64_t tk = trunk_k(&x->s, &x->m, k, x->c);
     const bool ok = rdof_t3unit_slot(T.u, x->c - 1, tk, burst, &control, at, slc28);
+    rdof_t3unit_carrier_sent(T.u, x->c - 1); /* its modem holds the key between calls (key_carrier1) */
+    if (A.keep && A.keyed && !A.paused)
+        rdof_t3unit_carrier_sent(T.u, 0); /* and carrier 1's with it, the TSCC asleep too */
     air_out(x->c - 1, tk, burst, ok);
     pthread_mutex_unlock(&T.mu);
     return ok;
@@ -3490,6 +3493,16 @@ bool rdofradio_t3_hat_id_wanted(void)
     return go;
 }
 
+bool rdofradio_t3_hat_ended(void)
+{
+    if (!H.on)
+        return false;
+    pthread_mutex_lock(&T.mu);
+    const bool end = H.asleep && H.aired;
+    pthread_mutex_unlock(&T.mu);
+    return end;
+}
+
 void rdofradio_t3_hat_id_sent(void)
 {
     if (!H.on)
@@ -3696,9 +3709,9 @@ static double mono_s(void)
 
 #ifdef RDOF_SIM
 /* RDOF_SIM_HAT, for tests: "keyed=0,dead=S,restart=S,mute=S-S,gone=S,held=MS-S,damage=N,
- * offtune=1,cwlost=S,idletag=2" (keyed: as another host left it; damage: every Nth burst it hears, its start; offtune:
- * as it hears radios above its frequency, -1 below; cwlost: the next CW ID sent after S; idletag: what it hears while
- * unkeyed tagged TS2), what goes wrong with it how long after it starts */
+ * offtune=1,cwlost=S,cwlostn=N,idletag=2" (keyed: as another host left it; damage: every Nth burst it hears, its start;
+ * offtune: as it hears radios above its frequency, -1 below; cwlost: the next CW ID sent after S, cwlostn: the next N;
+ * idletag: what it hears while unkeyed tagged TS2), what goes wrong with it how long after it starts */
 static double hat_sim_fault(const char *what, double *to)
 {
     const char *e = getenv("RDOF_SIM_HAT"), *p = e ? strstr(e, what) : NULL;
@@ -3718,6 +3731,7 @@ static void *hat_sim_thread(void *arg)
     double mute_to = INFINITY, restart = hat_sim_fault("restart=", NULL);
     const double mute = hat_sim_fault("mute=", &mute_to), gone = hat_sim_fault("gone=", NULL);
     double dead = hat_sim_fault("dead=", NULL), cwlost = hat_sim_fault("cwlost=", NULL);
+    const double cwlostn = hat_sim_fault("cwlostn=", NULL);
     if (isfinite(hat_sim_fault("keyed=", NULL)))
         rdof_t3hatsim_left_keyed(HS.s, t0);
     while (!HS.quit) {
@@ -3733,7 +3747,7 @@ static void *hat_sim_thread(void *arg)
         if (now - t0 >= cwlost) {
             cwlost = INFINITY;
             pthread_mutex_lock(&HS.mu);
-            rdof_t3hatsim_cw_lost(HS.s, 1);
+            rdof_t3hatsim_cw_lost(HS.s, isfinite(cwlostn) ? (uint32_t)cwlostn : 1);
             pthread_mutex_unlock(&HS.mu);
         }
         if (now - t0 >= restart) {
@@ -3838,7 +3852,7 @@ bool rdofradio_t3_start(const rdofradio_cfg_t *c, const rdofradio_t3_opts_t *o, 
 {
     const rdofradio_t3_cfg_t *t = &c->t;
     if (t->cwid[0]) { /* the SDR's modem and the split halves send no CW */
-        snprintf(err, cap, "%s: cwid: only a site on an MMDVM modem sends a CW ID (rdofradio --mmdvm)", t->name);
+        snprintf(err, cap, "%s: cwid: only a site on an MMDVM modem sends it in CW: set cwid_mode to dmr", t->name);
         return false;
     }
     all_split = !t->car[0].tx_sdr;

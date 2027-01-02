@@ -106,10 +106,17 @@ typedef struct {
     uint8_t pad2[3];
     uint32_t ack_gap_ms; /* with ack_first: the grant no sooner than this after the C_ACKD goes out */
     uint8_t phone;       /* 1: calls to and from the PSTN gateway (tier3.md 3.23); 0 refused */
-    uint8_t pad3[3];
+    uint8_t cwid_dmr;    /* cwid_mode "dmr": the ID goes in a voice call (tier3.md 3.25), as below; 0: a modem's CW */
+    uint8_t pad3[2];
     uint32_t line_ms;    /* T_MS-LINE_TIMER: a phone call's call timer; 0 infinity */
     uint32_t ring_ms;    /* how long an MS's phone call waits for the line to answer */
     uint32_t packet_ms;  /* T_PACKET_TIMER: a packet data channel's call timer; 0 infinity */
+    char voice_id[16];         /* the voice CW ID's text (cwid, with cwid_dmr), NUL ended; empty: none */
+    uint32_t voice_id_every_s; /* from a carrier's ID to when its next is due (cwid_every_s) */
+    uint32_t voice_id_early_s; /* a free slot this long before that takes it (cwid_early_s) */
+    uint32_t voice_id_tg;      /* its group call's talkgroup */
+    uint32_t voice_id_src;     /* and source: the site's DMR ID */
+    uint32_t voice_id_sleep_s; /* an owed ID goes before the TSCC hibernates if its last is this old (cwid_sleep_s) */
 } rdof_t3_cfg_t;
 
 #define RDOF_T3_AUTH_OFF 0          /* none */
@@ -226,6 +233,7 @@ typedef struct {
 #define RDOF_T3_LINE_ANSWERED 2
 #define RDOF_T3_LINE_REJECTED 3 /* why: RDOF_T3_WHY_* */
 #define RDOF_T3_PSTNI 0xFFFEC0u
+#define RDOF_T3_EV_VOICE_ID 24   /* a voice CW ID on ch: op 1 starts (src, dst), 2 ends, 3 is cut (the unit's) */
 
 #define RDOF_T3_CLOSE_HANG 1     /* hang time expired */
 #define RDOF_T3_CLOSE_TIMER 2    /* call timer */

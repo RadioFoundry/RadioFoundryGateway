@@ -530,6 +530,15 @@ the front end, a modem is set up again, or its slots aren't placed yet): its not
 see the TSCC go quiet without the flag hunt (6.3.3.1 c) and can't wake it. Back on the air, it stays awake
 T_BS_Inactive again, so MSs that lost it meanwhile find it, and then sends the notices.
 
+The sleep ends a transmission, so it settles the station ID that a transmission's end calls for. An ID owed as the
+TSCC goes to sleep goes then if the last went `cwid_sleep_s` ago (300 s, or `cwid_every_s` if that's less), or if there
+was none since the start:
+
+- A voice CW ID (section 3.25) goes on each carrier that owes one before the notices.
+- A modem's CW ID ([tier3-hat.md](tier3-hat.md) 3.9) goes right after the notices, as the carrier unkeys.
+
+A newer last ID covers the end: the TSCC sleeps at once, and nothing is owed while it sleeps.
+
 Each slot's output says whether the TSCC sleeps (`rdof_t3_slot_out_t.asleep`). Carrier A unkeys while it does and
 the carrier's other slot is idle (`rdof_t3unit_carrier_off`), and keys again when the controller has something for
 it:
@@ -566,8 +575,9 @@ Not built, and why:
 - A withdraw that drops the carrier: `withdraw` stops the TSCC's PDUs and short LC but keys idle bursts (each TX
   path, SDR, modem and split half, takes the TSCC carrier as on unless the TSCC hibernates). An MS hunting then dwells on a carrier with
   no TSCC, as on air on 2026-11-14 (it moved on after a dwell), where a failed site would leave nothing.
-- A CW ID (`cwid`, a site on an MMDVM modem): the carrier stops for each ID, at a time with no call on the site
-  ([tier3-hat.md](tier3-hat.md) 3.9). A site on the SDR sends none.
+- A CW ID in CW with the TSCC on the air: the modem sends CW only from idle, so the carrier stops for each ID, at a
+  time with no call on the site ([tier3-hat.md](tier3-hat.md) 3.9). `cwid_mode` `dmr` (section 3.25) keeps the TSCC on
+  the air, on any site.
 
 ### 3.13 Full-duplex individual calls
 
@@ -1579,6 +1589,70 @@ network up; neither it nor its playback is dropped when one goes down: `rdof_t3_
   keep private calls off the MQTT network; a second MS refused busy during the playback, taken after; the login
   closed during the playback; a site with no network; a `tg` parrot refused); rust `t3parrot` (a talkback kept off
   the networks, a cancel, the grant), `the_parrots_calls_outlast_the_network` (rust).
+
+### 3.25 The voice CW ID
+
+The `tier3` app's `cwid` (a callsign) with `cwid_mode` `dmr`; off by default. For a station that must identify: each
+carrier sends the text as Morse inside a DMR voice call, on a free payload slot. The transmitter stays in DMR and the
+TSCC never stops.
+Code: `rust/src/t3voiceid.rs` (when, and the Morse), `t3unit.rs` (the bursts).
+
+**On the air.** 4 idle bursts, 2 voice LC headers, voice superframes, a Terminator with LC. The LC is a group call from
+`cwid_src` (default the gateway's `id`) to `cwid_tg` (default 9999999). The voice starts with a silent
+superframe and ends in silence on a superframe's end. A dit is one voice burst: three AMBE+2 frames, 60 ms, 20 words
+a minute. A six-character callsign takes about 5 s.
+
+**The two frames.** Key up is the AMBE+2 silence frame. Key down is a fixed AMBE+2 frame of a 750 Hz tone at
+-30 dBFS, 10 dB under average speech (`t3unit.rs:VID_TONE`). Both are constants: no vocoder is needed. A
+decoder that has no tone frames (older mbelib) plays them as silence; the LC still names the source.
+
+**No grant.** The TSCC says nothing about the call, so idle MSs stay on the TSCC. A receiver on the carrier as a
+conventional channel hears it if it takes any talkgroup. Nothing heard on the slot's inbound is repeated meanwhile, and
+nothing of the ID goes to a network.
+
+**When.** Each carrier has its own last ID and its own activity. It owes an ID once it has sent anything since its
+last one, idle bursts too:
+
+- The TSCC's carrier always sends, except while the TSCC hibernates (section 3.12).
+- An SDR keeps its other carriers keyed between calls, so they always send too (`rdof_t3unit_carrier_sent`).
+- A payload carrier on a split half keys up for calls only, so it owes one after a call.
+
+The timing is the settings', as for the CW ID (tier3-hat.md 3.9): the first free slot of the carrier from
+`cwid_every_s` (600) less `cwid_early_s` (0) after its last ID's start takes the ID. An ID never cuts a call, so calls
+that hold all the carrier's payload slots delay it, by up to the call timer and hang. To identify within 10 minutes,
+set `cwid_early_s`: 60 starts at 9 minutes, and only calls that fill the carrier for all of the last minute make it
+late; `timers.call_s` (180) and 20 s more covers those too, emergency calls aside. The log says "voice ID late" when
+`cwid_every_s` passes with no free slot.
+
+A due carrier's free slots are kept from calls until its ID starts; then only the ID's slot is. One carrier identifies
+at a time. A call that finds no slot waits in the queue, or takes a composite TSCC's slot.
+
+- An emergency call that waits cuts the ID, which goes again after 10 s.
+- An ID the radio layer didn't send whole (a split half not up yet) goes again after 10 s.
+- The first ID goes 5 s after the start.
+- A network call that waits longer than `timers.net_queue_s` (2 s) for the ID's slot is dropped, as for any busy site.
+
+**The TSCC's sleep** (`services.hibernate_s`, section 3.12):
+
+- Before the TSCC goes to sleep, each carrier that owes an ID and last identified `cwid_sleep_s` ago or more (or not
+  since the start) sends it, one at a time. Then the TSCC sends its notices and sleeps.
+- That ID ends the transmission: the TSCC's bursts up to the sleep owe no other, nor do the calls' clears that run on
+  past it.
+- With a newer last ID, the TSCC sleeps at once: that ID covers the end, and nothing is owed.
+- Asleep, a carrier owes an ID only if it still sends. An SDR with carriers 2 to 4 keeps them keyed, and carrier 1
+  with them, so each identifies at its usual time while the TSCC sleeps.
+- An ID doesn't wake the TSCC, and never keys its sleeping carrier from cold: a front end that places its slots anew
+  would lose the ID's start. An ID to send again waits for the wake.
+- Woken, a carrier sends no ID for 10 s: the MS that woke the TSCC goes first.
+
+With `cwid_mode` `cw`, the default, a site on an MMDVM modem sends the ID in CW from idle instead
+([tier3-hat.md](tier3-hat.md) 3.9). A `cfg` document that changes the mode to `dmr` gives `cwid` too.
+
+Whether this meets a country's identification rules is for the licensee to judge. Not tested on air.
+
+Host tests: `t3voiceid::tests::keying`, `t3tests::voice_id_*` (the sleep's too), `e2e_t3_hat_hibernate.sh` (both
+modes on a modem), and `test_t3unit.c:test_voice_id`, which reads the Morse back off both carriers through an hour
+of calls.
 
 ## 4. Settings (config-v3 `tier3` app)
 

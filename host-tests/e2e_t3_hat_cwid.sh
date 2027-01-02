@@ -63,4 +63,10 @@ grep -q "tier3: CW ID: the modem didn't key for it; again in 8 s" "$D/log3" &&
     { echo "FAIL: lost IDs: taken as sent, or retried more than once"; fail=1; }
 n3=$(grep -c "tier3: CW ID N0CALL" "$D/log3")
 [ "$n3" = 1 ] || { echo "FAIL: lost: $n3 CW IDs sent in 20 s, want 1 (at about 16 s)"; fail=1; }
+# cwid_mode dmr: the first ID in a voice call 5 s after the start, and none from the modem
+sed 's/"cwid_every_s": 8/"cwid_every_s": 600, "cwid_mode": "dmr"/' "$D/site.json" > "$D/dmr.json"
+"$BIN/rdofradio" --allow-tx --mmdvm sim-hat --config "$D/box.json" --tier3 "$D/dmr.json" --air-ms 1 --sim-tg 1 \
+    --sim-script "$D/none" --seconds 16 > "$D/log4" 2>&1 || { echo "FAIL: dmr: rdofradio failed"; fail=1; }
+grep -q "tier3: voice ID N0CALL on carrier 1 slot 2: sent" "$D/log4" || { echo "FAIL: dmr: no voice ID"; fail=1; }
+grep -q "sim-hat: .* 0 NAKs, 0 CW IDs" "$D/log4" || { echo "FAIL: dmr: the modem sent CW"; fail=1; }
 [ $fail = 0 ] && echo "CW ID on a modem site: all passed" || { grep "air MS\|tier3\|modem\|sim-hat" "$D/log" "$D/log2" "$D/log3" | head -160; exit 1; }

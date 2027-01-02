@@ -286,8 +286,8 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
             return false;
         }
     }
-    /* "cwid", "cwid_every_s", "cwid_early_s" (tier3-hat.md 3.9): off unless set */
-    t->cwid[0] = 0, t->cwid_every_s = 600, t->cwid_early_s = 0;
+    /* "cwid", "cwid_every_s", "cwid_early_s", "cwid_sleep_s" (tier3-hat.md 3.9): off unless set */
+    t->cwid[0] = 0, t->cwid_every_s = 600, t->cwid_early_s = 0, t->cwid_sleep_s = 300;
     {
         const rdof_jdoc_t *d = rdof_plan_doc(p);
         const int a = rdof_plan_app_node(p, u->app);
@@ -314,6 +314,15 @@ static bool from_trunk(const rdof_plan_t *p, int unit, rdofradio_cfg_t *o, char 
         }
         if (yn)
             t->cwid_early_s = yn->num;
+        const int zi = a >= 0 ? rdof_jget(d, a, "cwid_sleep_s") : -1;
+        const rdof_jnode_t *zn = zi >= 0 ? rdof_jnode(d, zi) : NULL;
+        if (zn && (zn->type != RDOF_JNUM || !(zn->num >= 0 && zn->num <= t->cwid_every_s))) {
+            snprintf(err, cap, "apps.%s.cwid_sleep_s: a number of seconds, 0 to cwid_every_s", where);
+            return false;
+        }
+        t->cwid_sleep_s = zn ? zn->num : fmin(300, t->cwid_every_s);
+        if (t->cfg.cwid_dmr) /* the site's own, in a voice call (tier3.md 3.25): the modem sends none */
+            t->cwid[0] = 0;
     }
     if (!rdof_t3cfg_phone(p, unit, &t->phone, err, cap))
         return false;

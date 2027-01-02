@@ -5,7 +5,8 @@
 # what it transmits), with four simulated MSs beside the air (--air-ms). An individual call holds carrier 1's payload
 # slot, so the next call is granted on carrier 2: 1000003 calls 1000004 there, then calls its talkgroup there, and
 # 1000004 follows both. Then rdofsdr decodes the transmit file at both outs: both carriers carry the site's blocks on
-# the same slots, at the same sample, CC 2, carrier 2 the calls' voice, each at the same level.
+# the same slots, at the same sample, CC 2, carrier 2 the calls' voice, each at the same level. A second run
+# without calls: each carrier sends its own voice CW ID.
 #
 #   sh host-tests/e2e_t3_car2.sh <dir with rdofradio and rdofsdr>
 set -u
@@ -71,4 +72,13 @@ END {
     if (da - db > 1 || db - da > 1) { print "FAIL: the carriers'"'"' levels differ"; bad = 1 }
     exit bad
 }' "$D/bursts" || fail=1
+
+# cwid_mode dmr and no calls: the SDR keeps carrier 2 keyed too, so it identifies as carrier 1 does
+sed 's/"registration": "open"/"cwid": "Q4ABC", "cwid_mode": "dmr", &/' "$D/site.json" > "$D/id.json"
+"$BIN/rdofradio" --file /dev/zero,"$D/id.cf32" -r 240000 --allow-tx --config "$D/id.json" --seconds 21 \
+    > "$D/idlog" 2>&1
+for c in 1 2; do
+    grep -q "voice ID Q4ABC on carrier $c slot [12]: sent" "$D/idlog" ||
+        { echo "FAIL: idle carrier $c's ID"; grep "tier3\|carrier" "$D/idlog" | head -40; fail=1; }
+done
 [ $fail = 0 ] && echo "two carriers: all passed" || { grep "air MS\|tier3\|carrier" "$D/log" | head -60; cat "$D/rdofsdr.log"; exit 1; }

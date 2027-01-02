@@ -1758,3 +1758,339 @@ fn lost_registration_answer() {
     let regs = log.of(EV_ACTIVITY).into_iter().filter(|e| e.kind == ACT_REG).map(|e| e.op).collect::<Vec<_>>();
     assert_eq!(regs, [REG_REGISTER, REG_REGISTER]);
 }
+
+fn voice_id(c: &mut Cfg) {
+    c.cwid_dmr = 1;
+    c.voice_id[..5].copy_from_slice(b"Q4ABC");
+    c.voice_id_src = 312_345;
+}
+
+fn vids(log: &Log, op: u8) -> usize {
+    log.of(EV_VOICE_ID).iter().filter(|e| e.op == op).count()
+}
+
+/// A waiting emergency cuts the ID and gets the slot; the ID goes again after.
+#[test]
+fn voice_id_gives_way_to_an_emergency() {
+    let mut s = site_with(voice_id);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    air.run(3000, &mut log.f());
+    register_all(&mut air, &mut log);
+    assert!(air.until(20_000, &mut log.f(), |a| a.site.status().ch[1].r#use == USE_IDLE && a.now() - T0 > 5200));
+    assert!(vids(&log, VID_START) == 1 && vids(&log, VID_END) == 0, "the ID is on");
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 2000, t3ms::F_EMERGENCY, now);
+    assert!(air.until(1500, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "the emergency call at once");
+    assert_eq!(vids(&log, VID_CUT), 1);
+    air.run(30_000, &mut log.f());
+    assert!(vids(&log, VID_START) == 2 && vids(&log, VID_END) == 1, "sent after it");
+}
+
+/// An ordinary call that meets the ID waits for its slot and then goes.
+#[test]
+fn voice_id_holds_its_slot() {
+    let mut s = site_with(voice_id);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    air.run(3000, &mut log.f());
+    register_all(&mut air, &mut log);
+    assert!(air.until(20_000, &mut log.f(), |a| a.now() - T0 > 5200));
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 2000, 0, now);
+    assert!(air.until(9000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "the call after the ID");
+    assert!(vids(&log, VID_END) == 1 && vids(&log, VID_CUT) == 0);
+}
+
+/// A payload carrier with no calls identifies while its transmitter stays keyed (an SDR's), and not once it is off.
+#[test]
+fn voice_id_of_an_idle_keyed_carrier() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.ncarriers = 2;
+        c.carriers[1] = Carrier { tx_hz: 438_625_000, rx_hz: 431_025_000, chan: 2, tscc: 0, enabled: 1 };
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    let ids =
+        |log: &Log, c: u8| log.of(EV_VOICE_ID).iter().filter(|e| e.op == VID_END && e.ch / 2 == c).count();
+    let every_ms = i64::from(cfg_default().voice_id_every_s) * 1000;
+    let end = air.now() + 2 * every_ms;
+    while air.now() < end {
+        air.site.vid_sent(1);
+        air.run(30, &mut log.f());
+    }
+    let (one, two) = (ids(&log, 0), ids(&log, 1));
+    assert!(one >= 2 && two >= 2, "{one} and {two} IDs, each carrier its own");
+    air.run(every_ms, &mut log.f()); // off: the one it still owes
+    let owed = ids(&log, 1);
+    assert!(owed <= two + 1);
+    air.run(2 * every_ms, &mut log.f());
+    assert_eq!(ids(&log, 1), owed, "nothing sent, no ID");
+    assert!(ids(&log, 0) >= one + 3, "the TSCC's carrier goes on");
+}
+
+/// When the TSCC carrier's first n IDs start, in seconds, with calls of talk_ms one after another (0: none).
+fn voice_id_starts(early_s: u32, talk_ms: u32, n: usize) -> Vec<i64> {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.voice_id_early_s = early_s;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    let mut at = Vec::new();
+    while at.len() < n && air.now() - T0 < 3_600_000 {
+        if talk_ms != 0 && air.ms[0].state() == t3ms::IDLE {
+            let now = air.now();
+            air.ms[0].act(t3ms::DO_GROUP, TG, talk_ms, 0, now);
+        }
+        air.run(300, &mut log.f());
+        if vids(&log, VID_START) > at.len() {
+            at.push((air.now() - T0) / 1000);
+        }
+    }
+    at
+}
+
+/// The interval is the settings': cwid_every_s, or cwid_early_s sooner; a call that holds the slot delays the ID to
+/// its end.
+#[test]
+fn voice_id_interval() {
+    let gaps = |v: Vec<i64>| v.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
+    let near = |v: &[i64], lo: i64, hi: i64| v.len() == 3 && v.iter().all(|g| (lo..=hi).contains(g));
+    let g = gaps(voice_id_starts(0, 0, 4));
+    assert!(near(&g, 599, 601), "every 600 s: {g:?}");
+    let g = gaps(voice_id_starts(60, 0, 4));
+    assert!(near(&g, 539, 541), "60 s early: {g:?}");
+    let g = gaps(voice_id_starts(60, 20_000, 4));
+    assert!(near(&g, 539, 580), "at a call's end: {g:?}");
+    let g = gaps(voice_id_starts(0, 20_000, 4));
+    assert!(near(&g, 599, 640), "at a call's end, past the time: {g:?}");
+}
+
+#[test]
+fn voice_id_settings() {
+    let bad = |f: fn(&mut Cfg)| {
+        let mut c = cfg_default();
+        voice_id(&mut c);
+        f(&mut c);
+        let mut s = site_with(|_| {});
+        let mut err = [0u8; 120];
+        !s.reconfigure(&c, &mut err)
+    };
+    assert!(!bad(|_| {}));
+    assert!(bad(|c| c.voice_id_src = 0));
+    assert!(bad(|c| c.voice_id_tg = 0));
+    assert!(bad(|c| c.voice_id_every_s = 60));
+    assert!(bad(|c| c.voice_id_early_s = 600));
+    assert!(bad(|c| c.voice_id[0] = b'q'));
+    assert!(bad(|c| c.voice_id_sleep_s = 601));
+    assert!(!bad(|c| c.voice_id_sleep_s = 0));
+}
+
+/// With services.hibernate_s, an owed ID whose last went cwid_sleep_s ago goes before the TSCC sleeps: it ends the
+/// transmission, and the notices after it owe none. Woken by a call, the same again at the next sleep.
+#[test]
+fn voice_id_before_the_sleep() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.voice_id_sleep_s = 0;
+        c.hibernate_ms = 3000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(30_000, &mut log.f(), |a| a.site.hibernation().0));
+    assert!(vids(&log, VID_START) == 1 && vids(&log, VID_END) == 1, "the ID first, then the sleep");
+    let every_ms = i64::from(cfg_default().voice_id_every_s) * 1000;
+    air.run(2 * every_ms, &mut log.f());
+    assert!(air.site.hibernation().0 && vids(&log, VID_START) == 1, "asleep, nothing owed");
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+    assert!(air.until(10_000, &mut log.f(), |a| a.ms[0].status().calls_done == 1), "woken by a call");
+    assert!(!air.site.hibernation().0);
+    assert!(air.until(30_000, &mut log.f(), |a| a.site.hibernation().0));
+    assert!(vids(&log, VID_START) == 2 && vids(&log, VID_END) == 2, "its ID before the next sleep");
+}
+
+/// An ID before the sleep that the radio layer didn't send whole goes once: the TSCC sleeps, and the retry waits for
+/// the carrier to key again (a wake), not keying it from cold.
+#[test]
+fn voice_id_before_the_sleep_goes_once() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.voice_id_sleep_s = 0;
+        c.hibernate_ms = 3000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    while vids(&log, VID_END) == 0 && air.now() - T0 < 60_000 {
+        air.run(30, &mut log.f());
+    }
+    assert!(!air.site.hibernation().0 && vids(&log, VID_END) == 1);
+    let ch = usize::from(log.of(EV_VOICE_ID).last().unwrap().ch);
+    air.site.vid_again(ch);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0), "asleep, the ID not tried again first");
+    air.run(60_000, &mut log.f());
+    assert!(vids(&log, VID_START) == 1 && air.site.hibernation().0, "asleep, no retry from cold");
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+    air.run(30_000, &mut log.f());
+    assert_eq!(vids(&log, VID_START), 2, "the retry once woken");
+}
+
+/// The first ID, sent while awake, didn't all go out: it isn't taken for an ID, so one goes before the sleep.
+#[test]
+fn voice_id_not_all_sent_is_made_up_before_the_sleep() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.hibernate_ms = 8000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    while vids(&log, VID_END) == 0 && air.now() - T0 < 60_000 {
+        air.run(30, &mut log.f());
+    }
+    assert!(!air.site.hibernation().0 && vids(&log, VID_END) == 1, "the first ID while awake");
+    let ch = usize::from(log.of(EV_VOICE_ID).last().unwrap().ch);
+    air.site.vid_again(ch);
+    assert!(air.until(30_000, &mut log.f(), |a| a.site.hibernation().0));
+    assert_eq!(vids(&log, VID_END), 2, "made up before the sleep");
+}
+
+/// A retry owed while the TSCC sleeps keeps no slot from a network call: the call wakes the TSCC and goes.
+#[test]
+fn voice_id_retry_asleep_keeps_no_slot() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.voice_id_sleep_s = 0;
+        c.hibernate_ms = 3000;
+    });
+    let mut p = Policy::default_open();
+    p.wide_tg = IdSet::of(&[(TG, TG)]);
+    s.policy_set(&p);
+    s.set_link(true);
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    reg_tg(&mut air, &mut log, 0, TG);
+    while vids(&log, VID_END) == 0 && air.now() - T0 < 60_000 {
+        air.run(30, &mut log.f());
+    }
+    let ch = usize::from(log.of(EV_VOICE_ID).last().unwrap().ch);
+    air.site.vid_again(ch);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.hibernation().0));
+    air.run(15_000, &mut log.f()); // the retry's time passed, asleep
+    let now = air.now();
+    air.site.net_group_in(77, 5555, TG, 0, now);
+    assert!(air.until(3000, &mut log.f(), |a| a.ms[0].state() == t3ms::PAYLOAD), "the call on the slot");
+}
+
+/// A duplex call takes a whole carrier: not one with an ID on its slot, whose end would close the call's channel.
+#[test]
+fn voice_id_keeps_its_carrier_from_a_duplex_call() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.duplex = 1;
+        c.ncarriers = 2;
+        c.carriers[1] = Carrier { tx_hz: 438_625_000, rx_hz: 431_025_000, chan: 2, tscc: 0, enabled: 1 };
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1, 2]), ms(3_100_002, &[TG], &[1, 2])], T0);
+    register_all(&mut air, &mut log);
+    let on2 = |log: &Log, op: u8| log.of(EV_VOICE_ID).iter().filter(|e| e.op == op && e.ch / 2 == 1).count();
+    while on2(&log, VID_START) == 0 && air.now() - T0 < 60_000 {
+        air.site.vid_sent(1); // keyed, as an SDR's: its ID comes
+        air.run(30, &mut log.f());
+    }
+    assert_eq!(on2(&log, VID_START), 1, "carrier 2's ID on");
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_DUPLEX, 3_100_002, 3000, 0, now);
+    for _ in 0..600 {
+        air.step(&mut log.f());
+        if log.of(EV_CH_OPEN).iter().any(|e| e.why == OPEN_DUPLEX) {
+            assert_eq!(on2(&log, VID_END), 1, "the duplex call opened during the ID");
+            break;
+        }
+    }
+}
+
+/// The last ID newer than cwid_sleep_s covers the transmission's end: the TSCC sleeps at once and owes none.
+#[test]
+fn voice_id_recent_covers_the_sleep() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.hibernate_ms = 3000;
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(30_000, &mut log.f(), |a| a.site.hibernation().0));
+    assert_eq!(vids(&log, VID_END), 1, "none since the start: the ID before the sleep");
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 1000, 0, now);
+    assert!(air.until(10_000, &mut log.f(), |a| a.ms[0].status().calls_done == 1), "woken by a call");
+    assert!(air.until(30_000, &mut log.f(), |a| a.site.hibernation().0));
+    assert_eq!(vids(&log, VID_START), 1, "asleep again, the last ID recent");
+    let every_ms = i64::from(cfg_default().voice_id_every_s) * 1000;
+    air.run(2 * every_ms, &mut log.f());
+    assert!(vids(&log, VID_START) == 1 && air.site.hibernation() == (true, 1), "nothing owed");
+}
+
+/// A payload carrier that keys for calls only (a split half's) and identified recently: its call before the sleep is
+/// covered by that ID, so it keys for none while the TSCC sleeps.
+#[test]
+fn voice_id_settles_at_the_sleep() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.hibernate_ms = 3000;
+        c.ncarriers = 2;
+        c.carriers[1] = Carrier { tx_hz: 438_625_000, rx_hz: 431_025_000, chan: 2, tscc: 0, enabled: 1 };
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1, 2]), ms(3_100_002, &[TG + 1], &[1, 2])], T0);
+    let ids = |log: &Log, c: u8| log.of(EV_VOICE_ID).iter().filter(|e| e.op == VID_END && e.ch / 2 == c).count();
+    while ids(&log, 1) == 0 && air.now() - T0 < 30_000 {
+        air.site.vid_sent(1); // keyed at the start: its first ID
+        air.run(30, &mut log.f());
+    }
+    register_all(&mut air, &mut log);
+    let now = air.now();
+    air.ms[0].act(t3ms::DO_GROUP, TG, 3000, 0, now);
+    air.ms[1].act(t3ms::DO_GROUP, TG + 1, 3000, 0, now);
+    assert!(air.until(10_000, &mut log.f(), |a| a.site.status().ch[2..4].iter().any(|c| c.r#use != USE_IDLE)));
+    assert!(air.until(60_000, &mut log.f(), |a| a.site.hibernation().0));
+    let two = ids(&log, 1);
+    let every_ms = i64::from(cfg_default().voice_id_every_s) * 1000;
+    air.run(2 * every_ms, &mut log.f());
+    assert!(ids(&log, 1) == two && air.site.hibernation() == (true, 0), "carrier 2 owes nothing asleep");
+}
+
+/// The TSCC asleep, carriers the radio layer keeps keyed (an SDR's, carrier 1 with them) identify at their times.
+#[test]
+fn voice_id_of_keyed_carriers_while_asleep() {
+    let mut s = site_with(|c| {
+        voice_id(c);
+        c.hibernate_ms = 3000;
+        c.ncarriers = 2;
+        c.carriers[1] = Carrier { tx_hz: 438_625_000, rx_hz: 431_025_000, chan: 2, tscc: 0, enabled: 1 };
+    });
+    let mut log = Log::default();
+    let mut air = Air::new(&mut s, [ms(3_100_001, &[TG], &[1])], T0);
+    register_all(&mut air, &mut log);
+    assert!(air.until(30_000, &mut log.f(), |a| a.site.hibernation().0));
+    let ids = |log: &Log, c: u8| log.of(EV_VOICE_ID).iter().filter(|e| e.op == VID_END && e.ch / 2 == c).count();
+    let (one, two) = (ids(&log, 0), ids(&log, 1));
+    let every_ms = i64::from(cfg_default().voice_id_every_s) * 1000;
+    let end = air.now() + 2 * every_ms;
+    while air.now() < end {
+        air.site.vid_sent(0);
+        air.site.vid_sent(1);
+        air.run(30, &mut log.f());
+    }
+    assert!(ids(&log, 0) >= one + 1 && ids(&log, 1) >= two + 1, "each carrier its own, asleep");
+    assert_eq!(air.site.hibernation(), (true, 0), "the TSCC slept through");
+}

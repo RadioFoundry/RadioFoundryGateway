@@ -666,6 +666,7 @@ pub struct Unit {
     site_party: [bool; CHANNELS], // the site is a party to the data call on the channel
     dl: DataDown,
     rl: RespDown,
+    vid: VoiceIdTx,
     rl_asking: bool, // rdof_t3unit_data_tx is asking the controller for a response's channel: its EV_PD is rl's
     // packet data across sites (tier3.md 5.10): the relays, their own blocks counted, who sent what they hold
     pdnet: PdNet,
@@ -723,6 +724,21 @@ struct DataDown {
     control: [u8; DATA_BURSTS],
     bursts: [[u8; 33]; DATA_BURSTS],
 }
+
+/// A carrier's voice CW ID going out (tier3.md 3.25): its bursts are made as the channel's queue takes them.
+#[derive(Clone, Copy)]
+struct VoiceIdTx {
+    on: bool,
+    ch: c_int,
+    pos: usize,
+    n: usize,
+    text: [u8; 16],
+    lc9: [u8; 9],
+    lc_raw: [u8; 128], // its embedded LC, bursts B to E
+}
+
+/// Key down, on air: 750 Hz at -30 dBFS, 10 dB under average speech. A fixed frame, as AMBE_SILENCE is.
+const VID_TONE: [u8; 9] = [0x9b, 0xcc, 0x8c, 0x86, 0xdd, 0x26, 0xcc, 0x4c, 0x0c];
 
 /// A response the site sends (its IP gateway's ACK): it goes at once on the open channel it answers, beside a packet
 /// that waits in dl for its own channel (the MS's next data comes there after its retry, 361-3 5.4.1).
@@ -1367,6 +1383,7 @@ unsafe fn drain(u: *mut Unit) {
                     }
                 }
             }
+            t3::EV_VOICE_ID => vid_event(u, &e),
             t3::EV_CH_STREAM => stream_map(u, e.stream, c_int::from(e.ch)),
             t3::EV_NET_SETUP => {
                 if !t3parrot::setup(u, &e) {
@@ -1566,8 +1583,91 @@ unsafe fn data_event(u: *mut Unit, e: &Event) {
     }
 }
 
+/// The controller's word on a voice CW ID: start it on a channel, or stop (its time up, or cut for a call).
+unsafe fn vid_event(u: *mut Unit, e: &Event) {
+    let v = addr_of_mut!((*u).vid);
+    if e.op == t3::VID_START {
+        let text = (*u).cfg.voice_id;
+        let lc9 = crate::t3rf::lc_of(e.src, e.dst, true, 0);
+        let mut lc_raw = [0u8; 128];
+        crate::ffi::rdof_embedded_lc_encode(lc9.as_ptr(), lc_raw.as_mut_ptr());
+        *v = VoiceIdTx {
+            on: true,
+            ch: c_int::from(e.ch),
+            pos: 0,
+            n: t3::vid_bursts(t3::vid_text(&text)),
+            text,
+            lc9,
+            lc_raw,
+        };
+        return;
+    }
+    if !(*v).on || (*v).ch != c_int::from(e.ch) {
+        return;
+    }
+    (*v).on = false;
+    let whole = (*v).pos == (*v).n && crate::t3rf::queued(&*rf(u), (*v).ch) == 0;
+    if !crate::t3rf::is_open(&*rf(u), (*v).ch) {
+        rdof_t3rf_close(rf(u), (*v).ch); // the ID's still: a call opened on it has it now
+    }
+    if e.op == t3::VID_END && !whole {
+        (*(*u).site).vid_again(usize::from(e.ch));
+    }
+    log(u, |o| {
+        o.bytes(b"tier3: voice ID ");
+        o.bytes(t3::vid_text(&(*v).text));
+        o.bytes(b" on carrier ");
+        o.int(i64::from(e.ch / 2 + 1), 0);
+        o.bytes(b" slot ");
+        o.int(i64::from(e.ch % 2 + 1), 0);
+        o.bytes(match (e.op, whole) {
+            (t3::VID_END, true) => b": sent",
+            (t3::VID_END, false) => b": not all sent, again in 10 s",
+            _ => b": cut, again in 10 s",
+        });
+    });
+}
+
+/// Burst i of the ID, as the channel sends it: its control byte.
+unsafe fn vid_burst(v: &VoiceIdTx, cc: c_int, i: usize, out: &mut [u8; 33]) -> u8 {
+    use crate::ffi::{RDOF_DT_TERMINATOR_WITH_LC, RDOF_DT_VOICE_LC_HEADER};
+    let sync = crate::mmdvm::RDOF_SYNC_DATA;
+    if i < t3::VID_IDLES {
+        const DT_IDLE: u8 = 9;
+        crate::t3rf::rdof_duplex_idle(cc, out.as_mut_ptr());
+        return sync | DT_IDLE;
+    }
+    let i = i - t3::VID_IDLES;
+    let voice = t3::vid_voice(t3::vid_text(&v.text));
+    if i < t3::VID_HEADERS || i >= t3::VID_HEADERS + voice {
+        let dt = if i < t3::VID_HEADERS { RDOF_DT_VOICE_LC_HEADER } else { RDOF_DT_TERMINATOR_WITH_LC };
+        crate::ffi::rdof_duplex_lc_burst(v.lc9.as_ptr(), dt, cc, out.as_mut_ptr());
+        return sync | dt as u8;
+    }
+    let i = i - t3::VID_HEADERS;
+    let down = i >= t3::VID_LEAD && t3::vid_key(t3::vid_text(&v.text), i - t3::VID_LEAD);
+    let frame = if down { &VID_TONE } else { &crate::mmdvm::AMBE_SILENCE };
+    let n = i % 6;
+    let lc = if (1..=4).contains(&n) { v.lc_raw[(n - 1) * 32..].as_ptr() } else { null() };
+    crate::mmdvm::frame_burst(frame, n as c_int, cc, true, lc, out)
+}
+
+/// The ID's next bursts into its channel's queue, as it has room.
+unsafe fn vid_feed(u: *mut Unit) {
+    let v = addr_of_mut!((*u).vid);
+    while (*v).on && (*v).pos < (*v).n {
+        let mut b = [0u8; 33];
+        let control = vid_burst(&*v, c_int::from((*u).cfg.cc), (*v).pos, &mut b);
+        if !crate::t3rf::id_push(&mut *rf(u), (*v).ch, control, &b) {
+            return;
+        }
+        (*v).pos += 1;
+    }
+}
+
 /// Feeds the held packet to its channel's queue as room allows; the controller counts it as it goes.
 unsafe fn data_feed(u: *mut Unit, k: i64) {
+    vid_feed(u);
     relay_feed(u, k);
     let r = addr_of_mut!((*u).rl);
     if (*r).on {
@@ -1639,12 +1739,20 @@ pub unsafe extern "C" fn rdof_t3unit_data_busy(u: *const Unit) -> bool {
     !u.is_null() && (*u).dl.on
 }
 
+/// Carrier c's transmitter sent a slot, a call's or idle bursts: the carrier owes a voice CW ID (tier3.md 3.25).
+#[no_mangle]
+pub unsafe extern "C" fn rdof_t3unit_carrier_sent(u: *mut Unit, c: c_int) {
+    if !u.is_null() && c >= 0 {
+        (*(*u).site).vid_sent(c as usize);
+    }
+}
+
 /// No call, call hang or clear on any channel, no call queued and none of the site's packets going: the carrier may
 /// stop for a while (a CW ID, tier3-hat.md 3.9) without cutting anything.
 #[no_mangle]
 pub unsafe extern "C" fn rdof_t3unit_quiet(u: *const Unit) -> bool {
-    if u.is_null() || (*u).dl.on {
-        return false;
+    if u.is_null() || (*u).dl.on || (*u).vid.on {
+        return false; // a voice CW ID on the air is sent whole
     }
     let mut s = Status::default();
     t3::rdof_t3_status((*u).site, &mut s);

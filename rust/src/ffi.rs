@@ -73,6 +73,7 @@ extern "C" {
     pub fn rdof_duplex_lc_burst(lc9: *const u8, dt: c_int, cc: c_int, out: *mut u8);
     pub fn rdof_duplex_data(control: u8, burst: *const u8, cc: c_int, out: *mut u8) -> bool;
     pub fn rdof_duplex_silence(n: c_int, cc: c_int, out: *mut u8) -> u8;
+    pub fn rdof_embedded_lc_encode(lc9: *const u8, raw128: *mut u8);
     pub fn rdof_voice_regen_init(v: *mut RdofVoiceRegen, lc9: *const u8, cc: c_int);
     pub fn rdof_voice_regen_burst(v: *mut RdofVoiceRegen, control: u8, input: *const u8, out: *mut u8);
     pub fn rdof_activity_lc(slot1: *const RdofActivity, slot2: *const RdofActivity, ts1_low: bool, out9: *mut u8);

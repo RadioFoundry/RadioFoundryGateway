@@ -5,7 +5,9 @@
 # (--mmdvm sim-hat). Idle, the TSCC sleeps: the site stops writing and the modem unkeys, but keeps reporting what it
 # hears. An air MS's BS_Dwn_Act, heard with no slot grid, wakes it; the modem keys, the site places its slots anew
 # and the call goes on; idle again, it sleeps. With a CW ID: one after the site last transmitted, none while it
-# sleeps with nothing sent, none at a wake before the waking MS's call, and one lost while asleep tried again. A
+# sleeps with nothing sent, none at a wake before the waking MS's call, and one lost while asleep tried again; the
+# sleep ends a transmission, so an ID goes as the TSCC sleeps when the last is cwid_sleep_s old, and a newer one
+# covers it. With cwid_mode dmr the same, the voice ID before the sleep, and none keys the modem from sleep. A
 # modem that starts over while the site sleeps is noticed and set up again, and still wakes it. Radios above the
 # modem's frequency, heard while unkeyed and tagged TS2: their BS_Dwn_Act, misheard, repaired (3.8), wakes the TSCC.
 #
@@ -32,7 +34,11 @@ J
 }
 site "" 3 > "$D/site.json"
 site ', "cwid": "N0CALL", "cwid_every_s": 6' 3 > "$D/site2.json"
-site ', "cwid": "N0CALL", "cwid_every_s": 8' 1 > "$D/site3.json"
+site ', "cwid": "N0CALL", "cwid_every_s": 8, "cwid_sleep_s": 0' 1 > "$D/site3.json"
+site ', "cwid": "N0CALL", "cwid_every_s": 60, "cwid_sleep_s": 2' 3 > "$D/site4.json"
+site ', "cwid": "N0CALL", "cwid_every_s": 12, "cwid_sleep_s": 10' 3 > "$D/site5.json"
+site ', "cwid": "N0CALL", "cwid_mode": "dmr", "cwid_every_s": 120, "cwid_sleep_s": 0' 3 > "$D/site6.json"
+site ', "cwid": "N0CALL", "cwid_mode": "dmr", "cwid_every_s": 120, "cwid_early_s": 100' 3 > "$D/site7.json"
 printf '14 1000001 group 1 1500\n' > "$D/script"
 printf '21 1000001 group 1 1500\n' > "$D/script2"
 printf '20 1000001 group 1 1500\n' > "$D/script3"
@@ -44,8 +50,13 @@ run() {
 run site.json script 32 log &
 run site2.json script2 40 log2 &
 RDOF_SIM_HAT="restart=10" run site.json script3 36 log3 &
-RDOF_SIM_HAT="cwlost=7" run site3.json none 24 log4 &
+RDOF_SIM_HAT="cwlost=2" run site3.json none 24 log4 &
+RDOF_SIM_HAT="cwlost=2,cwlostn=2" run site3.json none 18 log10 &
 RDOF_SIM_HAT="offtune=1,idletag=2" run site.json script 32 log5 &
+run site4.json none 20 log6 &
+run site5.json none 20 log7 &
+run site6.json none 20 log8 &
+run site7.json none 36 log9 &
 wait
 fail=0
 check() {
@@ -79,10 +90,29 @@ ids=$(grep -c "tier3: CW ID N0CALL" "$D/log2")
 # the ID due while asleep (nothing sent) waits past the wake: none between the wake and the waking MS's call
 sed -n '/TSCC woken/,/air MS 1000002: payload/p' "$D/log2" | grep -q "CW ID" &&
     { echo "FAIL (log2): a CW ID between the wake and the waking MS's call"; fail=1; }
-# an ID lost while asleep (the modem didn't key for it) is tried again, still asleep, and sent
+# the ID at the sleep lost (the modem didn't key for it): tried again, still asleep, and sent
 check log4 "tier3: CW ID: the modem didn't key for it; again in" "an ID lost"
 sed -n "/the modem didn't key for it/,\$p" "$D/log4" > "$D/after"
 grep -q "tier3: CW ID N0CALL" "$D/after" && ! grep -q "keying, the TSCC awake" "$D/after" ||
     { echo "FAIL (log4): the lost ID not tried again while asleep"; fail=1; }
+# the ID at the sleep and its retry lost: the next waits the whole period (past the run's end), not sent again at once
+check log10 "tier3: CW ID: the modem didn't key for it$" "the retry lost too"
+sed -n "/the modem didn't key for it\$/,\$p" "$D/log10" | grep -q "tier3: CW ID N0CALL\|the CW ID: paused" &&
+    { echo "FAIL (log10): an ID again at once after the retry failed"; fail=1; }
+# the sleep ends a transmission: with the last ID 2 s old, the next goes as the TSCC sleeps, then none while asleep;
+# with it newer than 10 s, it covers the sleep: none at the sleep, nor at 12 s while asleep
+sed -n '/unkeyed, the TSCC hibernates/,$p' "$D/log6" > "$D/after6"
+[ "$(grep -c 'tier3: CW ID N0CALL' "$D/log6")" = 2 ] && [ "$(grep -c 'tier3: CW ID N0CALL' "$D/after6")" = 1 ] &&
+    ! grep -q "TSCC woken" "$D/log6" || { echo "FAIL (log6): not one ID at the sleep and none after"; fail=1; }
+check log7 "carrier 1 (modem): unkeyed, the TSCC hibernates" "the TSCC hibernates"
+[ "$(grep -c 'tier3: CW ID N0CALL' "$D/log7")" = 1 ] ||
+    { echo "FAIL (log7): an ID after a recent one, asleep"; fail=1; }
+# cwid_mode dmr: none since the start, so the voice ID goes before the sleep; then nothing keys the modem from sleep
+for l in log8 log9; do
+    sed -n '/TSCC hibernating/,$p' "$D/$l" > "$D/after"
+    [ "$(grep -c 'voice ID N0CALL on carrier 1 slot 2: sent' "$D/$l")" = 1 ] && ! grep -q "voice ID" "$D/after" &&
+        grep -q "sim-hat: 1 key-ups, 1 unkeys.* 0 CW IDs" "$D/$l" && ! grep -q "TSCC woken" "$D/$l" ||
+        { echo "FAIL ($l): not one voice ID before the sleep and the modem unkeyed after"; fail=1; }
+done
 [ $fail = 0 ] && echo "hibernating TSCC on a modem: all passed" ||
-    { for l in log log2 log3 log4 log5; do echo "== $l"; grep "air MS 100000[12]: \|TSCC\|carrier 1 (modem): [a-z]\|CW ID\|exited" "$D/$l" | head -40; done; exit 1; }
+    { for l in log log2 log3 log4 log5 log6 log7 log8 log9 log10; do echo "== $l"; grep "air MS 100000[12]: \|TSCC\|carrier 1 (modem): [a-z]\|CW ID\|voice ID\|exited" "$D/$l" | head -40; done; exit 1; }

@@ -9,7 +9,9 @@ use core::ffi::{c_char, c_int, CStr};
 use crate::ffi::{floor, llround, snprintf};
 use crate::jsonp::{rdof_jget, rdof_jnode, JDoc, JNode, RDOF_JARR, RDOF_JBOOL, RDOF_JNUM, RDOF_JOBJ, RDOF_JSTR};
 use crate::plan::{field, rdof_idset_ranges, Plan, RdofIdrange, RdofIdset, RdofPlan, RdofSite, SITE_NAME, UNIT_TRUNK};
-use crate::t3site::{cfg_default, Carrier, Cfg, IdSet, Policy, Range, CARRIERS, IDSET_RANGES};
+use crate::t3site::{
+    cfg_default, vid_text_ok, Carrier, Cfg, IdSet, Policy, Range, CARRIERS, IDSET_RANGES, VID_TEXT,
+};
 use crate::text::{c_bytes, print, Piece, Piece::I, Piece::S};
 
 const ID_MAX: f64 = 16_777_215.0; // RDOF_ID_MAX
@@ -463,6 +465,62 @@ impl<'a> Cx<'a> {
         true
     }
 
+    /// The CW ID's keys in cwid_mode dmr (tier3.md 3.25). In mode cw they are the modem's: rdofradio_cfg.c reads them.
+    fn cwid_keys(&mut self, obj: c_int, path: &[u8], cfg: &mut Cfg) -> bool {
+        let m = self.get(obj, c"cwid_mode");
+        if m >= 0 {
+            cfg.cwid_dmr = match self.str_of(m) {
+                Some(b"cw") => 0,
+                Some(b"dmr") => 1,
+                _ => return self.fail(&[S(path), S(b".cwid_mode: cw or dmr")]),
+            };
+        }
+        for (key, out) in [(c"cwid_tg", &mut cfg.voice_id_tg), (c"cwid_src", &mut cfg.voice_id_src)] {
+            let mut n = f64::from(*out);
+            if !self.num_in(obj, key, path, 1.0, f64::from(0xFFFCDFu32), false, &mut n) {
+                return false;
+            }
+            *out = n as u32;
+        }
+        if cfg.cwid_dmr == 0 {
+            cfg.voice_id = Default::default();
+            return true;
+        }
+        let v = self.get(obj, c"cwid");
+        if v >= 0 {
+            match self.str_of(v) {
+                Some(t) if t.is_empty() || vid_text_ok(t) => {
+                    cfg.voice_id = Default::default();
+                    cfg.voice_id[..t.len()].copy_from_slice(t);
+                }
+                _ => {
+                    return self.fail(&[
+                        S(path),
+                        S(b".cwid: with cwid_mode dmr, 1 to "),
+                        I(VID_TEXT as i64),
+                        S(b" of A-Z, 0-9, / and -"),
+                    ])
+                }
+            }
+        }
+        let mut n = f64::from(cfg.voice_id_every_s);
+        if !self.num_in(obj, c"cwid_every_s", path, 120.0, 3600.0, false, &mut n) {
+            return false;
+        }
+        cfg.voice_id_every_s = n as u32;
+        let mut n = f64::from(cfg.voice_id_early_s);
+        if !self.num_in(obj, c"cwid_early_s", path, 0.0, 3599.0, false, &mut n) {
+            return false;
+        }
+        cfg.voice_id_early_s = n as u32;
+        let mut n = f64::from(cfg.voice_id_sleep_s.min(cfg.voice_id_every_s));
+        if !self.num_in(obj, c"cwid_sleep_s", path, 0.0, f64::from(cfg.voice_id_every_s), false, &mut n) {
+            return false;
+        }
+        cfg.voice_id_sleep_s = n as u32;
+        true
+    }
+
     fn timer_keys(&mut self, t: c_int, path: &[u8], cfg: &mut Cfg) -> bool {
         let mut pb = [0u8; 96];
         let p = join(&mut pb, path, b".timers");
@@ -556,6 +614,9 @@ impl<'a> Cx<'a> {
                 return false;
             }
             cfg.phone = on;
+        }
+        if !self.cwid_keys(obj, path, cfg) {
+            return false;
         }
         let t = self.get(obj, c"timers");
         if t >= 0 && !self.timer_keys(t, path, cfg) {
@@ -884,6 +945,12 @@ pub unsafe extern "C" fn rdof_t3cfg_plan(
     cx.doc = Some(p.doc);
     if !cx.apply(p.app_node(app), path, cfg, pol) {
         return false;
+    }
+    if cfg.voice_id_src == 0 {
+        cfg.voice_id_src = s.id; // the gateway's own
+    }
+    if cfg.voice_id[0] != 0 && !(1..=0xFFFCDF).contains(&cfg.voice_id_src) {
+        return cx.fail(&[S(path), S(b".cwid: with cwid_mode dmr, needs the gateway's id or cwid_src")]);
     }
     if !wide_less_local(s, &mut pol.wide_tg) {
         return cx.fail(&[S(path), S(b".wide_tg: with the rules, more ranges than the site holds (16)")]);
